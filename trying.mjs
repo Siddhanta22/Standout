@@ -3,12 +3,14 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { leaveOut } from './files.mjs'
+import { readHow, testsRules, testsSchema } from './testing.mjs'
 
 const TELLING = /^(readme(\.\w+)?|package\.json|pyproject\.toml|requirements[\w-]*\.txt|setup\.(py|cfg)|tox\.ini|pytest\.ini|go\.mod|cargo\.toml|makefile|justfile|gemfile|rakefile|composer\.json|pom\.xml|build\.gradle(\.kts)?|package\.swift|mix\.exs|deno\.jsonc?|.*\.(csproj|sln))$/i
 
 // What a newcomer would look at first: the file names, and the files that say how the project works.
+export const filesIn = (copy) => walk(copy).filter((f) => !leaveOut(f))
 export function overview(copy) {
-  const files = walk(copy).filter((f) => !leaveOut(f))
+  const files = filesIn(copy)
   const telling = files.filter((f) => f.split('/').length <= 2 && TELLING.test(path.basename(f))).slice(0, 8)
   const read = (f) => { try { return fs.readFileSync(path.join(copy, f), 'utf8').slice(0, 3000) } catch { return '' } }
   return `<project_files>\n${files.slice(0, 300).join('\n') || '(the folder is empty)'}${files.length > 300 ? `\n…and ${files.length - 300} more` : ''}\n</project_files>\n${telling.map((f) => `<file path="${f}">\n${read(f)}\n</file>`).join('\n')}`
@@ -16,7 +18,7 @@ export function overview(copy) {
 function walk(root, at = '', found = []) {
   for (const e of fs.readdirSync(path.join(root, at), { withFileTypes: true })) {
     if (found.length > 2000) break
-    if (['node_modules', '.git', '.venv', 'target', 'dist'].includes(e.name)) continue
+    if (['node_modules', '.git', '.venv', 'venv', '__pycache__', '.pytest_cache', 'target', 'dist', '.build', 'bin', 'obj', 'vendor'].includes(e.name)) continue
     const f = path.join(at, e.name)
     if (e.isDirectory()) walk(root, f, found); else found.push(f)
   }
@@ -24,8 +26,8 @@ function walk(root, at = '', found = []) {
 }
 
 export const planSchema = {
-  type: 'object', additionalProperties: false, required: ['visible', 'tries'],
-  properties: { visible: { type: 'boolean' }, tries: { type: 'array', items: { type: 'string' } } },
+  type: 'object', additionalProperties: false, required: ['visible', 'tries', 'setup', 'test'],
+  properties: { visible: { type: 'boolean' }, tries: { type: 'array', items: { type: 'string' } }, ...testsSchema.properties },
 }
 export const planPrompt = (task, project) => `Someone asked for the change below. Before it is built, plan how to check the result. Don't build anything and don't use any tools.
 
@@ -39,12 +41,13 @@ Reply with:
   - Only things the request itself asks for, the most important first. Don't add wishes of your own.
   - Each is one short plain sentence saying what someone does or sees, such as "A customer orders a cake for pickup".
   - Don't guess at names of buttons or pages.
-  - Leave out anything that needs a real payment, a real email or a private key.`
+  - Leave out anything that needs a real payment, a real email or a private key, and anything a person can't see, such as speed.
+${testsRules}`
 
 // Never trust the shape of an answer, even with a schema.
 export function readPlan(answer) {
   const tries = Array.isArray(answer?.tries) ? answer.tries.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 200)).slice(0, 4) : []
-  return { visible: answer?.visible !== false, tries: answer?.visible === false ? [] : tries }
+  return { visible: answer?.visible !== false, tries: answer?.visible === false ? [] : tries, ...readHow(answer) }
 }
 
 export const tryPrompt = (task, tries, numbers, note) => `You are trying out a finished app the way a person would, to find out whether it does what was asked. It is open in a browser. Use only the page tools.

@@ -41,7 +41,7 @@ function readRun(id) {
   if (!cache.has(id)) {
     const r = readJson(path.join(dirOf(id), 'result.json')), turn = readJson(path.join(dirOf(id), 'turn.json'), {})
     if (!r?.outcome || turn.cancelled) return null
-    const results = Object.fromEntries(Object.entries(r.results).map(([n, v]) => [n, { failed: v.failed, diff: !!v.diff, note: v.note, model: v.model, minutes: v.minutes, files: v.files, build: v.checks.build, test: v.checks.test, shot: v.shots?.length ? (v.shots.some((f) => f.endsWith('-used.png')) ? 'used' : 'desktop') : null, tried: v.tried ?? [] }]))
+    const results = Object.fromEntries(Object.entries(r.results).map(([n, v]) => [n, { failed: v.failed, diff: !!v.diff, note: v.note, model: v.model, minutes: v.minutes, files: v.files, build: v.checks.build, test: v.checks.test, testWhy: v.checks.testWhy, shot: v.shots?.length ? (v.shots.some((f) => f.endsWith('-used.png')) ? 'used' : 'desktop') : null, tried: v.tried ?? [] }]))
     if (r.outcome.kind === 'failed' && Object.values(r.results).every((v) => v.failed === 'you stopped it')) r.outcome.stopped = true
     cache.set(id, { id, chat: turn.chat ?? id, who: turn.who ?? 'all', from: turn.from ?? null, on: turn.on ?? [], added: turn.added ?? null, also: turn.also ?? null,
       request: r.request, project: r.project, copies: r.copies, outcome: r.outcome, results, at: startedAt(id) })

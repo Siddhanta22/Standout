@@ -17,8 +17,9 @@ import { activity, ending } from './activity.mjs'
 import { decide } from './outcome.mjs'
 import { canStart, isPage, openCopy } from './open.mjs'
 import { screenshots } from './screenshots.mjs'
-import { overview, planPrompt, planSchema, readPlan, tryAll, tryPrompt } from './trying.mjs'
-import { SYSTEM, cleanEnv, copyFolder, lockedAway, missing, onPath, sandboxed, sweep, workFolder } from './system.mjs'
+import { caches, looksTested, readHow, readTests, testsPrompt, testsSchema } from './testing.mjs'
+import { filesIn, overview, planPrompt, planSchema, readPlan, tryAll, tryPrompt } from './trying.mjs'
+import { SYSTEM, cleanEnv, copyFolder, lockedAway, missing, onPath, sandboxed, sweep, toolsIn, workFolder } from './system.mjs'
 
 const TIME_LIMIT = 20 * 60_000
 const JUDGE_TIME_LIMIT = 5 * 60_000
@@ -69,7 +70,7 @@ function run(cmd, args, { cwd, input = '', limit = TIME_LIMIT, extraEnv = {}, ag
     running.set(child, agent)
     let out = '', err = '', timedOut = false
     const timer = setTimeout(() => { timedOut = true; stop(child) }, limit)
-    const done = (code) => { clearTimeout(timer); running.delete(child); resolve({ ok: code === 0, out, err, timedOut }) }
+    const done = (code) => { clearTimeout(timer); running.delete(child); resolve({ ok: code === 0, code, out, err, timedOut }) }
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8')
     let line = ''
     child.stdout.on('data', (d) => {
@@ -147,7 +148,7 @@ const claudeSettings = (downloads) => JSON.stringify({
   sandbox: {
     enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
     network: { strictAllowlist: true, allowedDomains: online ? ['*'] : [], deniedDomains: ['localhost', '127.0.0.1'] },
-    filesystem: { denyRead: PRIVATE, ...(downloads && { allowWrite: [downloads], allowRead: [downloads] }) },
+    filesystem: { denyRead: PRIVATE, ...(downloads && { allowWrite: [downloads], allowRead: [downloads, ...toolsIn()] }) },
   },
 })
 
@@ -155,7 +156,7 @@ const claudeSettings = (downloads) => JSON.stringify({
 const claudeArgs = ['-p', '--safe-mode', '--strict-mcp-config', '--no-session-persistence']
 const codexArgs = ['exec', '--ignore-user-config', '--ignore-rules', '--ephemeral', '--skip-git-repo-check', '-c', 'approval_policy="never"']
 const codexLimits = (copy, downloads, net = online) => {
-  const q = JSON.stringify, places = { ':root': 'read', ...Object.fromEntries(lockedAway(copy).map((p) => [p, 'deny'])), [copy]: 'write', [downloads]: 'write', ':tmpdir': 'write' }
+  const q = JSON.stringify, places = { ':root': 'read', ...Object.fromEntries(lockedAway(copy).map((p) => [p, 'deny'])), ...Object.fromEntries(toolsIn().map((p) => [p, 'read'])), [copy]: 'write', [downloads]: 'write', ':tmpdir': 'write' }
   return ['default_permissions="own"', `permissions.own.filesystem={${Object.entries(places).map(([p, may]) => `${q(p)}=${q(may)}`).join(', ')}}`, `permissions.own.network={enabled=${net}}`,
     ...(net ? ['features.network_proxy=true', 'permissions.own.network.domains={"*"="allow"}'] : [])].flatMap((c) => ['-c', c])
 }
@@ -291,22 +292,35 @@ function scriptsIn(copy) {
   try { return JSON.parse(fs.readFileSync(path.join(copy, 'package.json'), 'utf8')).scripts ?? {} } catch { return {} }
 }
 
-async function check(copy, agent) {
+// `how` says how the tests run, for projects without an npm test script.
+let cache = null
+process.on('exit', () => cache && fs.rmSync(cache, { recursive: true, force: true, maxRetries: 3 }))
+async function check(copy, agent, how) {
   const scripts = scriptsIn(copy)
+  cache ??= fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-cache-${process.pid}-`))
+  const go = (...command) => run(...sandboxed(copy, PRIVATE, command, { localhost: true, internet: online, block: process.env.STANDOUT_PORT }), { // it runs code the agents wrote
+    cwd: copy, limit: JUDGE_TIME_LIMIT, agent, extraEnv: caches(cache) })
   const results = {}
-  for (const name of ['build', 'test']) {
-    if (!scripts[name]) continue
-    const r = await run(...sandboxed(copy, PRIVATE, ['npm', 'run', name], { internet: online, block: process.env.STANDOUT_PORT }), { // it runs code the agents wrote
-       cwd: copy, limit: JUDGE_TIME_LIMIT, agent })
-    const text = r.out + r.err
-    results[name] = r.ok ? 'passed' : /no tests found/i.test(text) ? 'no tests' : 'failed'
-    if (!r.ok) results[`${name}Output`] = text.slice(-1500)
+  if (scripts.build) {
+    const r = await go('npm', 'run', 'build')
+    results.build = r.ok ? 'passed' : 'failed'
+    if (!r.ok) results.buildOutput = (r.out + r.err).slice(-1500)
   }
-  return results
+  if (scripts.test) return { ...results, ...readTests(await go('npm', 'run', 'test')) }
+  if (!how.test) return results
+  const ready = !how.setup || (online && (await go('sh', '-c', how.setup)).ok)
+  return { ...results, ...readTests(await go('sh', '-c', how.test), ready) }
+}
+
+// In a new project only the finished version knows how its tests run.
+async function howTested(copy, plan, bins, dir) {
+  if (plan.test || scriptsIn(copy).test || !looksTested(filesIn(copy))) return plan
+  for (const [name, bin] of Object.entries(bins)) { const answer = await quick(name, bin, testsPrompt(overview(copy)), testsSchema, path.join(dir, name)); if (answer) return readHow(answer) }
+  return plan
 }
 
 const describe = (checks, before) => ['build', 'test'].filter((n) => checks[n]).map((n) =>
-  `${n} ${checks[n]}${checks[n] === 'failed' && before[n] === 'failed' ? ' (it already failed before this change)' : ''}`).join(', ') || 'no build or test script found'
+  `${n} ${checks[n]}${checks.testWhy && n === 'test' ? ` (${checks.testWhy})` : ''}${checks[n] === 'failed' && before[n] === 'failed' ? ' (it already failed before this change)' : ''}`).join(', ') || 'no build or test script found'
 
 // ---------- 5. Judging ----------
 
@@ -431,13 +445,18 @@ async function main() {
   }
 
   console.log('Claude and Codex are both building this. It can take up to 20 minutes.')
+  const planned = makePlan(names, bins, copies.before, request, runDir).catch(() => readPlan(null)) // meanwhile, so nobody waits for it
+  // In a spare copy, so what the checks leave behind isn't taken for the agent's work.
+  const checkCopy = async (name, plan) => {
+    const spare = work(`check-${name}`)
+    try { copyFolder(copies[name], spare); return await check(spare, name, await howTested(copies[name], plan, bins, path.join(runDir, `tests-${name}`))) } finally { tidy(`check-${name}`) }
+  }
   let beforeChecks = null
   if (names.length === 2) { // in a copy of its own, so what the checks leave behind never reaches an agent or a judge
     const spare = work('spare')
     copyFolder(copies.before, spare)
-    beforeChecks = check(spare).finally(() => tidy('spare'))
+    beforeChecks = planned.then((plan) => check(spare, undefined, plan)).finally(() => tidy('spare'))
   }
-  const planned = makePlan(names, bins, copies.before, request, runDir).catch(() => readPlan(null)) // meanwhile, so nobody waits for it
   await Promise.all(names.filter((n) => !results[n]).map(async (name) => {
     const started = Date.now()
     step(name, 'Building')
@@ -453,10 +472,8 @@ async function main() {
       if (!failed) {
         git(gitDir, copies[name], 'commit', '-qm', 'finished', '--allow-empty', '--no-verify')
         step(name, 'Checking that it works')
-        const [checks, tryResult] = await Promise.all([check(copies[name], name), diff ? tryOut(name, copies[name], await planned, { bins, project, request, note, demo, runDir }) : null])
+        const [checks, tryResult] = await Promise.all([checkCopy(name, await planned), diff ? tryOut(name, copies[name], await planned, { bins, project, request, note, demo, runDir }) : null])
         Object.assign(results[name], { checks, ...tryResult })
-        // The checks may have left build output behind. Only the agent's own work counts.
-        git(gitDir, copies[name], 'reset', '-q', '--hard'); git(gitDir, copies[name], 'clean', '-qfd')
       }
     } catch (e) { // one agent's trouble must not cost you the other's work
       results[name] = { failed: `something went wrong: ${e.message.slice(0, 300)}`, diff: '', note: '', model: `${LEVELS[level][name]}, ${EFFORT}`, minutes: '', checks: {}, shots: [], files: 0 }

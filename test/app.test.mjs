@@ -249,6 +249,17 @@ test('what you asked for is tried in every version, and a failure only counts tw
   assert.deepEqual([await tried('codex'), (await t.state()).versions.codex.shot], [[], null])
 })
 
+test('tests run in any language, and say so when they can’t', async () => {
+  const t = await app()
+  await t.build('OTHERTEST')
+  let v = (await t.state()).versions
+  assert.deepEqual([v.claude.test, v.codex.test], ['passed', 'failed'])
+  await t.post('fresh')
+  await t.build('NOTOOL')
+  v = (await t.state()).versions
+  assert.deepEqual([v.claude.test, v.claude.testWhy], ['unchecked', 'nosuchtool isn’t installed'])
+})
+
 test('the internet question is asked per project, and agents are told the answer', async () => {
   const t = await app()
   assert.equal((await t.state()).internet, null)

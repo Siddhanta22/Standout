@@ -7,6 +7,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { test } from 'node:test'
 import { findBrowser } from '../system.mjs'
+import { readHow, readTests } from '../testing.mjs'
 import { overview, readPlan, tryAll } from '../trying.mjs'
 
 const PAGE = `<title>Shop</title><h1>Cakes</h1>
@@ -69,12 +70,27 @@ test('only a failure that happens twice is a failure', async () => {
 })
 
 test('a plan is cleaned up, and nothing private is in the overview', () => {
-  assert.deepEqual(readPlan(null), { visible: true, tries: [] })
-  assert.deepEqual(readPlan({ visible: false, tries: ['x'] }), { visible: false, tries: [] })
+  assert.deepEqual(readPlan(null), { visible: true, tries: [], setup: '', test: '' })
+  assert.deepEqual(readPlan({ visible: false, tries: ['x'] }), { visible: false, tries: [], setup: '', test: '' })
   assert.deepEqual(readPlan({ visible: true, tries: [' a ', '', 5, 'b', 'c', 'd', 'e'] }).tries, ['a', 'b', 'c', 'd'])
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'overview-'))
   assert.match(overview(dir), /the folder is empty/)
   fs.writeFileSync(path.join(dir, '.env'), 'KEY=1'); fs.writeFileSync(path.join(dir, 'README.md'), 'Run make test')
   assert.match(overview(dir), /Run make test/); assert.doesNotMatch(overview(dir), /\.env|KEY/)
   fs.rmSync(dir, { recursive: true })
+})
+
+test('what a test command says is read the same way in any language', () => {
+  const read = (code, out, ready, more) => { const r = readTests({ ok: code === 0, code, out, err: '', timedOut: false, ...more }, ready); return r.testWhy ?? r.test }
+  assert.equal(read(0, '4 passed in 0.1s'), 'passed')
+  assert.equal(read(1, '1 failed, 3 passed'), 'failed')
+  assert.equal(read(127, 'sh: go: command not found'), 'Go isn’t installed')
+  assert.equal(read(127, 'sh: line 1: cargo: not found'), 'Rust isn’t installed')
+  assert.equal(read(5, 'collected 0 items\n\nno tests ran in 0.00s'), 'no tests')
+  assert.equal(read(0, 'Ran 0 tests in 0.000s\n\nOK'), 'no tests')
+  assert.equal(read(0, 'Ran 10 tests in 0.000s\n\nOK'), 'passed')
+  assert.equal(read(1, 'No module named requests', false), 'the packages they need couldn’t be installed')
+  assert.equal(read(1, "error: no such module 'XCTest'"), 'Xcode isn’t installed')
+  assert.equal(read(null, '', true, { timedOut: true }), 'they took too long')
+  assert.deepEqual(readHow({ setup: 'sudo apt install x', test: ' pytest ' }), { setup: '', test: 'pytest' })
 })

@@ -10,7 +10,7 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   const worked = says(`FAILS-${whose}`) || (says(`FLAKY-${whose}`) && me === 'claude') ? 'no' : 'yes'
   fs.writeFileSync(job.out, JSON.stringify(Object.fromEntries([...prompt.matchAll(/^(\d)\. /gm)].map((m) => [m[1], { worked, saw: `${me} saw it` }]))))
 } else if (prompt.includes('<project_files>')) {
-  const answer = { visible: !says('NOSCREEN'), tries: says('TRY') ? ['Someone sees the page'] : [] }
+  const answer = { visible: !says('NOSCREEN'), tries: says('TRY') ? ['Someone sees the page'] : [], setup: '', test: says('OTHERTEST') ? 'grep -q claude made.txt' : says('NOTOOL') ? 'nosuchtool test' : '' }
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
   else console.log(JSON.stringify({ structured_output: answer }))
 } else if (args.includes('--output-schema') || args.includes('--json-schema')) {
