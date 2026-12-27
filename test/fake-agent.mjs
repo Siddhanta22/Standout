@@ -39,6 +39,7 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
     fs.writeFileSync('package.json', JSON.stringify({ scripts: { start: 'node server.js' } }))
   }
   if (says('FIXEDPORT')) fs.writeFileSync('server.js', `const port = ${/FIXEDPORT-(\d+)/.exec(request)[1]}; require('http').createServer((q, s) => s.setHeader('content-type', 'text/html').end('<h1>served by ${me}</h1>')).listen(port, 'localhost', () => console.log('http://localhost:' + port))`)
+  if (says(`NEEDSSETTING-${me}`)) fs.writeFileSync('server.js', 'console.error("Set ADMIN_PASSWORD first."); process.exit(1)')
   if (says('BARESERVER')) fs.rmSync('package.json')
   if (says('BUILDFIRST')) {
     fs.writeFileSync('server.js', `const page = require('fs').readFileSync('dist/index.html'); require('http').createServer((q, s) => s.setHeader('content-type', 'text/html').end(page)).listen(process.env.PORT, 'localhost')`)

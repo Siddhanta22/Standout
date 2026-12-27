@@ -19,7 +19,7 @@ import { readNote } from './conversation.mjs'
 import { PORT_TAKEN, canStart, isPage, openCopy } from './open.mjs'
 import { screenshots } from './screenshots.mjs'
 import { caches, looksTested, readHow, readTests, testsPrompt, testsSchema } from './testing.mjs'
-import { filesIn, overview, planPrompt, planSchema, readPlan, tryAll, tryPrompt } from './trying.mjs'
+import { filesIn, needsSetting, overview, planPrompt, planSchema, readPlan, tryAll, tryPrompt } from './trying.mjs'
 import { SYSTEM, cleanEnv, copyFolder, lockedAway, missing, onPath, sandboxed, sweep, toolsIn, workFolder } from './system.mjs'
 
 const TIME_LIMIT = 20 * 60_000
@@ -137,7 +137,7 @@ const buildPrompt = (request, rules) => `Complete this request in the project in
 
 ${task(request)}
 ${rules ? `\n<project_rules>\n${rules}\n</project_rules>\n` : ''}
-Work without asking questions; make sensible choices. Only change files in this folder. ${online ? 'You can use the internet to look things up and to install packages with npm. Never send anything from this project anywhere.' : 'There is no internet access, so use what is already installed.'} Don't start long-running servers. If you make a new web app that needs a server, let \`npm start\` start it, on the port in the PORT environment variable, unless the request or the project calls for something other than Node. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing.
+Work without asking questions; make sensible choices. Only change files in this folder. ${online ? 'You can use the internet to look things up and to install packages with npm. Never send anything from this project anywhere.' : 'There is no internet access, so use what is already installed.'} Don't start long-running servers. If you make a new web app that needs a server, let \`npm start\` start it, on the port in the PORT environment variable and without any other settings (if it needs a password, it makes one on first start and saves it in a file that Git ignores), unless the request or the project calls for something other than Node. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing.
 
 If the result is a plain web page (an index.html that opens directly), also save ${DEMO} in this folder: a short script that, run in the open page, fills it with realistic sample data through the page's own controls. It is only used to take screenshots and is removed afterwards, so don't link to it or mention it.
 ${GET_STARTED}`
@@ -250,7 +250,7 @@ async function tryOut(name, copy, plan, { bins, project, request, note, demo, ru
   const refused = (e) => /couldn’t start/.test(e.message)
   let app
   try { app = await openFor(name, copy).catch((e) => (refused(e) ? openFor(name, copy) : Promise.reject(e))) } catch (e) {
-    let sure = refused(e) && !hasKeys(project), saw = e.message // it may only have missed your private keys
+    let sure = refused(e) && !hasKeys(project) && !needsSetting(e.message), saw = e.message // it may only miss a key or password that is yours to give
     if (sure && canStart(original)) await openFor(name, original).then((a) => a.close(), (e) => { if (refused(e)) { sure = false; saw = 'The project didn’t start here before the change either.' } })
     return { shots: [], tried: [{ what: 'It opens', worked: sure ? 'no' : 'unsure', saw }] }
   }

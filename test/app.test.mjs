@@ -283,6 +283,11 @@ test('a plain server.js without a package.json is opened and tried too', async (
   assert.match((await t.post('open', { name: 'claude' })).url, /^http:/)
 })
 
+test('a version that only needs a setting first goes to the judges', async () => {
+  const t = await app(), s = await t.build('SERVER TRY NEEDSSETTING-codex')
+  assert.deepEqual([s.versions.codex.tried[0].worked, s.outcome.judges], ['unsure', 2])
+})
+
 test('versions that need the same port, or a build first, are both tried', async () => {
   const t = await app(), works = async () => Object.values((await t.state()).versions).map((v) => v.tried.map((x) => x.worked).join())
   await t.build('SERVER TRY FIXEDPORT-39641')

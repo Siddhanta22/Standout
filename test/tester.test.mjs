@@ -8,7 +8,7 @@ import readline from 'node:readline'
 import { test } from 'node:test'
 import { findBrowser } from '../system.mjs'
 import { readHow, readTests } from '../testing.mjs'
-import { overview, readPlan, tryAll, tryPrompt } from '../trying.mjs'
+import { overview, needsSetting, readPlan, tryAll, tryPrompt } from '../trying.mjs'
 
 const PAGE = `<title>Shop</title><h1>Cakes</h1>
 <form onsubmit="event.preventDefault(); if (!confirm('Order it?')) return; out.textContent = 'Ordered by ' + who.value + ' for ' + day.value + ', ' + size.value + (gift.checked ? ', as a gift' : '')">
@@ -107,4 +107,9 @@ test('what a test command says is read the same way in any language', () => {
 
 test('the tester always sees how to sign in, however long the note is', () => {
   assert.match(tryPrompt('x', ['a'], [1], `${'word '.repeat(1100)}\n\nTo get started:\n- The password is letmein`), /The password is letmein/)
+})
+
+test('an app that only misses a setting isn’t broken', () => {
+  for (const said of ['It couldn’t start. Set ADMIN_PASSWORD before starting the guestbook.', 'Error: Missing required environment variable: DATABASE_URL', 'Error: STRIPE_KEY is not defined']) assert.equal(needsSetting(said), true, said)
+  for (const said of ['Error: Cannot find module ./views', 'code: ERR_MODULE_NOT_FOUND', 'ReferenceError: port is not defined', 'SQLITE_ERROR: no such table']) assert.equal(needsSetting(said), false, said)
 })

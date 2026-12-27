@@ -26,6 +26,10 @@ function walk(root, at = '', found = []) {
   return found
 }
 
+// An app that stops because you haven't given it a password or a key yet, going by its own words.
+export const needsSetting = (said) => /\b(set|missing|required?|needs?|provide|environment|env|not (set|defined)|undefined|must)\b/i.test(said)
+  && (said.match(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g) ?? []).some((name) => !/^ERR_|_ERR(OR)?$|_FOUND$/.test(name))
+
 export const planSchema = {
   type: 'object', additionalProperties: false, required: ['visible', 'tries', 'setup', 'test'],
   properties: { visible: { type: 'boolean' }, tries: { type: 'array', items: { type: 'string' } }, ...testsSchema.properties },
