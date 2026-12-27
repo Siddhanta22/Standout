@@ -61,7 +61,7 @@ test('request, best result, code, warning, Use this, Undo', { concurrency: false
   assert.deepEqual([t.read('readme.txt'), t.read('made.txt')], ['my edit', null])
 })
 
-test('close call, then the other version', async () => {
+test('when the judges disagree one is suggested, and the other can still be used', async () => {
   const t = await app()
   const s = await t.build('SPLIT')
   assert.equal(s.outcome.kind, 'close')
@@ -439,12 +439,13 @@ test('a version can’t be used without the earlier one it was built on', async 
   assert.equal(t.read('second.txt'), 'second by claude\n')
 })
 
-test('a close call has to be settled before going on', async () => {
+test('a follow-up goes on from the suggested version', async () => {
   const t = await app()
-  assert.equal((await t.build('SPLIT')).choose, true)
-  assert.match((await t.post('build', { request: 'more' })).error, /Choose one of the versions/)
-  await t.post('use', { name: 'codex' })
-  assert.equal((await t.build('SECOND')).outcome.winner, 'codex')
+  const { outcome, choose } = await t.build('SPLIT')
+  assert.equal(choose, false)
+  await t.build('SECOND')
+  const { turns } = await (await fetch(`${t.url}/api/state`)).json()
+  assert.equal(turns[0].continued, outcome.winner)
 })
 
 test('a second agent can try the same request, and then both are judged', async () => {

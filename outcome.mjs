@@ -40,7 +40,9 @@ function pick(results, verdicts, before) {
   if (answered.length === 0) return Object.values(verdicts).some((v) => v.skipped) ? { kind: 'unjudged', skipped: true } : { kind: 'unjudged' }
   const { claude, codex } = verdicts
   if (answered.length === 2 && claude.winner !== codex.winner) {
-    return { kind: 'close', for: { [claude.winner]: short(claude), [codex.winner]: short(codex) } }
+    // Both have something going for them, so suggest the one with less that doesn't work, then the smaller change.
+    const [winner] = finished.filter((n) => results[n].diff).toSorted((a, b) => failures(results[a], before).length - failures(results[b], before).length || results[a].diff.length - results[b].diff.length)
+    return { kind: 'near', winner, flawed: finished.some((n) => failures(results[n], before).length > 0), for: { [claude.winner]: short(claude), [codex.winner]: short(codex) } }
   }
   const winner = verdicts[answered[0]].winner
   // When both agree, the reasons come from the rival's judge.

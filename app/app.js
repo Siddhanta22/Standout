@@ -229,7 +229,7 @@ function checklist(t, name) {
     h('span', {}, x.what, x.worked !== 'yes' && h('span.soft', {}, ` ${marks[x.worked][1]}${x.saw ? `: ${x.saw}` : ''}`)))))
 }
 const facts = (t, name, concern) => h('.stack', {}, checklist(t, name), h('p.small', {}, h('b', {}, checks(t, name)), concern && h('span.soft', {}, ` Watch out: ${concern}`)))
-const reasons = (list) => h('ul', {}, list.map((r) => h('li', {}, r)))
+const reasons = (list) => list.length > 0 && h('ul', {}, list.map((r) => h('li', {}, r)))
 const heading = (text) => h('h2.big', {}, text)
 // The agent's own closing words, without the screenshot round and Markdown marks.
 const note = (t, name) => { const text = t.versions[name].note.split('\n\nAfter seeing screenshots:')[0].replace(/\*\*|`|^#+ /gm, '').trim(); return text && h('p.note', {}, text.length > 700 ? `${text.slice(0, 700)}…` : text) }
@@ -240,7 +240,7 @@ function versionCard(t, name, text, ...content) {
     heading(text), ...content))
 }
 
-const OUTCOMES = { best: (x) => `${x.broken ? 'Closest' : 'Best result'}: ${NAMES[x.winner]}`, close: () => 'Close call', only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version is ready`, unjudged: () => 'No recommendation', nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : 'Didn’t finish') }
+const OUTCOMES = { best: (x) => `${x.broken ? 'Closest' : 'Best result'}: ${NAMES[x.winner]}`, near: (x) => `Suggested: ${NAMES[x.winner]}`, only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version is ready`, unjudged: () => 'No recommendation', nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : 'Didn’t finish') }
 // Past conversations, on the left. Always there on a wide window, and one click away on a narrow one.
 const wide = matchMedia('(min-width: 1000px)')
 const chatList = () => state.chats ?? state.history ?? []
@@ -405,8 +405,10 @@ function reply(t, latest) {
   const rerun = latest && !busy() && h('.row', {}, button('Run it again', () => again(t.request)), button('Edit the request', () => write(t.request), 'link'))
   const includes = t.includes && h('p.small.soft', {}, 'Use this also brings in the version it was built on.')
   const tryToo = (n) => latest && !busy() && button(`Have ${NAMES[other(n)]} try it too`, () => { askToNotify(); act('also', { run: t.id }) }, 'link')
-  const both = (text, more, why) => [h('.stack', {}, heading(text), h('p.soft', {}, more), includes),
-    h('.split', {}, names.map((n) => h('.card.stack', {}, picture(t, n), who(n, `${NAMES[n]}’s version`), why(n), versionButtons(t, n, { label: 'Use this one' }))))]
+  // Side by side, with the suggested one first. Without pictures of both, the words carry it.
+  const both = (text, more, why, pick) => [h('.stack', {}, heading(text), h('p', {}, more), includes),
+    h('.split.pair', {}, names.toSorted((a, b) => (b === pick) - (a === pick)).map((n) => h('.card.stack', {}, names.every((x) => v[x].shot) && picture(t, n),
+      h('.row.between', {}, who(n, `${NAMES[n]}’s version`), n === pick && h('span.badge', {}, 'Suggested')), why(n), versionButtons(t, n, { label: 'Use this one', main: !pick || n === pick }))))]
   if (t.used) {
     return versionCard(t, t.used, 'It’s in your project',
       h('p', {}, t.canUndo ? 'Commit it yourself whenever you’re ready. Undo puts every file back the way it was.' : 'Newer changes were added after this one. To go back, undo those first.'),
@@ -425,7 +427,11 @@ function reply(t, latest) {
         v[n].changed ? versionButtons(t, n) : h('p', {}, `${NAMES[n]} says your project already does this, so there is nothing to use.`)), otherResult(t, other(n), o.difference)]
     },
     single: () => versionCard(t, o.winner, o.broken ? 'Not finished yet' : 'Ready to use', note(t, o.winner), facts(t, o.winner), includes, versionButtons(t, o.winner), h('div', {}, tryToo(o.winner))),
-    close: () => both('Close call', 'The judges disagree, so it comes down to what you care about.', (n) => h('.stack', {}, reasons(o.for[n].reasons.slice(0, 2)), facts(t, n, o.for[n].concern))),
+    near: () => {
+      const n = o.winner, why = o.for[n].reasons[0]
+      return both(o.flawed ? 'Neither is clearly better' : 'Both work well', [h('b', {}, `We’d go with ${NAMES[n]}’s: `), why ? (/^[A-Z][a-z ]/.test(why) ? why[0].toLowerCase() + why.slice(1) : why) : 'it’s the smaller change.'],
+        (x) => h('.stack', {}, !names.every((y) => v[y].shot) && o.for[other(x)].difference && h('p', {}, o.for[other(x)].difference), reasons(o.for[x].reasons.slice(x === n ? 1 : 0, 3).slice(0, 2)), facts(t, x, o.for[x].concern)), n)
+    },
     unjudged: () => both(o.skipped ? 'Choose the one you like' : 'No recommendation this time', o.skipped ? 'You skipped the comparison.' : 'The judges couldn’t compare these fairly, so have a look yourself.', (n) => facts(t, n)),
     only: () => {
       const n = o.winner, gone = other(n)

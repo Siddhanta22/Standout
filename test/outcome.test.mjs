@@ -9,10 +9,18 @@ test('agreeing judges give a best result, with the reasons from the other side�
   const o = decide({ claude: ok, codex: ok }, { claude: v('claude', ['own']), codex: v('claude', ['rival', '2', '3', '4']) })
   assert.deepEqual(o, { kind: 'best', winner: 'claude', judges: 2, reasons: ['rival', '2', '3'], concern: 'c', difference: 'd' })
 })
-test('disagreeing judges give a close call with a reason for each', () => {
-  const o = decide({ claude: ok, codex: ok }, { claude: v('codex', ['for codex']), codex: v('claude', ['for claude']) })
-  assert.equal(o.kind, 'close')
+test('disagreeing judges still give one suggestion: the smaller change', () => {
+  const o = decide({ claude: { ...ok, diff: 'a long change' }, codex: { ...ok, diff: 'short' } }, { claude: v('codex', ['for codex']), codex: v('claude', ['for claude']) })
+  assert.deepEqual([o.kind, o.winner], ['near', 'codex'])
   assert.deepEqual([o.for.codex.reasons, o.for.claude.reasons], [['for codex'], ['for claude']])
+  assert.equal(o.flawed, false)
+})
+test('when the judges disagree, fewer things that don’t work beats a smaller change', () => {
+  const some = (diff, ...list) => ({ ...tried(...list), diff })
+  const r = { claude: some('a long change', ['a', 'no'], ['b', 'yes'], ['c', 'yes']), codex: some('short', ['a', 'yes'], ['b', 'no'], ['c', 'no']) }
+  const o = decide(r, { claude: v('claude'), codex: v('codex') })
+  assert.deepEqual([o.kind, o.winner, o.broken], ['near', 'claude', ['a']])
+  assert.equal(o.flawed, true)
 })
 test('one judge is said to be one judge', () => assert.equal(decide({ claude: ok, codex: ok }, { claude: { error: 'e' }, codex: v('codex') }).judges, 1))
 test('no judges means no recommendation', () => {
@@ -48,3 +56,4 @@ test('tests count only if they passed before the change', () => {
   assert.equal(settled({ claude: { ...ok, checks: { test: 'unchecked' } }, codex: r.codex }, { test: 'passed' }), null)
 })
 test('one version that doesn’t work is not presented as finished', () => assert.deepEqual(decide({ codex: tried(['a', 'no']) }), { kind: 'single', winner: 'codex', broken: ['a'] }))
+test('a version that changed nothing is never the suggested one', () => assert.equal(decide({ claude: same, codex: ok }, { claude: v('claude'), codex: v('codex') }).winner, 'codex'))

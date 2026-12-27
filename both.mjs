@@ -552,8 +552,8 @@ function report(o, verdicts) {
   const list = (v) => { v.reasons.forEach((r) => console.log(`  - ${r}`)); if (v.concern) console.log(`  Watch out: ${v.concern}`) }
   for (const n of Object.keys(verdicts)) if (verdicts[n].error) console.log(`${NAMES[n]} couldn't judge: ${verdicts[n].error}`)
   if (o.kind === 'unjudged') return console.log('No recommendation this time.')
-  if (o.kind === 'close') {
-    console.log('Close call: the judges disagree.')
+  if (o.kind === 'near') {
+    console.log(`Both have something going for them. Suggested: ${NAMES[o.winner]}'s version`)
     for (const n of Object.keys(o.for)) { console.log(`\nFor ${NAMES[n]}'s version:`); list(o.for[n]) }
     return
   }

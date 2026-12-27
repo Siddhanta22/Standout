@@ -13,7 +13,7 @@ export function base(turns) {
     if (t.used || t.undone) return {}
     if (lostBase(t, turns) || !finished(t).length) continue
     const { kind, winner } = t.outcome
-    if (kind === 'close' || kind === 'unjudged') return { choose: true }
+    if (kind === 'unjudged') return { choose: true }
     if (finished(t).includes(winner)) return { from: { run: t.id, name: winner } }
   }
   return {}

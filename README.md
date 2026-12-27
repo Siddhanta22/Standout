@@ -12,8 +12,8 @@ It runs on your own computer, in your browser. This is an early prototype.
 2. Each agent builds it in its own copy of your project, including changes you haven't committed.
 3. Each finished version is started in a spare copy and tried in a hidden browser: what you asked for is done with made-up details, the same list for every version. Your project's own tests run too, in whatever language it uses.
 4. A version that fails something the other one does can't win. Otherwise Claude and Codex each judge the results without being told who made which.
-5. If the judges agree, you see the **Best result**. If they don't, you see a **Close call** with the case for each version.
-6. Open a version to try it, read its code changes, then choose **Use this** to put it in your project.
+5. If the judges agree, you see the **Best result**. If they don't, you see both side by side with one marked **Suggested**.
+6. Open a version to try it, read its code changes, then choose **Use this** to put it in your project. You then see what's needed to get started, such as the command that runs it.
 
 You can also pick a single agent, and ask for changes in the same conversation.
 
