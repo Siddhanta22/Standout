@@ -11,7 +11,7 @@ const NAMES = { python: 'Python', python3: 'Python', pytest: 'pytest', go: 'Go',
 const missingTool = (text) => /(?:^|\n)[^\n]*?([\w.+-]+): (?:command )?not found/.exec(text)?.[1] ?? /(?:command not found: |env: )([\w.+-]+)/.exec(text)?.[1]
 
 // What a finished test command means. `ready` is false if the packages it needs couldn't be installed first.
-export function readTests(r, ready = true) {
+export function readTests(r, ready = true, online = true) {
   const text = `${r.out}\n${r.err}`
   const unchecked = (why) => ({ test: 'unchecked', testWhy: why })
   if (r.timedOut) return unchecked('they took too long')
@@ -19,9 +19,10 @@ export function readTests(r, ready = true) {
   if (/unable to locate a java runtime/i.test(text)) return unchecked('Java isn’t installed')
   if (/no such module 'XCTest'/.test(text)) return unchecked('Xcode isn’t installed')
   if (/No module named '?pytest'?/.test(text)) return unchecked('pytest isn’t installed')
-  if (/no tests? (found|ran|to run|collected|files?)|\bran 0 tests|\b0 tests? (ran|executed)/i.test(text) && !/[1-9]\d* (passed|failed)|\bran [1-9]/i.test(text)) return { test: 'no tests' }
+  if (/no tests? (found|ran|to run|collected|files?)|\bran 0 tests|\b0 tests? (ran|executed)/i.test(text) && !/[1-9]\d* (passed|failed)|\bran [1-9]/i.test(text) && !/^(ok|FAIL)\s+\S/m.test(text)) return { test: 'no tests' } // Go names every package without tests, even when others ran
   if (r.ok) return { test: 'passed' }
   if (!ready) return unchecked('the packages they need couldn’t be installed')
+  if (!online && /no such host|could ?n[o’']t resolve|could not resolve|getaddrinfo|ENOTFOUND|EAI_AGAIN|network is unreachable|name resolution|dial tcp|failed to (download|fetch)|could not transfer artifact|unable to load the service index/i.test(text)) return unchecked('they need packages, and the internet is off')
   return { test: 'failed', testOutput: text.trim().slice(-1500) }
 }
 

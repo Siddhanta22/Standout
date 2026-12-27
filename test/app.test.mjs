@@ -73,7 +73,7 @@ test('when the judges disagree one is suggested, and the other can still be used
 test('the notes on how to get started are there after Use this', async () => {
   const t = await app()
   await t.build('NOTES')
-  assert.equal((await t.post('use', { name: 'claude' })).state.versions.claude.start, '- Run npm start')
+  assert.equal((await t.post('use', { name: 'claude' })).state.versions.claude.start, '- Run npm start with your Claude key')
   assert.equal((await t.state()).versions.claude.note, 'Made it.')
 })
 
@@ -257,6 +257,25 @@ test('what you asked for is tried in every version, and a failure only counts tw
   await t.post('fresh')
   await t.build('PAGE NOSCREEN TRY')
   assert.deepEqual([await tried('codex'), (await t.state()).versions.codex.shot], [[], null])
+})
+
+test('a project that couldn’t start before the change isn’t held against a version', async () => {
+  const t = await app()
+  fs.writeFileSync(path.join(t.project, 'package.json'), JSON.stringify({ scripts: { start: 'echo "Error: no database"; exit 1' } }))
+  await t.build('SERVER CRASH TRY')
+  const s = await t.state()
+  assert.deepEqual([s.versions.claude.tried[0].worked, s.outcome.broken], ['unsure', undefined])
+})
+
+test('versions that need the same port, or a build first, are both tried', async () => {
+  const t = await app(), works = async () => Object.values((await t.state()).versions).map((v) => v.tried.map((x) => x.worked).join())
+  await t.build('SERVER TRY FIXEDPORT-39641')
+  assert.deepEqual(await works(), ['yes,yes', 'yes,yes'])
+  const [a, b] = Object.values((await t.state()).versions).map((v) => v.tried[1].saw)
+  assert.equal(a, b) // the same tester for both
+  await t.post('fresh')
+  await t.build('BUILDFIRST TRY')
+  assert.deepEqual(await works(), ['yes,yes', 'yes,yes'])
 })
 
 test('tests run in any language, and say so when they can’t', async () => {

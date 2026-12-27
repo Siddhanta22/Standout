@@ -42,7 +42,7 @@ function readRun(id) {
   if (!cache.has(id)) {
     const r = readJson(path.join(dirOf(id), 'result.json')), turn = readJson(path.join(dirOf(id), 'turn.json'), {})
     if (!r?.outcome || turn.cancelled) return null
-    const results = Object.fromEntries(Object.entries(r.results).map(([n, v]) => [n, { failed: v.failed, diff: !!v.diff, note: v.note, model: v.model, minutes: v.minutes, files: v.files, build: v.checks.build, test: v.checks.test, testWhy: v.checks.testWhy, shot: v.shots?.length ? (v.shots.some((f) => f.endsWith('-used.png')) ? 'used' : 'desktop') : null, tried: v.tried ?? [] }]))
+    const results = Object.fromEntries(Object.entries(r.results).map(([n, v]) => [n, { failed: v.failed, diff: !!v.diff, note: v.note, start: v.start, model: v.model, minutes: v.minutes, files: v.files, build: v.checks.build, test: v.checks.test, testWhy: v.checks.testWhy, shot: v.shots?.length ? (v.shots.some((f) => f.endsWith('-used.png')) ? 'used' : 'desktop') : null, tried: v.tried ?? [] }]))
     if (r.outcome.kind === 'close') r.outcome = decide(r.results, r.verdicts, r.before) // saved before every result had a suggestion
     if (r.outcome.kind === 'failed' && Object.values(r.results).every((v) => v.failed === 'you stopped it')) r.outcome.stopped = true
     cache.set(id, { id, chat: turn.chat ?? id, who: turn.who ?? 'all', from: turn.from ?? null, on: turn.on ?? [], added: turn.added ?? null, also: turn.also ?? null,
@@ -236,7 +236,7 @@ function deleteChat(id) {
 }
 
 function show(t, turns, undoable) {
-  const versions = Object.fromEntries(Object.entries(t.results).map(([n, { diff, shot, note, ...v }]) => [n, { ...v, note: readNote(note).said, start: readNote(note).start, changed: diff, shot: shot ? `/api/shot/${t.id}/${n}` : null, page: !v.failed && (isPage(t.copies[n]) || canStart(t.copies[n])) }]))
+  const versions = Object.fromEntries(Object.entries(t.results).map(([n, { diff, shot, note, ...v }]) => [n, { ...v, note: readNote(note).said, start: v.start ?? readNote(note).start, changed: diff, shot: shot ? `/api/shot/${t.id}/${n}` : null, page: !v.failed && (isPage(t.copies[n]) || canStart(t.copies[n])) }]))
   return { id: t.id, request: t.request, added: t.added, versions, outcome: t.outcome, used: t.used, undone: t.undone, skipped: t.skipped,
     canUndo: !!t.used && canUndo(t, undoable), needs: t.used && canUndo(t, undoable) ? needs(t) : [], continued: turns.find((x) => x.from?.run === t.id)?.from.name ?? null, compared: turns.find((x) => x.also === t.id)?.added ?? null, includes: !!t.from, lost: !t.used && lostBase(t, turns) }
 }

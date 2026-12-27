@@ -80,10 +80,10 @@ export function cleanEnv() {
   return env
 }
 
-// Tools you installed in your home folder, such as Node through nvm, still have to work. None of these hold sign-ins.
-const TOOLCHAINS = ['.pyenv', '.rbenv', '.asdf', '.rustup', '.nvm', '.volta', '.sdkman/candidates', '.dotnet', '.deno/bin', '.bun/bin', '.ghcup', '.juliaup', '.local/share/uv', '.local/share/mise', 'Library/Application Support/dotnetup']
+// Tools you installed in your home folder, such as Node through nvm, still have to work. Only the programs: some of these keep certificates next to them.
+const TOOLCHAINS = ['.pyenv', '.rbenv', '.asdf', '.rustup', '.nvm', '.volta', '.sdkman/candidates', ...['dotnet', 'host', 'shared', 'sdk', 'sdk-manifests', 'packs', 'templates'].map((p) => `.dotnet/${p}`), '.deno/bin', '.bun/bin', '.ghcup', '.juliaup', '.local/share/uv', '.local/share/mise', 'Library/Application Support/dotnetup']
 export function toolsIn(home = fs.realpathSync(os.homedir())) {
-  const within = (p) => p.startsWith(home + path.sep)
+  const within = (p) => p.startsWith(home + path.sep) && p !== path.join(home, '.dotnet')
   const node = path.dirname(path.dirname(fs.realpathSync(process.execPath)))
   return [...new Set([node, ...safePath(process.env.PATH).split(path.delimiter), ...TOOLCHAINS.map((p) => path.join(home, p))].filter((p) => fs.existsSync(p)).map((p) => fs.realpathSync(p)))].filter(within)
 }

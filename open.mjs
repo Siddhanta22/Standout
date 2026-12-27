@@ -84,6 +84,10 @@ async function doorway(port, internet) {
 }
 
 export class CantOpen extends Error {}
+export const PORT_TAKEN = 'Something else is using the port it needs.'
+
+// These build as they go. Anything else with a build script has to be built before it starts.
+const BUILDS_ITSELF = /react-scripts|\bvite\b(?! preview)|webpack|parcel|nodemon|--watch|\b(ng|vue-cli-service|snowpack) serve|\b(next|astro|nuxt|remix|expo) (dev|start --dev)|gatsby develop/
 
 // Gives back the address and a way to stop it. `block` is Standout's own port, which a version has no business with.
 export async function startVersion(copy, { internet = false, hidden = [], block, limit = 120_000, signal } = {}) {
@@ -108,6 +112,13 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
       if (code !== 0) throw new CantOpen(code === 'late' ? 'Installing its packages took too long.' : `Its packages couldn’t be installed. ${lastWords(out) ?? ''}`)
       out = ''
     }
+    const { build, start: begins } = readJson(path.join(dir, 'package.json')).scripts
+    if (build && scriptOf(dir) === 'start' && !BUILDS_ITSELF.test(begins)) {
+      start(['npm', 'run', 'build'])
+      await Promise.race([child.over, wait(300_000)]) // if it fails, starting it will say so
+      stop(); out = ''
+      if (over) throw new CantOpen('It was closed.')
+    }
     const port = await freePort(), until = Date.now() + limit
     start(['npm', 'run', scriptOf(dir)], { PORT: String(port), HOST: 'localhost', BROWSER: 'none', NEXT_TELEMETRY_DISABLED: '1' })
     let ended = null, first = null
@@ -119,12 +130,15 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
         if (p === block) continue
         const found = await answers(p, url)
         if (found) first ??= Date.now()
+        if (found) await wait(300) // the answer may come from another program, while this one is still finding out its port is taken
+        if (ended !== null) break
         if (found && (found.html || Date.now() - first > 5000)) {
           server = await doorway(p, internet)
           if (over) break
           return { url: `http://127.0.0.1:${server.address().port}${url}`, dir, close, over: child.over }
         }
       }
+      if (ended !== null && /EADDRINUSE|address already in use|port \S+ is (already )?(in use|taken|busy|being used)/i.test(out)) throw new CantOpen(PORT_TAKEN)
       if (ended !== null) throw new CantOpen(`It couldn’t start. ${lastWords(out) ?? ''}`.trim())
       if (Date.now() > until) throw new CantOpen('It took too long to start.')
       await wait(300)

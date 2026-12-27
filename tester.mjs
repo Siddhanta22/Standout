@@ -14,7 +14,13 @@ if (!browser) process.exit(1)
 const { send, on, go } = browser
 await send('Emulation.setDeviceMetricsOverride', { ...SIZES.desktop, deviceScaleFactor: 1 })
 await send('Runtime.enable')
+// There is only this one tab, so whatever would open another one opens here.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+  window.open = (url) => { if (url) location.href = url; return window }
+  for (const kind of ['click', 'submit']) document.addEventListener(kind, (e) => { const t = e.target.closest?.('a, form'); if (t?.target === '_blank') t.target = '_self' }, true)` })
+await send('Browser.setDownloadBehavior', { behavior: 'deny', eventsEnabled: true }).catch(() => {})
 const events = [] // messages and errors since the last look
+for (const e of ['Browser.downloadWillBegin', 'Page.downloadWillBegin']) on(e, (d) => { const said = `The file ${d.suggestedFilename} started downloading.`; if (!events.includes(said)) events.push(said) })
 // The browser's own name-and-password box isn't part of the page, so it gets a tool.
 let login = null, asked = false
 await send('Fetch.enable', { handleAuthRequests: true })

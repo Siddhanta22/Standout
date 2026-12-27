@@ -26,7 +26,7 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
     : { type: 'item.started', item: { type: 'command_execution', command: '/bin/zsh -lc "npm test"' } }))
   if (says(`SLOW-${me}`)) await new Promise((r) => setTimeout(r, 60_000))
   if (says(`BREAK-${me}`) || (says(`ONCE-${me}`) && !fs.existsSync(`${process.env.HOME}/again`))) { console.error('usage limit reached'); process.exit(1) }
-  if (says('NOTES')) console.log(JSON.stringify(me === 'claude' ? { type: 'result', result: 'Made it.\n\nTo get started:\n- Run npm start' } : { type: 'item.completed', item: { type: 'agent_message', text: 'Made it.\n\nTo get started:\n- Run npm start' } }))
+  if (says('NOTES')) console.log(JSON.stringify(me === 'claude' ? { type: 'result', result: 'Made it.\n\nTo get started:\n- Run npm start with your Claude key' } : { type: 'item.completed', item: { type: 'agent_message', text: 'Made it.\n\nTo get started:\n- Run npm start with your Claude key' } }))
   if (says('TELL')) fs.writeFileSync('told.txt', prompt)
   if (says('REBUILD')) fs.writeFileSync('second.txt', fs.existsSync('dist') ? 'leftovers' : 'no leftovers')
   else if (says('SECOND')) fs.writeFileSync('second.txt', `second by ${me}\n`)
@@ -36,6 +36,11 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   if (says('SERVER')) {
     fs.writeFileSync('server.js', says('CRASH') ? 'console.error("Error: no such thing")\nprocess.exit(1)' : `require('http').createServer((q, s) => s.setHeader('content-type', 'text/html').end('<h1>served by ${me}, host ' + q.headers.host + '</h1>')).listen(process.env.PORT, 'localhost')`)
     fs.writeFileSync('package.json', JSON.stringify({ scripts: { start: 'node server.js' } }))
+  }
+  if (says('FIXEDPORT')) fs.writeFileSync('server.js', `const port = ${/FIXEDPORT-(\d+)/.exec(request)[1]}; require('http').createServer((q, s) => s.setHeader('content-type', 'text/html').end('<h1>served by ${me}</h1>')).listen(port, 'localhost', () => console.log('http://localhost:' + port))`)
+  if (says('BUILDFIRST')) {
+    fs.writeFileSync('server.js', `const page = require('fs').readFileSync('dist/index.html'); require('http').createServer((q, s) => s.setHeader('content-type', 'text/html').end(page)).listen(process.env.PORT, 'localhost')`)
+    fs.writeFileSync('package.json', JSON.stringify({ scripts: { build: `mkdir -p dist && echo '<h1>built by ${me}</h1>' > dist/index.html`, start: 'node server.js' } }))
   }
   if (says('PACKAGE')) {
     fs.mkdirSync('tiny', { recursive: true }); fs.writeFileSync('tiny/package.json', JSON.stringify({ name: 'tiny', version: '1.0.0' }))

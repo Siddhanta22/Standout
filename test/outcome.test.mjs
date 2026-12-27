@@ -57,3 +57,7 @@ test('tests count only if they passed before the change', () => {
 })
 test('one version that doesn’t work is not presented as finished', () => assert.deepEqual(decide({ codex: tried(['a', 'no']) }), { kind: 'single', winner: 'codex', broken: ['a'] }))
 test('a version that changed nothing is never the suggested one', () => assert.equal(decide({ claude: same, codex: ok }, { claude: v('claude'), codex: v('codex') }).winner, 'codex'))
+test('a version that changed nothing can’t win just because its tests still pass', () => {
+  const r = { claude: { ...same, checks: { test: 'passed' } }, codex: { ...ok, checks: { test: 'failed' } } }
+  assert.equal(settled(r, { test: 'passed' }), null)
+})

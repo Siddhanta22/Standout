@@ -12,7 +12,7 @@ const failures = (r, before) => Object.entries(checked(r, before)).filter(([, t]
 // Working comes first: if only one version fails something the other one does, the other one wins, whatever the judges would like better.
 export function settled(results, before) {
   const names = Object.keys(results)
-  if (names.length !== 2 || names.some((n) => results[n].failed)) return null
+  if (names.length !== 2 || names.some((n) => results[n].failed || !results[n].diff)) return null // changing nothing never breaks anything
   const lost = Object.fromEntries(names.map((n, i) => {
     const mine = checked(results[n], before), theirs = checked(results[names[1 - i]], before)
     return [n, Object.keys(mine).filter((what) => mine[what].worked === 'no' && theirs[what]?.worked === 'yes').map((what) => ({ what, saw: mine[what].saw }))]

@@ -15,7 +15,8 @@ import { randomBytes } from 'node:crypto'
 import { DEMO, changedFiles, git, hasKeys, hash, leaveOut, must, snapshot } from './files.mjs'
 import { activity, ending } from './activity.mjs'
 import { decide, settled } from './outcome.mjs'
-import { canStart, isPage, openCopy } from './open.mjs'
+import { readNote } from './conversation.mjs'
+import { PORT_TAKEN, canStart, isPage, openCopy } from './open.mjs'
 import { screenshots } from './screenshots.mjs'
 import { caches, looksTested, readHow, readTests, testsPrompt, testsSchema } from './testing.mjs'
 import { filesIn, overview, planPrompt, planSchema, readPlan, tryAll, tryPrompt } from './trying.mjs'
@@ -181,12 +182,22 @@ function build(name, bin, copy, prompt, limit, shots = []) {
     : run(bin, [...codexArgs, '--json', ...attach(shots), ...pick(name), '--web-search', online ? 'live' : 'disabled', ...codexLimits(real, downloads), '-'], { cwd: copy, input: prompt, limit, agent: name, onLine, ...more })
 }
 
+// Some projects insist on one port, which the other version may be using right now. So wait a while for it.
+async function openFor(agent, copy) {
+  for (const until = Date.now() + 120_000; ;) {
+    try { return await openCopy(copy, { internet: online, block: Number(process.env.STANDOUT_PORT) || undefined, limit: 60_000, signal: quit[agent].signal }) } catch (e) {
+      if (e.message !== PORT_TAKEN || Date.now() > until || stopped.has(agent)) throw e
+      await new Promise((r) => setTimeout(r, 2000))
+    }
+  }
+}
+
 // Starts a version in a spare copy and takes pictures of it. No pictures if it has no page, or can't start.
 async function pictures(copy, outDir, label, demo, agent) {
   if (stopped.has(agent) || (!isPage(copy) && !canStart(copy))) return []
   let app
   try {
-    app = await openCopy(copy, { internet: online, block: Number(process.env.STANDOUT_PORT) || undefined, limit: 60_000, signal: quit[agent].signal })
+    app = await openFor(agent, copy)
     return await screenshots(app.url, outDir, label, { demo, internet: online })
   } catch (e) {
     console.log(`  (no pictures of ${NAMES[agent]}'s version: ${e.message})`)
@@ -232,21 +243,21 @@ function sendTester(tester, bin, app, dir, prompt, more, agent) {
 }
 
 // Starts a version in a spare copy, takes its pictures, and has the list tried on it.
-async function tryOut(name, copy, plan, { bins, project, request, note, demo, runDir }) {
+async function tryOut(name, copy, plan, { bins, project, request, note, demo, runDir, original, testers }) {
   const none = { shots: [], tried: [] }
   if (!plan.visible || stopped.has(name) || (!isPage(copy) && !canStart(copy))) return none
   const screens = path.join(runDir, 'screens'), dir = path.join(runDir, randomBytes(4).toString('hex')) // no names, because the tester could see them
-  const open = () => openCopy(copy, { internet: online, block: Number(process.env.STANDOUT_PORT) || undefined, limit: 60_000, signal: quit[name].signal })
+  const refused = (e) => /couldn’t start/.test(e.message)
   let app
-  try { app = await open().catch((e) => (/couldn’t start/.test(e.message) ? open() : Promise.reject(e))) } catch (e) {
-    const sure = /couldn’t start/.test(e.message) && !hasKeys(project) // it may only have missed your private keys
-    return { shots: [], tried: [{ what: 'It opens', worked: sure ? 'no' : 'unsure', saw: e.message }] }
+  try { app = await openFor(name, copy).catch((e) => (refused(e) ? openFor(name, copy) : Promise.reject(e))) } catch (e) {
+    let sure = refused(e) && !hasKeys(project), saw = e.message // it may only have missed your private keys
+    if (sure && canStart(original)) await openFor(name, original).then((a) => a.close(), (e) => { if (refused(e)) { sure = false; saw = 'The project didn’t start here before the change either.' } })
+    return { shots: [], tried: [{ what: 'It opens', worked: sure ? 'no' : 'unsure', saw }] }
   }
   try {
     const shots = await screenshots(app.url, screens, name, { demo, internet: online })
     if (!plan.tries.length || stopped.has(name)) return { shots, tried: [] }
-    const used = path.join(screens, `${name}-used.png`), testers = Object.keys(bins)
-    if (Math.random() < 0.5) testers.reverse() // neither agent is always the tester
+    const used = path.join(screens, `${name}-used.png`)
     fs.mkdirSync(dir, { recursive: true })
     const tried = await tryAll(plan.tries, dir, (numbers, out, second) => {
       const tester = second ? testers.at(-1) : testers[0]
@@ -263,9 +274,9 @@ async function buildAndReview(name, bin, copy, gitDir, request, rules, log, plan
   const readDemo = () => (fs.existsSync(demoFile) ? fs.readFileSync(demoFile, 'utf8') : '')
   const first = await build(name, bin, copy, buildPrompt(request, rules), TIME_LIMIT)
   log(first)
-  if (!first.ok) return { r: first, note: '', shots: [] }
-  let said = note(first), demo = readDemo()
-  if (!(await planned).visible) { fs.rmSync(demoFile, { force: true }); return { r: first, note: said, shots: [], demo } }
+  if (!first.ok) return { r: first, said: '' }
+  let said = closing(first), demo = readDemo()
+  if (!(await planned).visible) { fs.rmSync(demoFile, { force: true }); return { r: first, said, demo } }
   step(name, 'Looking at its own screenshots')
   const shotDir = path.join(copy, 'both-screenshots')
   const shots = await pictures(copy, shotDir, 'page', demo, name)
@@ -273,18 +284,17 @@ async function buildAndReview(name, bin, copy, gitDir, request, rules, log, plan
     git(gitDir, copy, 'commit', '-qm', 'first version', '--no-verify')
     const second = await build(name, bin, copy, reviewPrompt(request, shots), Math.max(deadline - Date.now(), 1), shots)
     log(second)
-    if (second.ok) { said += `\n\nAfter seeing screenshots: ${note(second)}`; demo = readDemo() || demo }
+    if (second.ok) { said += `\n\nAfter seeing screenshots: ${closing(second)}`; demo = readDemo() || demo }
     else { git(gitDir, copy, 'reset', '-q', '--hard'); git(gitDir, copy, 'clean', '-qfd') } // keep the working first version
   }
   fs.rmSync(shotDir, { recursive: true, force: true })
   fs.rmSync(demoFile, { force: true })
-  return { r: first, note: said, demo }
+  return { r: first, said, demo }
 }
 
-// The agent's closing message, without its name so the judges stay blind.
-function note(r) {
-  return (ending(r.out).said ?? '').trim().slice(0, 6000).replace(/\[([^\]]+)\]\((?!https?:)[^)]*\)/g, '$1').replace(/\b(claude|codex)\b(?!\.md)/gi, 'the developer')
-}
+// The agent's closing message. The person gets it as it is; judges and testers get it without the agent's name, so they stay blind.
+const closing = (r) => (ending(r.out).said ?? '').trim().slice(0, 12_000).replace(/\[([^\]]+)\]\((?!https?:)[^)]*\)/g, '$1')
+const blind = (text) => text.replace(/\b(claude|codex)\b(?!\.md)/gi, 'the developer')
 
 function whyFailed(r) {
   if (r.timedOut) return 'it took too long'
@@ -312,10 +322,10 @@ async function check(copy, agent, how) {
     results.build = r.ok ? 'passed' : 'failed'
     if (!r.ok) results.buildOutput = (r.out + r.err).slice(-1500)
   }
-  if (scripts.test) return { ...results, ...readTests(await go('npm', 'run', 'test')) }
+  if (scripts.test) return { ...results, ...readTests(await go('npm', 'run', 'test'), true, online) }
   if (!how.test) return results
   const ready = !how.setup || (online && (await go('sh', '-c', how.setup)).ok)
-  return { ...results, ...readTests(await go('sh', '-c', how.test), ready) }
+  return { ...results, ...readTests(await go('sh', '-c', how.test), ready, online) }
 }
 
 // In a new project only the finished version knows how its tests run.
@@ -456,6 +466,9 @@ async function main() {
 
   console.log('Claude and Codex are both building this. It can take up to 20 minutes.')
   const planned = makePlan(names, bins, copies.before, request, runDir).catch(() => readPlan(null)) // meanwhile, so nobody waits for it
+  // The same tester for every version, and neither agent is always the one. A version from before keeps the tester it had.
+  const testers = Object.keys(bins).sort(() => Math.random() - 0.5)
+  if (job?.added) testers.sort((a, b) => (a === job.added) - (b === job.added))
   // In a spare copy, so what the checks leave behind isn't taken for the agent's work.
   const checkCopy = async (name, plan) => {
     const spare = work(`check-${name}`)
@@ -473,16 +486,16 @@ async function main() {
     const gitDir = path.join(runDir, `${name}.git`)
     const log = (r) => fs.appendFileSync(path.join(runDir, `${name}.log`), `${r.out}\n${r.err}\n`)
     try {
-      const { r, note, demo } = await buildAndReview(name, bins[name], copies[name], gitDir, request, rules, log, planned)
-      const diff = changes(gitDir, copies[name])
+      const { r, said, demo } = await buildAndReview(name, bins[name], copies[name], gitDir, request, rules, log, planned)
+      const diff = changes(gitDir, copies[name]), note = blind(said), { start } = readNote(said)
       const failed = stopped.has(name) ? 'you stopped it' : r.ok ? null : whyFailed(r)
       const minutes = ((Date.now() - started) / 60_000).toFixed(1)
       console.log(`  ${NAMES[name]} ${failed ? `didn't finish: ${failed}` : `finished in ${minutes} min${diff ? '' : ' and says no changes are needed'}`}`)
-      results[name] = { failed, diff, note, demo, model: `${LEVELS[level][name]}, ${EFFORT}`, minutes, checks: {}, shots: [], files: failed ? 0 : changedFiles(gitDir, copies[name]).length }
+      results[name] = { failed, diff, note, start, demo, model: `${LEVELS[level][name]}, ${EFFORT}`, minutes, checks: {}, shots: [], files: failed ? 0 : changedFiles(gitDir, copies[name]).length }
       if (!failed) {
         git(gitDir, copies[name], 'commit', '-qm', 'finished', '--allow-empty', '--no-verify')
         step(name, 'Checking that it works')
-        const [checks, tryResult] = await Promise.all([checkCopy(name, await planned), diff ? tryOut(name, copies[name], await planned, { bins, project, request, note, demo, runDir }) : null])
+        const [checks, tryResult] = await Promise.all([checkCopy(name, await planned), diff ? tryOut(name, copies[name], await planned, { bins, project, request, note, demo, runDir, original: copies.before, testers }) : null])
         Object.assign(results[name], { checks, ...tryResult })
       }
     } catch (e) { // one agent's trouble must not cost you the other's work
