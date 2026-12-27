@@ -238,6 +238,8 @@ test('what you asked for is tried in every version, and a failure only counts tw
   const tried = async (n) => (await t.state()).versions[n].tried.map((x) => [x.what, x.worked])
   assert.deepEqual(await tried('claude'), [['It opens', 'yes'], ['Someone sees the page', 'no']])
   assert.deepEqual(await tried('codex'), [['It opens', 'yes'], ['Someone sees the page', 'yes']])
+  const o = (await t.state()).outcome
+  assert.deepEqual([o.winner, o.judges], ['codex', 0]) // the judges here always prefer claude's
   await t.post('fresh')
   await t.build('PAGE TRY FLAKY-claude')
   assert.deepEqual(await tried('claude'), [['It opens', 'yes'], ['Someone sees the page', 'yes']])

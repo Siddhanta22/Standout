@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { decide } from '../outcome.mjs'
+import { decide, settled } from '../outcome.mjs'
 const ok = { failed: null, diff: 'x' }, bad = { failed: 'why', diff: '' }, same = { failed: null, diff: '' }
 const v = (winner, reasons = ['r']) => ({ winner, reasons, concern: 'c', difference: 'd' })
 const kind = (...a) => decide(...a).kind
@@ -24,3 +24,27 @@ test('one finished, none finished, nothing to change', () => {
   assert.equal(kind({ claude: bad, codex: bad }), 'failed')
   assert.equal(kind({ claude: same, codex: same }), 'nochange')
 })
+
+const tried = (...list) => ({ ...ok, checks: {}, tried: list.map(([what, worked]) => ({ what, worked, saw: `saw ${what}` })) })
+test('a version that fails something the other one does can’t win, whatever the judges say', () => {
+  const r = { claude: tried(['order', 'no']), codex: tried(['order', 'yes']) }
+  const o = decide(r, { claude: v('claude'), codex: v('claude') })
+  assert.deepEqual([o.kind, o.winner, o.judges, o.lost, o.broken], ['best', 'codex', 0, [{ what: 'order', saw: 'saw order' }], undefined])
+})
+test('something that couldn’t be checked is not a failure', () => {
+  assert.equal(settled({ claude: tried(['order', 'no']), codex: tried(['order', 'unsure']) }), null)
+  assert.equal(settled({ claude: tried(['order', 'unsure']), codex: tried(['order', 'yes']) }), null)
+})
+test('when each fails something, or both fail the same, the judges decide and it says what is broken', () => {
+  const each = { claude: tried(['a', 'no'], ['b', 'yes']), codex: tried(['a', 'yes'], ['b', 'no']) }
+  assert.equal(settled(each), null)
+  const o = decide({ claude: tried(['a', 'no']), codex: tried(['a', 'no']) }, { claude: v('codex'), codex: v('codex') })
+  assert.deepEqual([o.kind, o.winner, o.broken], ['best', 'codex', ['a']])
+})
+test('tests count only if they passed before the change', () => {
+  const r = { claude: { ...ok, checks: { test: 'failed' } }, codex: { ...ok, checks: { test: 'passed' } } }
+  assert.equal(settled(r, { test: 'passed' }).winner, 'codex')
+  for (const before of [{ test: 'failed' }, {}, undefined]) assert.equal(settled(r, before), null)
+  assert.equal(settled({ claude: { ...ok, checks: { test: 'unchecked' } }, codex: r.codex }, { test: 'passed' }), null)
+})
+test('one version that doesn’t work is not presented as finished', () => assert.deepEqual(decide({ codex: tried(['a', 'no']) }), { kind: 'single', winner: 'codex', broken: ['a'] }))
