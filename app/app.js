@@ -210,9 +210,9 @@ function versionButtons(t, name, { label = 'Use this', main = true } = {}) {
     v.changed && button('See code changes', () => showCode(t.id, name), 'link')), noteFor(`${t.id}/${name}`))
 }
 
-function picture(t, name) {
+function picture(t, name, first = '') {
   const v = t.versions[name]
-  if (v.shot) return h('img.shot', { src: v.shot, alt: `Screenshot of ${NAMES[name]}’s version` })
+  if (v.shot) return h('img.shot', { src: v.shot + first, alt: `Screenshot of ${NAMES[name]}’s version` })
   return h('p.noshot', {}, v.changed ? `${v.files} ${v.files === 1 ? 'file' : 'files'} changed` : 'No changes needed')
 }
 
@@ -411,7 +411,7 @@ function reply(t, latest) {
   const tryToo = (n) => latest && !busy() && button(`Have ${NAMES[other(n)]} try it too`, () => { askToNotify(); act('also', { run: t.id }) }, 'link')
   // Side by side, with the suggested one first. Without pictures of both, the words carry it.
   const both = (text, more, why, pick) => [h('.stack', {}, heading(text), h('p', {}, more), includes),
-    h('.split.pair', {}, names.toSorted((a, b) => (b === pick) - (a === pick)).map((n) => h('.card.stack', {}, names.every((x) => v[x].shot) && picture(t, n),
+    h('.split.pair', {}, names.toSorted((a, b) => (b === pick) - (a === pick)).map((n) => h('.card.stack', {}, names.every((x) => v[x].shot) && picture(t, n, '?first'), // the same screen of each, or it isn't a fair look
       h('.row.between', {}, who(n, `${NAMES[n]}’s version`), n === pick && h('span.badge', {}, 'Suggested')), why(n), versionButtons(t, n, { label: 'Use this one', main: !pick || n === pick }))))]
   if (t.used) {
     return versionCard(t, t.used, 'It’s in your project',

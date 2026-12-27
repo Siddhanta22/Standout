@@ -8,6 +8,7 @@ const page = args[args.indexOf('--mcp-config') + 1]?.startsWith?.('{"mcpServers'
 if (page) { // the tester: it asks the running version whose it is, and the request says what it should find
   const job = JSON.parse(page[1]), whose = /by (claude|codex)/.exec(await (await fetch(job.url)).text())?.[1]
   const worked = says(`FAILS-${whose}`) || (says(`FLAKY-${whose}`) && me === 'claude') ? 'no' : 'yes'
+  fs.writeFileSync(job.picture, 'after trying it')
   fs.writeFileSync(job.out, JSON.stringify(Object.fromEntries([...prompt.matchAll(/^(\d)\. /gm)].map((m) => [m[1], { worked, saw: `${me} saw it` }]))))
 } else if (prompt.includes('<project_files>')) {
   const answer = { visible: !says('NOSCREEN'), tries: says('TRY') ? ['Someone sees the page'] : [], setup: '', test: says('OTHERTEST') ? 'grep -q claude made.txt' : says('NOTOOL') ? 'nosuchtool test' : '' }

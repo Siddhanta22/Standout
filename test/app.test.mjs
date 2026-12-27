@@ -267,6 +267,14 @@ test('a project that couldn’t start before the change isn’t held against a v
   assert.deepEqual([s.versions.claude.tried[0].worked, s.outcome.broken], ['unsure', undefined])
 })
 
+test('side by side, both pictures show the same moment', async () => {
+  const t = await app()
+  await t.build('SERVER TRY')
+  const { shot } = (await t.state()).versions.claude, get = async (u) => (await fetch(t.url + u)).text()
+  assert.equal(await get(shot), 'after trying it')
+  assert.match(await get(`${shot}?first`), /PNG/)
+})
+
 test('versions that need the same port, or a build first, are both tried', async () => {
   const t = await app(), works = async () => Object.values((await t.state()).versions).map((v) => v.tried.map((x) => x.worked).join())
   await t.build('SERVER TRY FIXEDPORT-39641')

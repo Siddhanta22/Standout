@@ -392,7 +392,7 @@ const server = http.createServer(async (req, res) => {
       if (!live || !Object.hasOwn(live.did, run)) throw new Problem('Nothing to show.', 404)
       return send(200, live.did[run])
     }
-    if (api === 'api' && what === 'shot') { const { t } = finished(run, name); return send(200, fs.readFileSync(path.join(dirOf(run), 'screens', `${name}-${t.results[name].shot}.png`)), 'image/png', 'private, max-age=86400') }
+    if (api === 'api' && what === 'shot') { const { t } = finished(run, name); return send(200, fs.readFileSync(path.join(dirOf(run), 'screens', `${name}-${url.searchParams.has('first') ? 'desktop' : t.results[name].shot}.png`)), 'image/png', 'private, max-age=86400') }
     if (api === 'api' && what === 'code') {
       const { copy, gitDir } = finished(run, name)
       const files = changedFiles(gitDir, copy)
