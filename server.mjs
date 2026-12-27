@@ -201,7 +201,7 @@ function listChats(runs) {
   // Attempts you stopped don't count, and a conversation with nothing else is only listed while it's open.
   const chats = Object.values(Object.groupBy(runs, (t) => t.chat)).filter((turns) => turns[0].chat === settings.chat || turns.some((t) => !t.outcome.stopped)).map((all) => {
     const kept = all.filter((t) => !t.outcome.stopped), turns = kept.length ? kept : all.slice(-1), last = turns.at(-1)
-    return { id: last.chat, request: turns[0].request, count: turns.length, project: path.basename(last.project), kind: last.outcome.kind, winner: last.outcome.winner ?? null, stopped: !!last.outcome.stopped, used: turns.findLast((t) => t.used)?.used ?? null, at: last.at, building: false }
+    return { id: last.chat, request: turns[0].request, count: turns.length, project: path.basename(last.project), kind: last.outcome.kind, winner: last.outcome.winner ?? null, broken: !!last.outcome.broken, stopped: !!last.outcome.stopped, used: turns.findLast((t) => t.used)?.used ?? null, at: last.at, building: false }
   })
   if (live) {
     let chat = chats.find((c) => c.id === live.chat)

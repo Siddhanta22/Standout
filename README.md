@@ -10,9 +10,10 @@ It runs on your own computer, in your browser. This is an early prototype.
 
 1. Choose a project folder and describe what you want.
 2. Each agent builds it in its own copy of your project, including changes you haven't committed.
-3. Claude and Codex each judge the results without being told who made which.
-4. If the judges agree, you see the **Best result**. If they don't, you see a **Close call** with the case for each version.
-5. Open a version to try it, read its code changes, then choose **Use this** to put it in your project.
+3. Each finished version is started in a spare copy and tried in a hidden browser: what you asked for is done with made-up details, the same list for every version. Your project's own tests run too, in whatever language it uses.
+4. A version that fails something the other one does can't win. Otherwise Claude and Codex each judge the results without being told who made which.
+5. If the judges agree, you see the **Best result**. If they don't, you see a **Close call** with the case for each version.
+6. Open a version to try it, read its code changes, then choose **Use this** to put it in your project.
 
 You can also pick a single agent, and ask for changes in the same conversation.
 
@@ -24,7 +25,7 @@ You need:
 - [Node.js](https://nodejs.org) (made and tested with version 24)
 - Git
 - Claude Code and Codex, signed in. Either the commands or their VS Code extensions will do.
-- Chrome, Edge or Chromium, if you want screenshots of finished web pages
+- Chrome, Edge or Chromium, if you want finished web pages tried out and photographed
 
 ```bash
 git clone https://github.com/Siddhanta22/standout.git
@@ -57,7 +58,8 @@ Conversations and finished versions are saved in `runs/`, which Git ignores.
 
 ## What it can't do yet
 
-- Open Python and other projects that don't start with `npm start` or `npm run dev`. Plain web pages do open.
+- Open or try out Python and other projects that don't start with `npm start` or `npm run dev`. Plain web pages work, and tests run in any language.
+- Fix a version that failed a check. You see what doesn't work, and can ask for the fix.
 - Run more than one build at a time.
 - Run on Windows or Linux with any promise. Some groundwork is there, but it hasn't been tried on a real computer.
 
@@ -74,7 +76,7 @@ npm test
 | `server.mjs` | The local app and everything its buttons do |
 | `app/` | The page you see |
 | `both.mjs` | Runs the agents and the judges |
-| `outcome.mjs` | Turns the judges' answers into one recommendation |
+| `outcome.mjs` | Turns the checks and the judges' answers into one recommendation |
 | `conversation.mjs` | What agents are told about earlier requests |
 | `activity.mjs` | Turns agent output into readable steps |
 | `files.mjs` | Puts a version into your project, and takes it out again |
