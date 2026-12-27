@@ -81,6 +81,7 @@ npm test
 | `open.mjs` | Starts a finished version so you can try it |
 | `browser.mjs` | The hidden browser that checks finished versions |
 | `screenshots.mjs` | Takes pictures of running versions |
+| `trying.mjs`, `tester.mjs` | Work out what to try, and try it in the hidden browser |
 | `system.mjs` | Sandboxing, and what differs between systems |
 | `design/gen.py` | Generates the design boards |
 

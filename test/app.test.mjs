@@ -232,6 +232,23 @@ test('a version with its own server opens in a spare copy, and says why when it 
   assert.match(broken.error, /couldn’t start\. Error: no such thing/)
 })
 
+test('what you asked for is tried in every version, and a failure only counts twice', async () => {
+  const t = await app()
+  await t.build('SERVER TRY FAILS-claude')
+  const tried = async (n) => (await t.state()).versions[n].tried.map((x) => [x.what, x.worked])
+  assert.deepEqual(await tried('claude'), [['It opens', 'yes'], ['Someone sees the page', 'no']])
+  assert.deepEqual(await tried('codex'), [['It opens', 'yes'], ['Someone sees the page', 'yes']])
+  await t.post('fresh')
+  await t.build('PAGE TRY FLAKY-claude')
+  assert.deepEqual(await tried('claude'), [['It opens', 'yes'], ['Someone sees the page', 'yes']])
+  await t.post('fresh')
+  await t.build('SERVER CRASH TRY')
+  assert.deepEqual(await tried('codex'), [['It opens', 'no']])
+  await t.post('fresh')
+  await t.build('PAGE NOSCREEN TRY')
+  assert.deepEqual([await tried('codex'), (await t.state()).versions.codex.shot], [[], null])
+})
+
 test('the internet question is asked per project, and agents are told the answer', async () => {
   const t = await app()
   assert.equal((await t.state()).internet, null)

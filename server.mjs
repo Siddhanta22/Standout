@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { base, lostBase, remember } from './conversation.mjs'
-import { alongside, changedFiles, fileDiff, leaveOut, undo, useVersion } from './files.mjs'
+import { alongside, changedFiles, fileDiff, hasKeys, undo, useVersion } from './files.mjs'
 import { CantOpen, TYPES, canStart, installer, isPage, newPackages, openCopy } from './open.mjs'
 import { editor, folderWindows, fromWindow, holdsHome, missing, tooWide } from './system.mjs'
 
@@ -41,7 +41,7 @@ function readRun(id) {
   if (!cache.has(id)) {
     const r = readJson(path.join(dirOf(id), 'result.json')), turn = readJson(path.join(dirOf(id), 'turn.json'), {})
     if (!r?.outcome || turn.cancelled) return null
-    const results = Object.fromEntries(Object.entries(r.results).map(([n, v]) => [n, { failed: v.failed, diff: !!v.diff, note: v.note, model: v.model, minutes: v.minutes, files: v.files, build: v.checks.build, test: v.checks.test, shot: !!v.shots?.length }]))
+    const results = Object.fromEntries(Object.entries(r.results).map(([n, v]) => [n, { failed: v.failed, diff: !!v.diff, note: v.note, model: v.model, minutes: v.minutes, files: v.files, build: v.checks.build, test: v.checks.test, shot: v.shots?.length ? (v.shots.some((f) => f.endsWith('-used.png')) ? 'used' : 'desktop') : null, tried: v.tried ?? [] }]))
     if (r.outcome.kind === 'failed' && Object.values(r.results).every((v) => v.failed === 'you stopped it')) r.outcome.stopped = true
     cache.set(id, { id, chat: turn.chat ?? id, who: turn.who ?? 'all', from: turn.from ?? null, on: turn.on ?? [], added: turn.added ?? null, also: turn.also ?? null,
       request: r.request, project: r.project, copies: r.copies, outcome: r.outcome, results, at: startedAt(id) })
@@ -293,9 +293,6 @@ const previews = new Map() // copy -> { run, ready, close }
 const MOST_OPEN = 4
 function closePreview(key) { const p = previews.get(key); previews.delete(key); p?.close() }
 
-// Private settings such as .env are never in a copy, so parts of it may not work there.
-const hasKeys = (project) => { try { return fs.readdirSync(project).some((f) => /^\.env(\.|$)/i.test(f) && leaveOut(f)) } catch { return false } }
-
 async function openVersion(id, name) {
   const { t, copy } = finished(id, name), internet = allowed(t.project) === true
   if (previews.has(copy) && previews.get(copy).internet !== internet) closePreview(copy) // you changed your mind since
@@ -393,7 +390,7 @@ const server = http.createServer(async (req, res) => {
       if (!live || !Object.hasOwn(live.did, run)) throw new Problem('Nothing to show.', 404)
       return send(200, live.did[run])
     }
-    if (api === 'api' && what === 'shot') { finished(run, name); return send(200, fs.readFileSync(path.join(dirOf(run), 'screens', `${name}-desktop.png`)), 'image/png', 'private, max-age=86400') }
+    if (api === 'api' && what === 'shot') { const { t } = finished(run, name); return send(200, fs.readFileSync(path.join(dirOf(run), 'screens', `${name}-${t.results[name].shot}.png`)), 'image/png', 'private, max-age=86400') }
     if (api === 'api' && what === 'code') {
       const { copy, gitDir } = finished(run, name)
       const files = changedFiles(gitDir, copy)

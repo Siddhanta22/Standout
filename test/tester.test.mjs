@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import readline from 'node:readline'
+import { test } from 'node:test'
+import { findBrowser } from '../system.mjs'
+import { overview, readPlan, tryAll } from '../trying.mjs'
+
+const PAGE = `<title>Shop</title><h1>Cakes</h1>
+<form onsubmit="event.preventDefault(); if (!confirm('Order it?')) return; out.textContent = 'Ordered by ' + who.value + ' for ' + day.value + ', ' + size.value + (gift.checked ? ', as a gift' : '')">
+<label>Name <input id="who" required></label><label>Day <input id="day" type="date"></label>
+<label>Size <select id="size"><option>Small</option><option>Large</option></select></label>
+<label><input id="gift" type="checkbox"> A gift</label><button>Order</button></form><p id="out"></p>
+<div style="position:relative"><button onclick="out.textContent='covered was pressed'">Covered</button><div style="position:absolute;inset:0;background:red"></div></div>
+<button onclick="nothing.here()">Broken</button>`
+
+test('a tester can use a page the way a person does, and nothing else', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tester-test-'))
+  fs.writeFileSync(path.join(dir, 'password.txt'), 'letmein'); fs.writeFileSync(path.join(path.dirname(dir), 'outside-tester.txt'), 'secret')
+  const site = http.createServer((q, s) => {
+    if (q.url === '/admin' && q.headers.authorization !== `Basic ${btoa('owner:letmein')}`) return s.writeHead(401, { 'www-authenticate': 'Basic realm="x"' }).end('No entry')
+    s.setHeader('content-type', 'text/html').end(q.url === '/admin' ? '<h1>Orders</h1>' : PAGE)
+  })
+  await new Promise((r) => site.listen(0, '127.0.0.1', r))
+  const out = path.join(dir, 'out.json'), picture = path.join(dir, 'used.png')
+  const child = spawn(process.execPath, [path.join(import.meta.dirname, '../tester.mjs'), JSON.stringify({ url: `http://127.0.0.1:${site.address().port}/`, dir, out, picture, count: 2, limit: 60_000 })])
+  const waiting = new Map(); let id = 0
+  readline.createInterface({ input: child.stdout }).on('line', (l) => { const m = JSON.parse(l); waiting.get(m.id)(m.result) })
+  const ask = (method, params) => new Promise((r) => { waiting.set(++id, r); child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`) })
+  const use = async (name, args = {}) => { const r = await ask('tools/call', { name, arguments: args }); return r.content[0].text ?? r.content[0].mimeType }
+  try {
+    assert.equal((await ask('initialize', { protocolVersion: '2025-06-18' })).protocolVersion, '2025-06-18')
+    const seen = await use('look'), number = (what) => +new RegExp(`\\[(\\d+)\\] [^\\n]*“${what}`).exec(seen)[1]
+    assert.match(seen, /Cakes[\s\S]*date field “Day”[\s\S]*choices: Small \| Large/)
+    await use('type', { n: number('Name'), text: 'Test Person' })
+    await use('type', { n: number('Day'), text: '2027-01-31' })
+    await use('choose', { n: number('Size'), choice: 'Large' })
+    await use('press', { n: number('A gift') })
+    const done = await use('press', { n: number('Order') })
+    assert.match(done, /confirm box said “Order it\?”/)
+    assert.match(done, /Ordered by Test Person for 2027-01-31, Large, as a gift/)
+    assert.match(await use('press', { n: number('Covered') }), /on top of that/)
+    assert.match(await use('press', { n: number('Broken') }), /Page error: ReferenceError/)
+    assert.match(await use('go', { path: 'http://localhost:4100/' }), /Only pages of this app/)
+    assert.match(await use('read_file', { path: '../outside-tester.txt' }), /isn’t part of the app/)
+    assert.match(await use('go', { path: '/admin' }), /asks for a name and password/)
+    assert.match(await use('sign_in', { name: 'owner', password: (await use('read_file', { path: 'password.txt' })).trim() }), /Orders/)
+    assert.equal(await use('see'), 'image/jpeg')
+    assert.match(await use('result', { number: 3, worked: 'yes', saw: '' }), /1 to 2/)
+    await use('result', { number: 1, worked: 'yes', saw: 'Fine' }); await use('finish')
+    assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), { 1: { worked: 'yes', saw: 'Fine' } })
+    assert.ok(fs.statSync(picture).size > 1000)
+  } finally { child.stdin.end(); site.close(); site.closeAllConnections(); await new Promise((r) => child.once('exit', r)); fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(path.join(path.dirname(dir), 'outside-tester.txt'), { force: true }) }
+})
+
+test('only a failure that happens twice is a failure', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tries-'))
+  const go = (first, again) => tryAll(['a', 'b'], dir, async (n, out, second) => { fs.rmSync(out, { force: true }); const x = second ? again : first; if (x) fs.writeFileSync(out, JSON.stringify(x)) }).then((r) => r.map((t) => t.worked))
+  const yes = { worked: 'yes', saw: '' }, no = { worked: 'no', saw: '' }
+  assert.deepEqual(await go({ 1: yes, 2: no }, { 2: no }), ['yes', 'no'])
+  assert.deepEqual(await go({ 1: yes, 2: no }, { 2: yes }), ['yes', 'yes'])
+  assert.deepEqual(await go({ 1: yes, 2: no }, null), ['yes', 'unsure'])
+  assert.deepEqual(await go({ 1: yes }, null), ['yes', 'unsure'])
+  assert.deepEqual(await go(null, { 1: yes, 2: no }), ['yes', 'unsure']) // the first tester never answered
+  fs.rmSync(dir, { recursive: true })
+})
+
+test('a plan is cleaned up, and nothing private is in the overview', () => {
+  assert.deepEqual(readPlan(null), { visible: true, tries: [] })
+  assert.deepEqual(readPlan({ visible: false, tries: ['x'] }), { visible: false, tries: [] })
+  assert.deepEqual(readPlan({ visible: true, tries: [' a ', '', 5, 'b', 'c', 'd', 'e'] }).tries, ['a', 'b', 'c', 'd'])
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'overview-'))
+  assert.match(overview(dir), /the folder is empty/)
+  fs.writeFileSync(path.join(dir, '.env'), 'KEY=1'); fs.writeFileSync(path.join(dir, 'README.md'), 'Run make test')
+  assert.match(overview(dir), /Run make test/); assert.doesNotMatch(overview(dir), /\.env|KEY/)
+  fs.rmSync(dir, { recursive: true })
+})

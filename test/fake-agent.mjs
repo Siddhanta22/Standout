@@ -4,7 +4,16 @@ import fs from 'node:fs'
 import { execFileSync } from 'node:child_process'
 const args = process.argv.slice(2), me = args[0] === 'exec' ? 'codex' : 'claude'
 const prompt = fs.readFileSync(0, 'utf8'), request = /<request>([\s\S]*?)<\/request>/.exec(prompt)?.[1] ?? '', says = (word) => request.includes(word)
-if (args.includes('--output-schema') || args.includes('--json-schema')) {
+const page = args[args.indexOf('--mcp-config') + 1]?.startsWith?.('{"mcpServers') ? JSON.parse(args[args.indexOf('--mcp-config') + 1]).mcpServers.page.args : JSON.parse(args.find((a) => a.startsWith('mcp_servers.page.args='))?.slice(22) ?? 'null')
+if (page) { // the tester: it asks the running version whose it is, and the request says what it should find
+  const job = JSON.parse(page[1]), whose = /by (claude|codex)/.exec(await (await fetch(job.url)).text())?.[1]
+  const worked = says(`FAILS-${whose}`) || (says(`FLAKY-${whose}`) && me === 'claude') ? 'no' : 'yes'
+  fs.writeFileSync(job.out, JSON.stringify(Object.fromEntries([...prompt.matchAll(/^(\d)\. /gm)].map((m) => [m[1], { worked, saw: `${me} saw it` }]))))
+} else if (prompt.includes('<project_files>')) {
+  const answer = { visible: !says('NOSCREEN'), tries: says('TRY') ? ['Someone sees the page'] : [] }
+  if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
+  else console.log(JSON.stringify({ structured_output: answer }))
+} else if (args.includes('--output-schema') || args.includes('--json-schema')) {
   if (says('SLOW-judges')) await new Promise((r) => setTimeout(r, 60_000))
   const a = prompt.slice(prompt.indexOf('<version_A>'), prompt.indexOf('</version_A>'))
   const wanted = says('SPLIT') && me === 'codex' ? 'by codex' : 'by claude'

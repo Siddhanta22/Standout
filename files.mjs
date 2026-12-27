@@ -30,6 +30,9 @@ export function snapshot(gitDir, copy) {
 export const leaveOut = (f) => f.split('/').some((p) =>
   ['.claude', '.codex', '.agents', '.mcp.json', '.git', '.envrc', '.npmrc'].includes(p.toLowerCase()) || (/^\.env(\.|$)/i.test(p) && !/example|sample/.test(p)))
 
+// Private settings such as .env are never in a copy, so parts of a version may not work there.
+export const hasKeys = (project) => { try { return fs.readdirSync(project).some((f) => /^\.env(\.|$)/i.test(f) && leaveOut(f)) } catch { return false } }
+
 const look = (file) => { try { return fs.lstatSync(file) } catch { return null } }
 
 export function hash(file) {
