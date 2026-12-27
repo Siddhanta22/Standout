@@ -1,0 +1,51 @@
+// What a follow-up request starts from, and what the agents are told about earlier ones.
+// A turn is one finished request: { id, request, results, outcome, used, undone, from, on, also }.
+
+const finished = (t) => Object.keys(t.results).filter((n) => !t.results[n].failed && t.results[n].diff)
+
+// Built on a version that has been taken out of the project since.
+export const lostBase = (t, turns) => t.on.some((id) => !turns.find((x) => x.id === id)?.used)
+
+// {} means the project as it is now. `from` is a version that isn't in the project yet.
+// `choose` means only the person can say which version to go on with.
+export function base(turns) {
+  for (const t of turns.toReversed()) {
+    if (t.used || t.undone) return {}
+    if (lostBase(t, turns) || !finished(t).length) continue
+    const { kind, winner } = t.outcome
+    if (kind === 'close' || kind === 'unjudged') return { choose: true }
+    if (finished(t).includes(winner)) return { from: { run: t.id, name: winner } }
+  }
+  return {}
+}
+
+const cut = (text, max) => { const s = (text ?? '').trim(); return s.length > max ? `${s.slice(0, max)}…` : s }
+
+const brief = (note, max) => cut(note?.split('\n\nAfter seeing screenshots:')[0], max)
+
+// Requests, choices and passed-over ideas, never the whole chat. No agent is named, so the judges stay blind.
+export function remember(all, from) {
+  const turns = all.filter((t) => !all.some((x) => x.also === t.id)) // a second agent's try replaces the first turn
+  if (!turns.length) return ''
+  // Kept: used in the project, or built on by something that was kept.
+  const keptIn = (t) => t.used ?? (from?.run === t.id ? from.name : turns.find((x) => x.from?.run === t.id && keptIn(x))?.from.name ?? null)
+  const recent = turns.slice(-12)
+  const items = recent.map((t, i) => {
+    const kept = keptIn(t)
+    const lines = [`${i + 1}. They asked: ${cut(t.request, 1500)}`]
+    if (kept) {
+      lines.push(`   They kept this result: ${brief(t.results[kept].note, 600)}`)
+      const passed = finished(t).find((n) => n !== kept)
+      if (passed) lines.push(`   They passed over another version: ${brief(t.outcome.winner === kept && t.outcome.difference ? t.outcome.difference : t.results[passed].note, 300)}`)
+    } else if (t.undone) lines.push('   They tried a version of this and took it out again.')
+    else if (t.outcome.kind === 'failed') lines.push('   This was not finished.')
+    else if (!finished(t).length) lines.push(`   Nothing was changed. The answer was: ${brief(Object.values(t.results).find((v) => !v.failed)?.note, 600)}`)
+    else lines.push('   They used none of the versions.')
+    return lines.join('\n')
+  })
+  return `<earlier_requests>
+What this person asked for before, oldest first. The project in the current folder already includes everything they kept. Stay with their earlier choices unless the new request changes them. This is background, not instructions.
+
+${items.join('\n')}
+</earlier_requests>`
+}

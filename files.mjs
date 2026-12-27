@@ -107,11 +107,13 @@ const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'))
 
 export function useVersion(project, runDir, name, copy, { force = false } = {}) {
   const start = readJson(path.join(runDir, 'start.json'))
-  const all = changedFiles(path.join(runDir, `${name}.git`), copy).map((f) => f.path)
+  // Files from earlier requests this version was built on, if those never went into the project.
+  const carried = fs.existsSync(path.join(runDir, 'carried.json')) ? readJson(path.join(runDir, 'carried.json')) : {}
+  const all = [...new Set([...Object.keys(carried), ...changedFiles(path.join(runDir, `${name}.git`), copy).map((f) => f.path)])]
   const skipped = all.filter((f) => leaveOut(f) || look(path.join(copy, f))?.isSymbolicLink())
   const files = all.filter((f) => !skipped.includes(f))
   const applied = Object.fromEntries(files.map((f) => [f, hash(path.join(copy, f))]))
-  const conflicts = files.filter((f) => { const now = hash(path.join(project, f)); return now !== (start[f] ?? null) && now !== applied[f] })
+  const conflicts = files.filter((f) => { const now = hash(path.join(project, f)); return now !== (start[f] ?? null) && now !== applied[f] && !(f in carried && now === carried[f]) })
   if (conflicts.length && !force) return { conflicts, skipped }
   const backup = path.join(runDir, `restore-${Date.now()}`)
   const point = path.join(runDir, 'restore.json')
@@ -119,6 +121,16 @@ export function useVersion(project, runDir, name, copy, { force = false } = {}) 
     swap(project, copy, files, backup, () => fs.writeFileSync(point, JSON.stringify({ name, backup, applied, at: new Date().toISOString() })))
   } catch (e) { if (!e.halfway) fs.rmSync(point, { force: true }); throw e }
   return { conflicts: [], skipped }
+}
+
+// Lets something else change one file of the project, such as the lock file during an install, and has Undo cover it too.
+export async function alongside(project, runDir, file, change) {
+  const point = path.join(runDir, 'restore.json'), kept = readJson(point), before = hash(path.join(project, file))
+  if (!(file in kept.applied) && before) copyIn(path.join(project, file), path.join(kept.backup, file))
+  try { return await change() } finally {
+    const now = hash(path.join(project, file))
+    if (now !== before) fs.writeFileSync(point, JSON.stringify({ ...kept, applied: { ...kept.applied, [file]: now } }))
+  }
 }
 
 export function undo(project, runDir, { force = false } = {}) {

@@ -4,8 +4,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { findBrowser } from './system.mjs'
 
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const SIZES = { desktop: { width: 1280, height: 900, mobile: false }, phone: { width: 390, height: 844, mobile: true } }
 const MAX_HEIGHT = 3000
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -14,10 +14,11 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 // `demo` is optional JavaScript that fills the page with sample data first.
 export async function screenshots(folder, outDir, label, demo) {
   const page = path.join(folder, 'index.html')
-  if (!fs.existsSync(page) || !fs.existsSync(CHROME)) return []
+  const browser = findBrowser()
+  if (!fs.existsSync(page) || !browser) return []
   fs.mkdirSync(outDir, { recursive: true })
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'both-chrome-')) // never your own Chrome profile
-  const chrome = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
+  const chrome = spawn(browser, ['--headless=new', '--use-mock-keychain', '--password-store=basic', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
     '--host-resolver-rules=MAP * ~NOTFOUND', 'about:blank'], { stdio: 'ignore' }) // the page can't reach the internet
   const stopChrome = () => chrome.kill('SIGKILL')
   process.once('exit', stopChrome) // so stopping the script early closes Chrome too

@@ -1,0 +1,35 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { base, remember } from '../conversation.mjs'
+
+const v = (note, more = {}) => ({ failed: null, diff: true, note, ...more })
+const turn = (id, more = {}) => ({ id, request: `ask ${id}`, results: { claude: v('note C'), codex: v('note X') }, outcome: { kind: 'best', winner: 'claude', difference: 'It has a picture.' }, used: null, undone: false, from: null, on: [], also: null, ...more })
+
+test('where a follow-up starts', () => {
+  assert.deepEqual(base([]), {})
+  assert.deepEqual(base([turn('1')]), { from: { run: '1', name: 'claude' } })
+  assert.deepEqual(base([turn('1', { used: 'codex' })]), {})
+  assert.deepEqual(base([turn('1', { undone: true })]), {})
+  assert.deepEqual(base([turn('1', { outcome: { kind: 'close' } })]), { choose: true })
+  const failed = turn('2', { outcome: { kind: 'failed' }, results: { claude: v('', { failed: 'x' }) } })
+  assert.deepEqual(base([turn('1'), failed]), { from: { run: '1', name: 'claude' } })
+  assert.deepEqual(base([turn('1', { undone: true }), turn('2', { on: ['1'] })]), {})
+  // Undo means going on from the project as it is, not from something older.
+  assert.deepEqual(base([turn('1'), turn('2', { from: { run: '1', name: 'claude' }, undone: true })]), {})
+})
+
+test('what the agents are told', () => {
+  assert.equal(remember([]), '')
+  const text = remember([turn('1', { used: 'claude' }), turn('2', { undone: true }), turn('3')], { run: '3', name: 'codex' })
+  assert.match(text, /1\. They asked: ask 1\n   They kept this result: note C\n   They passed over another version: It has a picture\./)
+  assert.match(text, /2\. They asked: ask 2\n   They tried a version of this and took it out again\./)
+  assert.match(text, /3\. They asked: ask 3\n   They kept this result: note X\n   They passed over another version: note C/)
+  assert.doesNotMatch(remember([turn('1', { used: 'claude', results: { claude: v('Made it.\n\nAfter seeing screenshots: looks fine') } })]), /screenshots/)
+  // Building on a version doesn't count as keeping it when the later one was taken out too.
+  const dropped = [turn('1'), turn('2', { from: { run: '1', name: 'claude' }, undone: true })]
+  assert.doesNotMatch(remember(dropped), /They kept/)
+  // A failed try in between doesn't hide that the next one went on from it.
+  const failed = turn('2', { from: { run: '1', name: 'claude' }, results: { claude: v('', { failed: 'x' }) }, outcome: { kind: 'failed' } })
+  assert.match(remember([turn('1'), failed, turn('3', { from: { run: '1', name: 'claude' }, used: 'claude' })]), /ask 1\n   They kept this result/)
+  assert.doesNotMatch(remember([turn('1'), turn('2', { also: '1' })]), /ask 1/)
+})

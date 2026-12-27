@@ -4,16 +4,19 @@
 //   node both.mjs <project folder> "<request>" [--fast]
 //
 // Your project is only read. Everything happens in copies under ./runs.
-// The app (server.mjs) starts this same script, listens to its progress and can stop one agent.
+// The app (server.mjs) starts this same script with `--run <folder>`, where turn.json says what to do.
+// It listens to the progress and can stop one agent.
 
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { DEMO, changedFiles, git, hash, leaveOut, must, snapshot } from './files.mjs'
+import { activity, ending } from './activity.mjs'
 import { decide } from './outcome.mjs'
 import { screenshots } from './screenshots.mjs'
+import { SYSTEM, cleanEnv, copyFolder, lockedAway, missing, onPath, sandboxed, sweep, workFolder } from './system.mjs'
 
 const TIME_LIMIT = 20 * 60_000
 const JUDGE_TIME_LIMIT = 5 * 60_000
@@ -23,7 +26,11 @@ const LEVELS = {
   fast: { claude: 'claude-sonnet-5-6', codex: 'gpt-6.2-sol' },
 }
 const EFFORT = 'medium'
-const level = process.argv.includes('--fast') ? 'fast' : 'best'
+const appRun = process.argv[2] === '--run' ? process.argv[3] : null
+const job = appRun && JSON.parse(fs.readFileSync(path.join(appRun, 'turn.json'), 'utf8')) // { project, request, level, who, memory, from, also }
+const earlierRun = (id) => path.join(path.dirname(appRun), id)
+const online = !!job?.internet // your answer for this project
+const level = job?.level ?? (process.argv.includes('--fast') ? 'fast' : 'best')
 const pick = (name) => ['--model', LEVELS[level][name], '--effort', EFFORT]
 const MAX_DIFF = 300_000 // characters per result
 const NAMES = { claude: 'Claude', codex: 'Codex' }
@@ -33,10 +40,7 @@ const PRIVATE = ['.ssh', '.aws', '.config', '.claude', '.claude.json', '.codex',
 
 // ---------- 1. Running commands ----------
 
-// A short list of variables, so API keys in your shell are never passed on
-// and both agents use your normal subscription logins.
-const env = { CI: 'true', NO_COLOR: '1' }
-for (const k of ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TMPDIR']) if (process.env[k]) env[k] = process.env[k]
+const env = cleanEnv() // no API keys, so both agents use your normal subscription logins
 
 const running = new Map() // process -> the agent it works for, if any
 const stopped = new Set()
@@ -53,7 +57,7 @@ process.on('message', ({ stop: name }) => {
   for (const [child, agent] of running) if (agent === name) stop(child)
 })
 
-function run(cmd, args, { cwd, input = '', limit = TIME_LIMIT, extraEnv = {}, agent }) {
+function run(cmd, args, { cwd, input = '', limit = TIME_LIMIT, extraEnv = {}, agent, onLine }) {
   if (stopped.has(agent)) return Promise.resolve({ ok: false, out: '', err: '', timedOut: false })
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { cwd, env: { ...env, ...extraEnv }, detached: true })
@@ -61,7 +65,15 @@ function run(cmd, args, { cwd, input = '', limit = TIME_LIMIT, extraEnv = {}, ag
     let out = '', err = '', timedOut = false
     const timer = setTimeout(() => { timedOut = true; stop(child) }, limit)
     const done = (code) => { clearTimeout(timer); running.delete(child); resolve({ ok: code === 0, out, err, timedOut }) }
-    child.stdout.on('data', (d) => (out += d))
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8')
+    let line = ''
+    child.stdout.on('data', (d) => {
+      out += d
+      if (!onLine) return
+      const lines = (line + d).split('\n')
+      line = lines.pop()
+      lines.forEach(onLine)
+    })
     child.stderr.on('data', (d) => (err += d))
     child.on('error', (e) => { err += e.message; done(1) })
     child.on('close', (code) => { stop(child); done(code) }) // also ends anything it left behind
@@ -72,9 +84,9 @@ function run(cmd, args, { cwd, input = '', limit = TIME_LIMIT, extraEnv = {}, ag
 
 function findAgent(name, extension, inside) {
   if (process.env[`${name.toUpperCase()}_BIN`]) return process.env[`${name.toUpperCase()}_BIN`]
-  const onPath = spawnSync('which', [name], { encoding: 'utf8' }).stdout.trim()
-  if (onPath) return onPath
-  const root = path.join(HOME, '.vscode/extensions') // the VS Code extensions bundle both agents
+  const installed = onPath(name, env.PATH)
+  if (installed) return installed
+  const root = path.join(HOME, SYSTEM === 'wsl' ? '.vscode-server/extensions' : '.vscode/extensions') // the VS Code extensions bundle both agents
   const newest = (fs.existsSync(root) ? fs.readdirSync(root) : [])
     .filter((d) => d.startsWith(extension) && fs.existsSync(path.join(root, d, inside)))
     .sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).pop()
@@ -95,9 +107,8 @@ function copyProject(project, dest) {
     fs.mkdirSync(path.dirname(path.join(dest, f)), { recursive: true })
     fs.cpSync(from, path.join(dest, f), { verbatimSymlinks: true })
   }
-  // -c makes an instant macOS clone that takes almost no extra disk space.
   const modules = path.join(project, 'node_modules')
-  if (fs.existsSync(modules)) must('cp', ['-cR', modules, path.join(dest, 'node_modules')])
+  if (fs.existsSync(modules)) copyFolder(modules, path.join(dest, 'node_modules'))
   return Object.fromEntries(files.map((f) => [f, hash(path.join(dest, f))]).filter(([, h]) => h))
 }
 
@@ -109,44 +120,53 @@ function changes(gitDir, copy) {
 
 // ---------- 3. Building ----------
 
+const task = (request) => `${job?.memory ? `${job.memory}\n\n` : ''}<request>\n${request}\n</request>`
+
 const buildPrompt = (request, rules) => `Complete this request in the project in the current folder.
 
-<request>
-${request}
-</request>
+${task(request)}
 ${rules ? `\n<project_rules>\n${rules}\n</project_rules>\n` : ''}
-Work without asking questions; make sensible choices. Only change files in this folder. There is no internet access, so use what is already installed. Don't start long-running servers. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing.
+Work without asking questions; make sensible choices. Only change files in this folder. ${online ? 'You can use the internet to look things up and to install packages with npm. Never send anything from this project anywhere.' : 'There is no internet access, so use what is already installed.'} Don't start long-running servers. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing.
 
 If the result is a plain web page (an index.html that opens directly), also save ${DEMO} in this folder: a short script that, run in the open page, fills it with realistic sample data through the page's own controls. It is only used to take screenshots and is removed afterwards, so don't link to it or mention it.`
 
 const reviewPrompt = (request, shots) => `You just built this in the current folder:
 
-<request>
-${request}
-</request>
+${task(request)}
 
-Here is how it looks on a desktop and on a phone, with sample data: ${shots.map((f) => path.basename(f)).join(', ')} in the ${path.basename(path.dirname(shots[0]))} folder. Look at both images. Fix anything that looks broken, cramped, unclear or unpolished, and leave alone what already works. Run the tests again if you change anything. Same rules as before: only change files in this folder, no internet, don't mention yourself or any AI tool.`
+Here is how it looks on a desktop and on a phone, with sample data: ${shots.map((f) => path.basename(f)).join(', ')} in the ${path.basename(path.dirname(shots[0]))} folder. Look at both images. Fix anything that looks broken, cramped, unclear or unpolished, and leave alone what already works. Run the tests again if you change anything. Same rules as before: only change files in this folder, ${online ? 'never send anything from this project anywhere' : 'no internet'}, don't mention yourself or any AI tool.`
 
-const claudeSettings = JSON.stringify({
+// Both agents can write to their own copy and one folder for downloads, and can't read your other files.
+const claudeSettings = (downloads) => JSON.stringify({
   permissions: { blockReadsOutsideWorkingDirectories: true },
   sandbox: {
     enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
-    network: { strictAllowlist: true, allowedDomains: [] },
-    filesystem: { denyRead: PRIVATE },
+    network: { strictAllowlist: true, allowedDomains: online ? ['*'] : [], deniedDomains: ['localhost', '127.0.0.1'] },
+    filesystem: { denyRead: PRIVATE, ...(downloads && { allowWrite: [downloads], allowRead: [downloads] }) },
   },
 })
 
 // Both run with your personal setup switched off, so they start equal.
-const claudeArgs = ['-p', '--safe-mode', '--strict-mcp-config', '--no-session-persistence', '--output-format', 'json']
-const codexArgs = ['exec', '--ignore-user-config', '--ignore-rules', '--ephemeral', '--skip-git-repo-check', '--web-search', 'disabled', '-c', 'approval_policy="never"']
+const claudeArgs = ['-p', '--safe-mode', '--strict-mcp-config', '--no-session-persistence']
+const codexArgs = ['exec', '--ignore-user-config', '--ignore-rules', '--ephemeral', '--skip-git-repo-check', '-c', 'approval_policy="never"']
+const codexLimits = (copy, downloads) => {
+  const q = JSON.stringify, places = { ':root': 'read', ...Object.fromEntries(lockedAway(copy).map((p) => [p, 'deny'])), [copy]: 'write', [downloads]: 'write', ':tmpdir': 'write' }
+  return ['default_permissions="own"', `permissions.own.filesystem={${Object.entries(places).map(([p, may]) => `${q(p)}=${q(may)}`).join(', ')}}`, `permissions.own.network={enabled=${online}}`,
+    ...(online ? ['features.network_proxy=true', 'permissions.own.network.domains={"*"="allow"}'] : [])].flatMap((c) => ['-c', c])
+}
 
 const attach = (files) => files.flatMap((f) => ['--image', f])
 
 function build(name, bin, copy, prompt, limit, shots = []) {
+  const real = fs.realpathSync(copy)
+  const downloads = path.join(path.dirname(real), 'downloads') // this agent's own, also for temporary files
+  fs.mkdirSync(downloads, { recursive: true })
+  const more = { extraEnv: { npm_config_cache: path.join(downloads, 'npm'), TMPDIR: downloads } }
+  const onLine = (line) => activity(line, real).forEach((did) => tell({ by: name, did }))
   return name === 'claude'
-    ? run(bin, [...claudeArgs, ...pick(name), '--permission-mode', 'acceptEdits', '--tools', 'Bash,Read,Edit,Write,Glob,Grep', '--allowedTools', 'Bash', // the sandbox still limits every command
-        '--settings', claudeSettings], { cwd: copy, input: prompt, limit, agent: name })
-    : run(bin, [...codexArgs, ...attach(shots), ...pick(name), '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=false', '-'], { cwd: copy, input: prompt, limit, agent: name })
+    ? run(bin, [...claudeArgs, '--output-format', 'stream-json', '--verbose', ...pick(name), '--permission-mode', 'acceptEdits', '--tools', `Bash,Read,Edit,Write,Glob,Grep${online ? ',WebSearch,WebFetch' : ''}`, '--allowedTools', `Bash${online ? ',WebSearch,WebFetch' : ''}`, // the sandbox still limits every command
+        '--settings', claudeSettings(downloads)], { cwd: copy, input: prompt, limit, agent: name, onLine, ...more })
+    : run(bin, [...codexArgs, '--json', ...attach(shots), ...pick(name), '--web-search', online ? 'live' : 'disabled', ...codexLimits(real, downloads), '-'], { cwd: copy, input: prompt, limit, agent: name, onLine, ...more })
 }
 
 // Builds, then shows the agent its own page once so it can fix what looks wrong.
@@ -157,7 +177,7 @@ async function buildAndReview(name, bin, copy, gitDir, request, rules, log) {
   const first = await build(name, bin, copy, buildPrompt(request, rules), TIME_LIMIT)
   log(first)
   if (!first.ok) return { r: first, note: '', shots: [] }
-  let said = note(name, first), demo = readDemo()
+  let said = note(first), demo = readDemo()
   step(name, 'Looking at its own screenshots')
   const shotDir = path.join(copy, 'both-screenshots')
   const shots = await screenshots(copy, shotDir, 'page', demo)
@@ -165,7 +185,7 @@ async function buildAndReview(name, bin, copy, gitDir, request, rules, log) {
     git(gitDir, copy, 'commit', '-qm', 'first version', '--no-verify')
     const second = await build(name, bin, copy, reviewPrompt(request, shots), Math.max(deadline - Date.now(), 1), shots)
     log(second)
-    if (second.ok) { said += `\n\nAfter seeing screenshots: ${note(name, second)}`; demo = readDemo() || demo }
+    if (second.ok) { said += `\n\nAfter seeing screenshots: ${note(second)}`; demo = readDemo() || demo }
     else { git(gitDir, copy, 'reset', '-q', '--hard'); git(gitDir, copy, 'clean', '-qfd') } // keep the working first version
   }
   fs.rmSync(shotDir, { recursive: true, force: true })
@@ -174,32 +194,16 @@ async function buildAndReview(name, bin, copy, gitDir, request, rules, log) {
 }
 
 // The agent's closing message, without its name so the judges stay blind.
-function note(name, r) {
-  let text = r.out
-  if (name === 'claude') try { text = JSON.parse(r.out).result } catch {}
-  return (text ?? '').trim().slice(0, 3000).replace(/\b(claude|codex)\b(?!\.md)/gi, 'the developer')
+function note(r) {
+  return (ending(r.out).said ?? '').trim().slice(0, 3000).replace(/\[([^\]]+)\]\((?!https?:)[^)]*\)/g, '$1').replace(/\b(claude|codex)\b(?!\.md)/gi, 'the developer')
 }
 
 function whyFailed(r) {
   if (r.timedOut) return 'it took too long'
-  let message = ''
-  try { message = JSON.parse(r.out).result } catch {}
-  return (message || r.err.trim().split('\n').slice(-3).join(' ') || 'stopped without saying why').slice(0, 400)
+  return (ending(r.out).problem || r.err.trim().split('\n').slice(-3).join(' ') || 'stopped without saying why').slice(0, 400)
 }
 
 // ---------- 4. Checking ----------
-
-// The checks run code the agents wrote, so they get a sandbox too.
-function sandboxed(copy, { localhost = false } = {}) {
-  const q = JSON.stringify
-  const real = (p) => fs.realpathSync(p)
-  return ['-p', `(version 1)(allow default)
-    (deny file-write*)
-    (allow file-write* (subpath ${q(real(copy))}) (subpath ${q(real(os.tmpdir()))}) (subpath "/dev"))
-    (deny file-read* ${PRIVATE.map((p) => `(subpath ${q(p)})`).join(' ')})
-    (deny network*)
-    ${localhost ? '(allow network* (local ip "localhost:*") (remote ip "localhost:*"))' : ''}`]
-}
 
 // Read from each copy, because a new project gets its scripts from the agent.
 function scriptsIn(copy) {
@@ -211,7 +215,8 @@ async function check(copy, agent) {
   const results = {}
   for (const name of ['build', 'test']) {
     if (!scripts[name]) continue
-    const r = await run('/usr/bin/sandbox-exec', [...sandboxed(copy), 'npm', 'run', name], { cwd: copy, limit: JUDGE_TIME_LIMIT, agent })
+    const r = await run(...sandboxed(copy, PRIVATE, ['npm', 'run', name], { internet: online, block: process.env.STANDOUT_PORT }), { // it runs code the agents wrote
+       cwd: copy, limit: JUDGE_TIME_LIMIT, agent })
     const text = r.out + r.err
     results[name] = r.ok ? 'passed' : /no tests found/i.test(text) ? 'no tests' : 'failed'
     if (!r.ok) results[`${name}Output`] = text.slice(-1500)
@@ -238,9 +243,7 @@ const judgePrompt = (request, rules, a, b, before, shots) => {
   const show = (letter, r) => `<version_${letter}>\nChecks: ${describe(r.checks, before)}\n${r.checks.buildOutput ?? ''}\n${r.checks.testOutput ?? ''}\nDeveloper's note: ${r.note}\nChanges:\n${r.diff || '(none)'}\n</version_${letter}>`
   return `Two developers completed the same request separately. Decide which version is better for the person who asked.
 
-<request>
-${request}
-</request>
+${task(request)}
 ${rules ? `<project_rules>\n${rules}\n</project_rules>\n` : ''}
 ${show('A', a)}
 
@@ -262,9 +265,9 @@ async function judge(name, bin, prompt, dir, original, shots) {
   const schemaFile = path.join(dir, 'schema.json'), answerFile = path.join(dir, 'answer.json')
   fs.writeFileSync(schemaFile, JSON.stringify(schema))
   const args = name === 'claude'
-    ? [...claudeArgs, ...pick(name), '--tools', 'Read,Glob,Grep', '--settings', claudeSettings, '--json-schema', JSON.stringify(schema)]
-    : [...codexArgs, ...attach(shots), ...pick(name), '--sandbox', 'read-only', '--output-schema', schemaFile, '-o', answerFile, '-']
-  const r = await run(bin, args, { cwd: original, input: prompt, limit: JUDGE_TIME_LIMIT })
+    ? [...claudeArgs, '--output-format', 'json', ...pick(name), '--tools', 'Read,Glob,Grep', '--settings', claudeSettings(), '--json-schema', JSON.stringify(schema)]
+    : [...codexArgs, ...attach(shots), ...pick(name), '--web-search', 'disabled', '--sandbox', 'read-only', '--output-schema', schemaFile, '-o', answerFile, '-']
+  const r = await run(bin, args, { cwd: original, input: prompt, limit: JUDGE_TIME_LIMIT, agent: 'judges' })
   try {
     const answer = name === 'claude' ? JSON.parse(r.out).structured_output : JSON.parse(fs.readFileSync(answerFile, 'utf8'))
     if (!['A', 'B'].includes(answer.winner)) throw new Error()
@@ -274,32 +277,83 @@ async function judge(name, bin, prompt, dir, original, shots) {
 
 // ---------- 6. The whole flow ----------
 
+const readJson = (...parts) => JSON.parse(fs.readFileSync(path.join(...parts), 'utf8'))
+const optional = (from, to) => { if (fs.existsSync(from)) fs.cpSync(from, to, { recursive: true }) }
+
+// Fills the copy every agent starts from: the project as it is now, a version that isn't in the project yet,
+// or exactly what an earlier request started from.
+function startingPoint(project, runDir, dest) {
+  const id = job?.also ?? job?.from?.run
+  if (!id) return fs.writeFileSync(path.join(runDir, 'start.json'), JSON.stringify(copyProject(project, dest)))
+  const earlier = earlierRun(id), { copies } = readJson(earlier, 'result.json')
+  copyFolder(job.also ? copies.before : copies[job.from.name], dest)
+  fs.copyFileSync(path.join(earlier, 'start.json'), path.join(runDir, 'start.json')) // still what the real project looked like
+  optional(path.join(earlier, 'carried.json'), path.join(runDir, 'carried.json'))
+  if (job.also) return
+  const files = [...(fs.existsSync(path.join(runDir, 'carried.json')) ? Object.keys(readJson(runDir, 'carried.json')) : []),
+    ...changedFiles(path.join(earlier, `${job.from.name}.git`), copies[job.from.name]).map((f) => f.path)]
+  fs.writeFileSync(path.join(runDir, 'carried.json'), JSON.stringify(Object.fromEntries(files.map((f) => [f, hash(path.join(dest, f))]))))
+}
+
+// When a second agent tries the same request, the first one's finished version is kept as it is.
+function reuse(name, runDir, dest, results) {
+  const earlier = earlierRun(job.also), { copies, results: old } = readJson(earlier, 'result.json')
+  if (!old[name] || old[name].failed) return false
+  copyFolder(copies[name], dest)
+  copyFolder(path.join(earlier, `${name}.git`), path.join(runDir, `${name}.git`))
+  const shots = old[name].shots.map((f) => path.join(runDir, 'screens', path.basename(f)))
+  old[name].shots.forEach((f, i) => { fs.mkdirSync(path.dirname(shots[i]), { recursive: true }); fs.copyFileSync(f, shots[i]) })
+  results[name] = { ...old[name], shots }
+  return true
+}
+
 async function main() {
-  const [folder, request] = process.argv.slice(2).filter((a) => a !== '--fast')
+  const [folder, request] = job ? [job.project, job.request] : process.argv.slice(2).filter((a) => a !== '--fast')
   if (!folder || !request) throw new Error('Usage: node both.mjs <project folder> "<request>"')
+  const needs = missing()
+  if (needs) throw new Error(needs)
   const project = fs.realpathSync(folder)
-  const bins = {
-    claude: findAgent('claude', 'anthropic.claude-code-', 'resources/native-binary/claude'),
-    codex: findAgent('codex', 'openai.chatgpt-', 'bin/macos-aarch64/codex'),
+  const names = !job || job.who === 'all' ? ['claude', 'codex'] : [job.who]
+  const find = {
+    claude: () => findAgent('claude', 'anthropic.claude-code-', 'resources/native-binary/claude'),
+    codex: () => findAgent('codex', 'openai.chatgpt-', `bin/${process.platform === 'darwin' ? 'macos' : 'linux'}-${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}/codex`),
   }
+  const bins = Object.fromEntries(names.map((n) => [n, find[n]()]))
   const rules = ['CLAUDE.md', 'AGENTS.md'].map((f) => path.join(project, f)).filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n\n')
 
-  const runDir = path.join(RUNS, `${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}-${randomBytes(2).toString('hex')}`)
+  const runDir = appRun ?? path.join(RUNS, `${new Date().toISOString().slice(0, 23).replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`)
   fs.mkdirSync(runDir, { recursive: true })
-  tell({ runDir })
   console.log(`Claude: ${LEVELS[level].claude}, Codex: ${LEVELS[level].codex}, both at ${EFFORT} thinking`)
   console.log('Copying your project...')
   const copies = {}
-  for (const name of ['before', 'claude', 'codex']) {
+  const results = {}
+  sweep()
+  // Agents work outside your home folder. Once one is done, its version moves in with the rest of this request.
+  const folders = {}
+  const work = (name) => path.join(folders[name] = workFolder(runDir), randomBytes(4).toString('hex'))
+  const tidy = (name) => { fs.rmSync(folders[name], { recursive: true, force: true, maxRetries: 3 }); delete folders[name] }
+  const settle = (name) => {
+    const home = path.join(runDir, path.basename(copies[name]))
+    try { fs.renameSync(copies[name], home) } catch (e) { if (e.code !== 'EXDEV') throw e; copyFolder(copies[name], home) }
+    copies[name] = home
+    tidy(name)
+  }
+  process.on('exit', () => Object.keys(folders).forEach((name) => { try { tidy(name) } catch {} }))
+  for (const name of ['before', ...names]) {
     copies[name] = path.join(runDir, randomBytes(4).toString('hex')) // a random name gives nothing away
-    if (name === 'before') fs.writeFileSync(path.join(runDir, 'start.json'), JSON.stringify(copyProject(project, copies.before)))
-    else { must('cp', ['-cR', copies.before, copies[name]]); snapshot(path.join(runDir, `${name}.git`), copies[name]) } // the exact same start for both
+    if (name === 'before') startingPoint(project, runDir, copies.before)
+    else if (job?.also && reuse(name, runDir, copies[name], results)) continue
+    else { copies[name] = work(name); copyFolder(copies.before, copies[name]); snapshot(path.join(runDir, `${name}.git`), copies[name]) } // the exact same start for both
   }
 
   console.log('Claude and Codex are both building this. It can take up to 20 minutes.')
-  const beforeChecks = check(copies.before)
-  const results = {}
-  await Promise.all(['claude', 'codex'].map(async (name) => {
+  let beforeChecks = null
+  if (names.length === 2) { // in a copy of its own, so what the checks leave behind never reaches an agent or a judge
+    const spare = work('spare')
+    copyFolder(copies.before, spare)
+    beforeChecks = check(spare).finally(() => tidy('spare'))
+  }
+  await Promise.all(names.filter((n) => !results[n]).map(async (name) => {
     const started = Date.now()
     step(name, 'Building')
     const gitDir = path.join(runDir, `${name}.git`)
@@ -322,12 +376,13 @@ async function main() {
     } catch (e) { // one agent's trouble must not cost you the other's work
       results[name] = { failed: `something went wrong: ${e.message.slice(0, 300)}`, diff: '', note: '', model: `${LEVELS[level][name]}, ${EFFORT}`, minutes: '', checks: {}, shots: [], files: 0 }
     }
+    settle(name)
     if (stopped.has(name)) Object.assign(results[name], { failed: 'you stopped it', checks: {} })
     step(name, results[name].failed ? 'Stopped' : 'Finished')
   }))
   const finished = Object.keys(results).filter((n) => !results[n].failed)
   const before = finished.length === 2 ? await beforeChecks : {}
-  const save = (extra) => fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify({ request, project, level, copies, before, results, outcome: decide(results, extra.verdicts), ...extra }, null, 2))
+  const save = (extra) => fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify({ request, project, level, copies, before, results: Object.fromEntries(names.map((n) => [n, results[n]])), outcome: decide(results, extra.verdicts), ...extra }, null, 2))
 
   console.log('')
   if (finished.length === 0) {
@@ -336,7 +391,10 @@ async function main() {
     process.exitCode = 1
     return
   }
-  if (finished.length === 1) {
+  if (names.length === 1) {
+    save({})
+    console.log(`${NAMES[names[0]]} is done.`)
+  } else if (finished.length === 1) {
     save({})
     console.log(`Only ${NAMES[finished[0]]} finished, so there was nothing to compare.`)
   } else if (finished.every((n) => !results[n].diff)) {
@@ -359,7 +417,7 @@ async function main() {
       const [a, b] = orders[name]
       // Each judge gets its own copy, so it never sees the other judge's A and B labels.
       const original = path.join(runDir, randomBytes(4).toString('hex'))
-      must('cp', ['-cR', copies.before, original])
+      copyFolder(copies.before, original)
       const dir = path.join(original, 'both-screens')
       fs.mkdirSync(dir, { recursive: true })
       const shots = [['A', a], ['B', b]].flatMap(([letter, n]) => results[n].shots.map((f) => {
@@ -371,6 +429,7 @@ async function main() {
       const v = await judge(name, bins[name], judgePrompt(request, rules, results[a], results[b], before, both), path.join(runDir, `judge-${name}`), original, both)
       verdicts[name] = v.error ? v : { ...v, winner: v.winner === 'A' ? a : b }
     }))
+    if (stopped.has('judges')) for (const n in verdicts) verdicts[n] = { error: 'you skipped it', skipped: true } // you'd rather choose yourself
     save({ orders, verdicts })
     report(decide(results, verdicts), verdicts)
   }
@@ -395,12 +454,12 @@ function report(o, verdicts) {
 
 // Opens both versions side by side for Create React App projects.
 async function preview(finished, copies) {
-  if (!process.stdout.isTTY || !finished.every((n) => /react-scripts start/.test(scriptsIn(copies[n]).start ?? ''))) return
+  if (SYSTEM !== 'mac' || !process.stdout.isTTY || !finished.every((n) => /react-scripts start/.test(scriptsIn(copies[n]).start ?? ''))) return
   console.log('\nStarting previews. Press Ctrl+C when you are done.')
   await Promise.all(finished.map((n) => {
     const port = n === 'claude' ? '3101' : '3102'
     console.log(`  ${NAMES[n]}: http://localhost:${port}`)
-    return run('/usr/bin/sandbox-exec', [...sandboxed(copies[n], { localhost: true }), 'npm', 'start'],
+    return run(...sandboxed(copies[n], PRIVATE, ['npm', 'start'], { localhost: true }),
       { cwd: copies[n], limit: 2 ** 31 - 1, extraEnv: { PORT: port, HOST: 'localhost', BROWSER: 'none' } })
   }))
 }

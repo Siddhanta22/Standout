@@ -1,0 +1,134 @@
+// Everything that differs between macOS, Linux and Windows. On Windows the app runs inside WSL2.
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { must } from './files.mjs'
+
+const wsl = process.platform === 'linux' && (!!process.env.WSL_DISTRO_NAME || /microsoft/i.test(os.release()))
+export const SYSTEM = wsl ? 'wsl' : { darwin: 'mac', linux: 'linux', win32: 'windows' }[process.platform] ?? 'other'
+
+// Inside WSL, programs under /mnt/c are Windows programs, and those would run outside the sandbox.
+export const safePath = (value = '', system = SYSTEM) => (system === 'wsl' ? value.split(':').filter((p) => !/^\/mnt\/[a-z](\/|$)/i.test(p)).join(':') : value)
+
+export function onPath(name, value = process.env.PATH) {
+  return (value ?? '').split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, name))
+    .find((file) => { try { fs.accessSync(file, fs.constants.X_OK); return fs.statSync(file).isFile() } catch { return false } })
+}
+
+// What has to be installed before the agents can work safely, or null when all is well.
+export function missing(system = SYSTEM, has = (name) => !!onPath(name, safePath(process.env.PATH, system))) {
+  if (system === 'mac') return null
+  if (system === 'windows') return 'On Windows, Standout has to run inside WSL2, because the agents can’t be kept inside their own copies otherwise. Install it by running “wsl --install”, then start Standout from the Ubuntu window.'
+  if (system === 'other') return 'Standout works on macOS, Linux and Windows with WSL2.'
+  const absent = [['bwrap', 'bubblewrap'], ['socat', 'socat']].filter(([command]) => !has(command)).map(([, name]) => name)
+  return absent.length ? `Standout needs ${absent.join(' and ')} to keep the agents inside their own copies. On Ubuntu or Debian, run “sudo apt install ${absent.join(' ')}”.` : null
+}
+
+// ---------- Folders ----------
+
+const PROMPT = 'Choose a project folder, or make a new one'
+const WINDOWS_FOLDERS = `Add-Type -AssemblyName System.Windows.Forms
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$top = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
+$box = New-Object System.Windows.Forms.FolderBrowserDialog -Property @{ Description = '${PROMPT}'; ShowNewFolderButton = $true }
+if ($box.ShowDialog($top) -eq 'OK') { [Console]::Write($box.SelectedPath) }`
+
+// The system's own folder windows, in the order to try them. Each has a way to make a new folder.
+export function folderWindows(start, system = SYSTEM) {
+  if (system === 'mac') {
+    const script = ['on run argv', 'try', 'tell application "System Events" to activate', 'end try',
+      `POSIX path of (choose folder with prompt "${PROMPT}" default location (POSIX file (item 1 of argv)))`, 'end run']
+    return [['osascript', [...script.flatMap((line) => ['-e', line]), start]]]
+  }
+  if (system === 'wsl') return [['powershell.exe', ['-NoProfile', '-STA', '-EncodedCommand', Buffer.from(WINDOWS_FOLDERS, 'utf16le').toString('base64')]]]
+  return [['zenity', ['--file-selection', '--directory', `--title=${PROMPT}`, `--filename=${start}/`]], ['kdialog', ['--title', PROMPT, '--getexistingdirectory', start]]]
+}
+
+// Windows answers with a path like C:\Users\me\app, which WSL knows as /mnt/c/Users/me/app.
+export const fromWindow = (answer, system = SYSTEM) => (system === 'wsl' && answer ? must('wslpath', ['-u', answer]).trim() : answer)
+
+const SHARED = ['Applications', 'Desktop', 'Documents', 'Downloads', 'Library', 'Movies', 'Music', 'OneDrive', 'Pictures', 'Public', 'Videos']
+export const holdsHome = (folder, home = fs.realpathSync(os.homedir())) => `${home}/`.startsWith(`${folder.replace(/\/$/, '')}/`)
+
+// Folders that hold far more than one project.
+export function tooWide(folder, home = fs.realpathSync(os.homedir())) {
+  const windowsHome = /^\/mnt(\/[a-z](\/Users(\/[^/]+)?)?)?$/i.test(folder)
+  const parent = path.dirname(folder)
+  const inHome = parent === home || /^\/mnt\/[a-z]\/Users\/[^/]+$/i.test(parent)
+  return holdsHome(folder, home) || windowsHome ? 'home' : inHome && SHARED.includes(path.basename(folder)) ? 'shared' : null
+}
+
+// Copies share disk space with the original where the disk allows it.
+export const copyArgs = (from, to) => (process.platform === 'darwin' ? ['-cR', from, to] : ['-R', '--reflink=auto', from, to])
+export const copyFolder = (from, to) => must('cp', copyArgs(from, to))
+
+// ---------- Programs ----------
+
+export const editor = (folder, system = SYSTEM) => (system === 'mac' ? ['open', ['-a', 'Visual Studio Code', folder]] : ['code', [folder]])
+
+export function findBrowser() {
+  if (SYSTEM === 'mac') return ['Google Chrome', 'Microsoft Edge', 'Chromium'].map((app) => `/Applications/${app}.app/Contents/MacOS/${app}`).find((file) => fs.existsSync(file))
+  return ['google-chrome', 'google-chrome-stable', 'microsoft-edge', 'chromium', 'chromium-browser'].map((name) => onPath(name, safePath(process.env.PATH))).find(Boolean)
+}
+
+// A short list of variables, so API keys in your shell are never passed on. Your own Git settings aren't either.
+export function cleanEnv() {
+  const env = { CI: 'true', NO_COLOR: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
+  for (const k of ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TMPDIR']) if (process.env[k]) env[k] = process.env[k]
+  env.PATH = safePath(env.PATH)
+  return env
+}
+
+// Tools you installed in your home folder, such as Node through nvm, still have to work.
+function toolsIn(home) {
+  const within = (p) => p.startsWith(home + path.sep)
+  const node = path.dirname(path.dirname(fs.realpathSync(process.execPath)))
+  return [node, ...safePath(process.env.PATH).split(path.delimiter).filter((p) => fs.existsSync(p)).map((p) => fs.realpathSync(p))].filter(within)
+}
+
+// Tools such as Vite look for settings in every folder above a project, and give up if one is there but locked.
+// So on a Mac, agents work in a private folder outside your home, where there is nothing above to find.
+const SHARED_ROOT = '/Users/Shared'
+const list = (dir) => { try { return fs.readdirSync(dir).map((name) => path.join(dir, name)) } catch { return [] } }
+export function workFolder(otherwise) {
+  let root = SYSTEM === 'mac' ? SHARED_ROOT : otherwise
+  try { fs.accessSync(root, fs.constants.W_OK) } catch { root = otherwise }
+  return fs.mkdtempSync(path.join(root, `.standout-${process.pid}-`)) // only you can open it
+}
+// Removes what a run left behind if it was cut off, such as when the computer restarted.
+export function sweep() {
+  for (const dir of list(SHARED_ROOT)) {
+    const pid = /\.standout-(\d+)-/.exec(dir)?.[1]
+    if (!pid) continue
+    try { process.kill(+pid, 0) } catch (e) { if (e.code === 'ESRCH') fs.rmSync(dir, { recursive: true, force: true }) }
+  }
+}
+// Everything of yours, other people's and other agents' that work in `copy` has no business reading.
+export const lockedAway = (copy) => [fs.realpathSync(os.homedir()), '/Volumes', ...(SYSTEM === 'mac' ? [...list('/Users').filter((p) => p !== SHARED_ROOT), ...list(SHARED_ROOT)] : [])]
+  .filter((p, i, all) => all.indexOf(p) === i && !(p.startsWith(`${SHARED_ROOT}/`) && `${copy}/`.startsWith(`${p}/`)))
+
+// Runs a command that can only write to one copy and can't read anything else of yours.
+// It has no internet unless you allowed it. `block` is a port on this computer it may never reach.
+export function sandboxed(copy, hidden, command, { localhost = false, internet = false, block, system = SYSTEM } = {}) {
+  const real = (p) => fs.realpathSync(p)
+  const home = real(os.homedir()), tools = toolsIn(home)
+  if (system === 'mac') {
+    const q = JSON.stringify
+    return ['/usr/bin/sandbox-exec', ['-p', `(version 1)(allow default)
+    (deny file-write*)
+    (allow file-write* (subpath ${q(real(copy))}) (subpath ${q(real(os.tmpdir()))}) (subpath "/dev"))
+    (deny file-read* ${[...lockedAway(real(copy)), ...hidden].map((p) => `(subpath ${q(p)})`).join(' ')})
+    (allow file-read-metadata (subpath "/Users") (subpath ${q(home)}))
+    (allow file-read* ${[copy, ...tools].map((p) => `(subpath ${q(real(p))})`).join(' ')})
+    ${internet ? '' : '(deny network*)'}
+    ${localhost && !internet ? '(allow network* (local ip "localhost:*") (remote ip "localhost:*"))' : ''}
+    ${block ? `(deny network-outbound (remote ip "localhost:${Number(block)}"))` : ''}`, ...command]]
+  }
+  const temp = real(os.tmpdir())
+  const hide = [home, ...hidden.filter((p) => !p.startsWith(home + path.sep)), '/run/WSL'].filter((p) => fs.existsSync(p)).map(real) // /run/WSL can start Windows programs
+    .flatMap((p) => (fs.statSync(p).isDirectory() ? ['--tmpfs', p] : ['--ro-bind', '/dev/null', p]))
+  return ['bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', ...hide, '--bind', temp, temp,
+    ...tools.flatMap((p) => ['--ro-bind', p, p]), '--bind', real(copy), real(copy),
+    ...(internet ? [] : ['--unshare-net']), '--unshare-pid', '--unshare-ipc', '--die-with-parent', '--new-session', '--chdir', real(copy), '--', ...command]]
+}

@@ -3,18 +3,33 @@
 import fs from 'node:fs'
 import { execFileSync } from 'node:child_process'
 const args = process.argv.slice(2), me = args[0] === 'exec' ? 'codex' : 'claude'
-const prompt = fs.readFileSync(0, 'utf8'), says = (word) => prompt.includes(word)
+const prompt = fs.readFileSync(0, 'utf8'), request = /<request>([\s\S]*?)<\/request>/.exec(prompt)?.[1] ?? '', says = (word) => request.includes(word)
 if (args.includes('--output-schema') || args.includes('--json-schema')) {
+  if (says('SLOW-judges')) await new Promise((r) => setTimeout(r, 60_000))
   const a = prompt.slice(prompt.indexOf('<version_A>'), prompt.indexOf('</version_A>'))
   const wanted = says('SPLIT') && me === 'codex' ? 'by codex' : 'by claude'
   const answer = { winner: a.includes(wanted) ? 'A' : 'B', reasons: [`${me} judge says so`], concern: '', difference: 'It is shorter.' }
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
   else console.log(JSON.stringify({ structured_output: answer }))
 } else {
+  if (says('CHATTY')) console.log(JSON.stringify(me === 'claude'
+    ? { type: 'assistant', message: { content: [{ type: 'text', text: 'Starting.' }, { type: 'tool_use', name: 'Write', input: { file_path: `${process.cwd()}/made.txt` } }] } }
+    : { type: 'item.started', item: { type: 'command_execution', command: '/bin/zsh -lc "npm test"' } }))
   if (says(`SLOW-${me}`)) await new Promise((r) => setTimeout(r, 60_000))
-  if (says(`BREAK-${me}`)) { console.error('usage limit reached'); process.exit(1) }
-  if (!says('NOTHING')) { fs.writeFileSync('made.txt', `<b>by ${me}</b>\n`); fs.writeFileSync('readme.txt', `line one\nedited by ${me}\n`) }
+  if (says(`BREAK-${me}`) || (says(`ONCE-${me}`) && !fs.existsSync(`${process.env.HOME}/again`))) { console.error('usage limit reached'); process.exit(1) }
+  if (says('TELL')) fs.writeFileSync('told.txt', prompt)
+  if (says('REBUILD')) fs.writeFileSync('second.txt', fs.existsSync('dist') ? 'leftovers' : 'no leftovers')
+  else if (says('SECOND')) fs.writeFileSync('second.txt', `second by ${me}\n`)
+  else if (!says('NOTHING')) { fs.writeFileSync('made.txt', `<b>by ${me}</b>\n`); fs.writeFileSync('readme.txt', `line one\nedited by ${me}\n`) }
   if (says('SCRIPTS')) fs.writeFileSync('package.json', JSON.stringify({ scripts: { build: 'mkdir -p dist && echo built > dist/out.js' } }))
   if (says(`NESTED-${me}`)) { fs.mkdirSync('inner'); execFileSync('git', ['init', '-q'], { cwd: 'inner' }) }
+  if (says('SERVER')) {
+    fs.writeFileSync('server.js', says('CRASH') ? 'console.error("Error: no such thing")\nprocess.exit(1)' : `require('http').createServer((q, s) => s.setHeader('content-type', 'text/html').end('<h1>served by ${me}, host ' + q.headers.host + '</h1>')).listen(process.env.PORT, 'localhost')`)
+    fs.writeFileSync('package.json', JSON.stringify({ scripts: { start: 'node server.js' } }))
+  }
+  if (says('PACKAGE')) {
+    fs.mkdirSync('tiny', { recursive: true }); fs.writeFileSync('tiny/package.json', JSON.stringify({ name: 'tiny', version: '1.0.0' }))
+    fs.writeFileSync('package.json', JSON.stringify({ scripts: { start: 'node server.js' }, dependencies: { tiny: 'file:./tiny' } }))
+  }
   if (says('PAGE')) fs.writeFileSync('index.html', `<h1>by ${me}</h1>`)
 }

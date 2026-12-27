@@ -1,11 +1,15 @@
 const NAMES = { claude: 'Claude', codex: 'Codex' }
 // Keep in step with LEVELS in both.mjs, which decides what actually runs.
-const LEVELS = { best: ['Best', 'Opus 5.6 and GPT-6.3 Astra', 'New features and big changes'], fast: ['Fast', 'Sonnet 5.6 and GPT-6.2 Sol', 'Small, simple changes'] }
+const LEVELS = { best: 'Best', fast: 'Fast' }
+// From each maker's own guidance; Sol's is from a search summary of an OpenAI page, not the page itself.
+const USES = { best: { all: 'Complex tasks', claude: 'Complex coding and large refactors', codex: 'Complex coding' }, fast: { all: 'Everyday tasks', claude: 'Bug fixes and well-defined changes', codex: 'Everyday coding' } }
+const MODELS = { best: { claude: 'Opus 5.6', codex: 'GPT-6.3 Astra' }, fast: { claude: 'Sonnet 5.6', codex: 'GPT-6.2 Sol' } }
+const STOPPED = 'you stopped it' // the reason both.mjs saves when you stop an agent
 const other = (n) => (n === 'claude' ? 'codex' : 'claude')
 
 let state = null
 let draft = ''
-let ui = { panel: null, showOther: false, code: null, warn: null, busy: false } // what's open on this page
+let ui = { panel: null, watch: [], open: [], others: [], code: null, warn: null, listOpen: false, listClosed: false, deleting: null, cancelling: false, opening: [], notes: {}, installing: null, busy: false } // what's open on this page
 
 // ---------- Small helpers ----------
 
@@ -19,13 +23,16 @@ function h(tag, props = {}, ...children) {
     else if (k in el && typeof v !== 'string') el[k] = v
     else if (v !== null && v !== undefined) el.setAttribute(k, v)
   }
-  el.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false))
+  el.append(...children.flat(9).filter((c) => c !== null && c !== undefined && c !== false))
   return el
 }
 const button = (label, onclick, kind = '') => h(`button${kind && `.${kind}`}`, { type: 'button', onclick }, label)
 const title = (text) => h('h1', { tabindex: '-1' }, text)
+const working = () => !!state.live && !state.live.error
+const busy = () => working() || !!state.building // only one request is built at a time
 const who = (n, text) => h('span.who', {}, h(`span.dot.${n}`, { 'aria-hidden': 'true' }), text)
-const asked = () => h('p.asked', { tabindex: '0', 'aria-label': 'Your request' }, state.request)
+const asked = (x) => h('p.asked', { tabindex: '0', 'aria-label': 'Your request' }, x.added ? `Have ${NAMES[x.added]} try it too` : x.request)
+const toggle = (list, id) => { ui[list] = ui[list].includes(id) ? ui[list].filter((x) => x !== id) : [...ui[list], id]; draw() }
 
 let acted = 0 // counts clicks, so an older status reply can't undo a newer screen
 let hide
@@ -42,6 +49,22 @@ async function get(url) {
   return body
 }
 
+// Opens the system's own folder window, where you can also make a new folder.
+async function chooseProject() {
+  const r = await act('project')
+  if (!r) return false
+  if (r.typePath) { ui.panel = 'path'; draw(); say('This computer has no folder window, so type the path instead.'); document.getElementById('folder').focus(); return false }
+  if (r.setUp) say(`Git was set up in ${r.chosen}.`)
+  return !!r.chosen
+}
+
+async function post(what, data) {
+  const r = await fetch(`/api/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) }), body = await r.json()
+  if (!r.ok) throw new Error(body.error)
+  return body
+}
+const whatWent = (e) => (e instanceof TypeError ? 'The app isn’t running. Start it again in the terminal.' : e.message)
+
 async function act(what, data = {}) {
   if (ui.busy) return null
   ui.busy = true; acted++; draw()
@@ -52,225 +75,524 @@ async function act(what, data = {}) {
     if (!r.ok) throw new Error(body.error)
     return body
   } catch (e) {
-    say(e instanceof TypeError ? 'The app isn’t running. Start it again in the terminal.' : e.message)
+    say(whatWent(e))
     return null
   } finally { ui.busy = false; draw() }
 }
 
 // ---------- What the buttons do ----------
 
-const reset = () => Object.assign(ui, { panel: null, showOther: false, code: null, warn: null })
-async function build(request) { if (await act('build', { request })) { reset(); draw() } }
-async function startOver(text) { draft = text; if (await act(state.screen === 'building' ? 'cancel' : 'fresh')) { reset(); draw() } }
+const reset = () => Object.assign(ui, { panel: null, watch: [], open: [], others: [], code: null, warn: null, cancelling: false })
+const focusAsk = () => document.getElementById('ask')?.focus()
+function write(text) { draft = text; drawn = ''; draw(); focusAsk() }
 
-async function use(name, force) {
-  const r = await act('use', { name, force })
+// Asked once for each project, before its first build. What you were doing carries on after you answer.
+let next = null
+function askedInternet(then) {
+  if (state.internet !== null) return true // you've answered
+  next = then; ui.panel = 'internet'; draw()
+  document.querySelector('.panel .levels button')?.focus()
+  return false
+}
+async function setInternet(allow) {
+  const then = next
+  closePanel()
+  if (await act('internet', { allow }) && then) then()
+}
+
+async function send() {
+  const text = draft
+  if (!text.trim()) { say('Type what you want first.'); return focusAsk() }
+  if (busy()) return say(working() ? 'Wait for this one to finish, or cancel it.' : 'Another conversation is still building. Wait for it, or cancel it there.')
+  if (state.choose) return say('Choose one of the versions above first, so the agents know which one to change.')
+  askToNotify()
+  if (!state.project && !await chooseProject()) return
+  if (!askedInternet(send)) return
+  draft = ''
+  if (await act('build', { request: text })) { reset(); write(draft) } else write(text)
+}
+async function again(request) { if (busy()) return; askToNotify(); if (!askedInternet(() => again(request))) return; if (await act('build', { request })) { reset(); draw() } }
+async function cancel() { ui.cancelling = false; const text = state.live.added ? '' : state.live.request; if (await act('cancel')) write(draft || text) }
+// In the first minute there's little to lose, so it stops at once.
+function askCancel() {
+  if (Date.now() - Math.min(...Object.values(state.live.started)) < 60_000) return cancel()
+  ui.cancelling = true; draw()
+  document.getElementById('keep-building')?.focus({ preventScroll: true })
+  document.querySelector('.asking')?.scrollIntoView({ block: 'nearest' })
+}
+function keepBuilding() { ui.cancelling = false; draw(); document.getElementById('cancel')?.focus() }
+function closePanel() { const name = ui.panel; ui.panel = null; next = null; draw(); document.getElementById(`pick-${name}`)?.focus() }
+async function pick(what, data) { closePanel(); const id = document.activeElement?.id; await act(what, data); document.getElementById(id)?.focus() }
+const drafts = {} // what you typed in each conversation but haven't sent
+async function go(what, id) {
+  const from = state.chat ?? 'new'
+  drafts[from] = draft
+  const r = await act(what, { id })
   if (!r) return
-  ui.warn = r.conflicts.length ? { files: r.conflicts, name } : null
-  if (!ui.warn) reset()
+  reset()
+  ui.listOpen = false; ui.deleting = null
+  const to = state.chat ?? 'new', text = drafts[to] ?? ''
+  delete drafts[to]
+  write(text)
+}
+const fresh = () => go('fresh')
+const reopen = (id) => go('reopen', id)
+async function remove(id) {
+  const here = id === state.chat
+  if (!await act('delete', { id })) return
+  delete drafts[id]
+  ui.deleting = null
+  if (here) { reset(); draft = drafts.new ?? ''; delete drafts.new; drawn = '' }
+  if (!chatList().length) ui.listOpen = false
+  draw()
+  say('Conversation deleted.')
+  ;(document.querySelector('#side .chat') ?? document.getElementById('ask'))?.focus()
+}
+
+async function use(run, name, force) {
+  const r = await act('use', { run, name, force })
+  if (!r) return
+  ui.warn = r.conflicts.length ? { files: r.conflicts, run, name } : null
+  ui.code = null
   draw()
 }
-async function undo(force) {
-  const r = await act('undo', { force })
+async function undo(run, force) {
+  const r = await act('undo', { run, force })
   if (!r) return
-  ui.warn = r.conflicts.length ? { files: r.conflicts, undo: true } : null
-  if (!ui.warn) { reset(); say('Undone. Your project is back to how it was.') }
+  ui.warn = r.conflicts.length ? { files: r.conflicts, run, undo: true } : null
+  if (!ui.warn) say('Undone. Your project is back to how it was.')
   draw()
 }
-async function openPage(name) {
+async function openPage(run, name) {
+  const key = `${run}/${name}`
+  if (ui.opening.includes(key)) return
   const tab = window.open('', '_blank') // opened right away, or the browser blocks it
-  const r = await act('open', { name })
-  if (r && tab) { tab.opener = null; tab.location = r.url } else tab?.close()
+  if (tab) { tab.document.title = 'Starting…'; tab.document.body.textContent = 'Starting…' }
+  ui.opening = [...ui.opening, key]; delete ui.notes[key]; draw()
+  try { // a version can take a minute to start, and nothing else has to wait for it
+    const r = await post('open', { run, name })
+    if (tab) { tab.opener = null; tab.location = r.url } else ui.notes[key] = 'Your browser blocked the new tab. Allow pop-ups for Standout, then open it again.'
+    if (r.keys) ui.notes[key] = 'Some parts may not work in the opened page, because your private keys were left out. They work once you use this version.'
+  } catch (e) { tab?.close(); ui.notes[key] = whatWent(e) }
+  ui.opening = ui.opening.filter((x) => x !== key); draw()
 }
-async function showCode(name, file) {
+async function installPackages(run) {
+  if (ui.installing) return
+  ui.installing = run; delete ui.notes[run]; draw()
+  try { const r = await post('install', { run }); acted++; state = r.state; say('Installed.') } catch (e) { ui.notes[run] = whatWent(e) }
+  ui.installing = null; draw()
+}
+async function showCode(run, name, file) {
   try {
-    const files = ui.code?.name === name ? ui.code.files : await get(`/api/code/${name}`)
+    const url = `/api/code/${run}/${name}`, same = ui.code?.run === run && ui.code.name === name
+    const files = same ? ui.code.files : await get(url)
     const picked = file ?? files[0]?.path
-    ui.code = { name, files, file: picked, diff: picked ? await get(`/api/code/${name}?file=${encodeURIComponent(picked)}`) : null }
+    ui.code = { run, name, files, file: picked, diff: picked ? await get(`${url}?file=${encodeURIComponent(picked)}`) : null }
     draw()
   } catch (e) { say(e.message) }
 }
 
 // ---------- Parts ----------
 
-function versionButtons(name, { label = 'Use this', main = true } = {}) {
-  const v = state.versions[name]
-  return h('.row', {},
-    v.changed && button(label, () => use(name), main ? 'main' : ''),
-    v.page && button('Open it', () => openPage(name), main ? '' : 'link'),
-    v.changed && button('See code changes', () => showCode(name), 'link'))
+// Everything below shows one turn, `t`: a request and what came of it.
+
+function openButton(t, name, kind = '') {
+  const key = `${t.id}/${name}`, starting = ui.opening.includes(key)
+  return t.versions[name].page && h(`button${kind && `.${kind}`}`, { type: 'button', id: `open-${key}`, disabled: starting, onclick: () => openPage(t.id, name) }, starting ? 'Starting…' : 'Open it')
+}
+const noteFor = (key) => h('div', { role: 'status' }, ui.notes[key] && h('p.small', {}, ui.notes[key]))
+
+function versionButtons(t, name, { label = 'Use this', main = true } = {}) {
+  const v = t.versions[name]
+  return h('.stack', {}, h('.row', {},
+    v.changed && button(label, () => use(t.id, name), main ? 'main' : ''),
+    openButton(t, name, main ? '' : 'link'),
+    v.changed && button('See code changes', () => showCode(t.id, name), 'link')), noteFor(`${t.id}/${name}`))
 }
 
-function picture(name) {
-  const v = state.versions[name]
+function picture(t, name) {
+  const v = t.versions[name]
   if (v.shot) return h('img.shot', { src: v.shot, alt: `Screenshot of ${NAMES[name]}’s version` })
   return h('p.noshot', {}, v.changed ? `${v.files} ${v.files === 1 ? 'file' : 'files'} changed` : 'No changes needed')
 }
 
-function checks(name) {
-  const v = state.versions[name], says = { passed: 'passed', failed: 'failed', 'no tests': 'found nothing to run' }
+function checks(t, name) {
+  const v = t.versions[name], says = { passed: 'passed', failed: 'failed', 'no tests': 'found nothing to run' }
   const text = [v.test && `Tests ${says[v.test]}.`, v.build && `Build ${says[v.build]}.`].filter(Boolean).join(' ')
   return text || 'No tests to run.'
 }
-const facts = (name, concern) => h('p.small', {}, h('b', {}, checks(name)), concern && h('span.soft', {}, ` Watch out: ${concern}`))
+const facts = (t, name, concern) => h('p.small', {}, h('b', {}, checks(t, name)), concern && h('span.soft', {}, ` Watch out: ${concern}`))
 const reasons = (list) => h('ul', {}, list.map((r) => h('li', {}, r)))
+const heading = (text) => h('h2.big', {}, text)
+// The agent's own closing words, without the screenshot round and Markdown marks.
+const note = (t, name) => { const text = t.versions[name].note.split('\n\nAfter seeing screenshots:')[0].replace(/\*\*|`|^#+ /gm, '').trim(); return text && h('p.note', {}, text.length > 700 ? `${text.slice(0, 700)}…` : text) }
 
-function versionCard(name, heading, ...content) {
-  return h('.card.split', {}, picture(name), h('.stack', {},
-    h('.row.between', {}, who(name, `${NAMES[name]}’s version`), h('span.small.soft', {}, `${state.versions[name].model} · ${state.versions[name].minutes} min`)),
-    title(heading), ...content))
+function versionCard(t, name, text, ...content) {
+  return h('.card.split', {}, picture(t, name), h('.stack', {},
+    h('.row.between', {}, who(name, `${NAMES[name]}’s version`), h('span.small.soft', {}, `${t.versions[name].model} · ${t.versions[name].minutes} min`)),
+    heading(text), ...content))
 }
 
-function otherResult(name, difference) {
+const OUTCOMES = { best: (x) => `Best result: ${NAMES[x.winner]}`, close: () => 'Close call', only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version is ready`, unjudged: () => 'No recommendation', nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : 'Didn’t finish') }
+// Past conversations, on the left. Always there on a wide window, and one click away on a narrow one.
+const wide = matchMedia('(min-width: 1000px)')
+const chatList = () => state.chats ?? state.history ?? []
+const listShown = () => chatList().length > 0 && (wide.matches ? !ui.listClosed : ui.listOpen)
+function toggleList() {
+  if (wide.matches) { ui.listClosed = !ui.listClosed; try { localStorage.listClosed = ui.listClosed ? '1' : '' } catch {} } else ui.listOpen = !ui.listOpen
+  ui.deleting = null
+  draw()
+  if (!wide.matches) document.getElementById(ui.listOpen ? 'close-list' : 'list')?.focus()
+}
+document.getElementById('shade').addEventListener('click', toggleList)
+wide.addEventListener('change', () => { drawn = ''; draw() })
+addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !state) return
+  if (ui.panel) closePanel()
+  else if (ui.cancelling) keepBuilding()
+  else if (ui.deleting) { const id = ui.deleting; ui.deleting = null; draw(); document.getElementById(`delete-${id}`)?.focus() } else if (ui.listOpen && !wide.matches) toggleList()
+})
+
+// A click anywhere else closes an open panel, once that click has done its own job.
+addEventListener('click', (e) => {
+  const open = ui.panel
+  if (!open || open === 'path' || e.target.closest?.('.panel, .picker, .where')) return
+  setTimeout(() => { if (ui.panel === open) { ui.panel = null; next = null; draw() } })
+})
+
+function side() {
+  const when = (at) => new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  const about = (x) => (x.building ? 'Building…' : x.used ? `${NAMES[x.used]}’s version is in your project` : OUTCOMES[x.kind](x))
+  return [h('.row.between', {}, h('h2', {}, 'Conversations'), h('button.link.narrow-only', { type: 'button', id: 'close-list', onclick: toggleList }, 'Close')),
+    h('ul.chats', {}, chatList().map((x) => h(`li${x.id === state.chat ? '.current' : ''}`, {}, ui.deleting === x.id
+      ? h('.confirm', { role: 'group', 'aria-label': 'Delete this conversation?' }, h('p', {}, h('b', {}, 'Delete this conversation?')),
+          h('p.small', {}, x.used ? 'Its saved versions go for good, and you can’t undo the one in your project any more. Your project’s files stay as they are.' : 'Its saved versions go for good. Your project’s files stay as they are.'),
+          h('.row', {}, h('button.main', { type: 'button', id: 'confirm-delete', onclick: () => remove(x.id) }, 'Delete'), button('Keep it', () => { ui.deleting = null; draw(); document.getElementById(`delete-${x.id}`)?.focus() })))
+      : [h('button.chat', { type: 'button', id: `chat-${x.id}`, 'aria-current': x.id === state.chat ? 'true' : null, onclick: () => reopen(x.id) }, h('span.ask', {}, x.request),
+          h('span.small.soft', {}, [x.project, about(x)].join(' · ')), h('span.small.soft', {}, [x.count > 1 && `${x.count} requests`, when(x.at)].filter(Boolean).join(' · '))),
+        !x.building && state.chats && h('button.bin', { type: 'button', id: `delete-${x.id}`, title: 'Delete', 'aria-label': `Delete “${x.request.slice(0, 60)}”`, onclick: () => { ui.deleting = x.id; draw(); document.getElementById('confirm-delete')?.focus() } }, svg(ICONS.bin))])))]
+}
+
+function otherResult(t, name, difference) {
+  const open = ui.others.includes(t.id)
   return [
-    h('div', {}, h('button.link', { type: 'button', 'aria-expanded': String(ui.showOther), onclick: () => { ui.showOther = !ui.showOther; draw() } }, ui.showOther ? 'Hide the other result' : 'See the other result')),
-    ui.showOther && h('.card.split', {}, picture(name), h('.stack', {}, who(name, `${NAMES[name]}’s version`),
-      h('p', {}, difference || (state.versions[name].changed ? 'Another way of doing the same request.' : 'This one says nothing needs changing.')),
-      facts(name), versionButtons(name, { label: 'Use this instead', main: false }))),
+    h('div', {}, h('button.link', { type: 'button', 'aria-expanded': String(open), onclick: () => toggle('others', t.id) }, open ? 'Hide other results' : 'See other results')),
+    open && h('.card.split', {}, picture(t, name), h('.stack', {}, who(name, `${NAMES[name]}’s version`),
+      h('p', {}, difference || (t.versions[name].changed ? 'Another way of doing the same request.' : 'This one says nothing needs changing.')),
+      facts(t, name), versionButtons(t, name, { label: 'Use this instead', main: false }))),
   ]
 }
 
+// ---------- Ideas in the empty box ----------
+
+const IDEAS = ['Build a habit tracker I can use on my phone', 'Add dark mode to my site', 'Make a quiz game about world capitals', 'Fix the menu that won’t close on mobile', 'Turn my notes into a searchable page', 'Redesign the pricing page', 'Paste a full spec, however long it is']
+let hint = IDEAS[0]
+async function showIdeas() {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+  const still = matchMedia('(prefers-reduced-motion: reduce)')
+  const show = (text) => { hint = text; const box = document.getElementById('ask'); if (box) box.placeholder = text }
+  for (let i = 1; ; i++) {
+    await wait(2500)
+    while (still.matches || draft || document.hidden || state?.screen !== 'home') await wait(500)
+    const idea = IDEAS[i % IDEAS.length]
+    for (let n = 1; n <= idea.length && !draft; n++) { show(idea.slice(0, n)); await wait(35) }
+    show(idea)
+  }
+}
+showIdeas()
+
 // ---------- Screens ----------
 
+// The box you type in: large on the start page, at the bottom of a conversation.
+function composer(first) {
+  const project = state.project?.split('/').pop(), all = state.who === 'all'
+  return h('form.card.stack.composer', { onsubmit: (e) => { e.preventDefault(); send() } },
+    h(`label${first ? '' : '.hidden'}`, { for: 'ask' }, first ? 'What should we build?' : 'Ask for a change'),
+    h('textarea', { id: 'ask', placeholder: first ? hint : 'Ask for a change', value: draft, oninput: (e) => (draft = e.target.value),
+      onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!e.repeat) send() } } }),
+    h('.row.between', {}, h('.row', {},
+      first && h('button.picker', { type: 'button', 'aria-label': project ? `Project: ${project}. Change project` : 'Choose a project', onclick: chooseProject }, svg(ICONS.folder), h('span', {}, project ?? 'Choose a project')),
+      picker('agents', 'people', all ? 'All agents' : NAMES[state.who]),
+      picker('models', 'dial', all ? [h('span.wide', {}, 'Models: '), LEVELS[state.level]] : MODELS[state.level][state.who])),
+    h('button.main', { type: 'submit', disabled: busy() }, first ? 'Build it' : 'Send')))
+}
+
+// Running times tick on their own, without redrawing the page.
+const clock = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
+const time = (from, to) => h('span.time', { 'data-from': from, 'data-to': to }, clock((to ?? Date.now()) - from))
+setInterval(() => document.querySelectorAll('.time:not([data-to])').forEach((x) => (x.textContent = clock(Date.now() - x.dataset.from))), 1000)
+
+// ---------- Telling you a build has ended ----------
+
+const away = () => document.hidden || !document.hasFocus()
+const askToNotify = () => { if (window.Notification?.permission === 'default') Promise.resolve(Notification.requestPermission()).catch(() => {}) }
+function notify({ id, chat, request, outcome }) {
+  if (!away() || window.Notification?.permission !== 'granted') return
+  try {
+    const n = new Notification(outcome ? OUTCOMES[outcome.kind](outcome) : 'The build couldn’t finish', { body: request.slice(0, 120), tag: id }) // the tag keeps two open tabs from telling you twice
+    n.onclick = () => { window.focus(); n.close(); go('reopen', chat) }
+  } catch {} // some phones only allow this from an installed app
+}
+let listening = false
+async function listen() {
+  if (listening || !busy()) return
+  listening = true
+  try { const end = await get('/api/ending'); if (end) notify(end); await update() } catch { await new Promise((r) => setTimeout(r, 5000)) }
+  listening = false
+}
+
+// What each agent is doing, step by step, while you have it open.
+const did = {}
+function lines(list) {
+  if (!list?.length) return [h('p.soft', {}, 'Nothing to show yet.')]
+  return list.map((x) => h(`.did${x.step ? '.stage' : ''}`, {}, h('span.time', { 'data-to': '' }, clock(x.at)), h('p', {}, x.step ?? x.text, x.code && [' ', h('code', {}, x.code)])))
+}
+const feed = (n) => h('.feed', { id: `feed-${n}`, tabindex: '0', role: 'region', 'aria-label': `What ${NAMES[n]} is doing` }, lines(did[n]))
+async function follow() {
+  if (!state?.live?.started) return
+  await Promise.all(ui.watch.filter((n) => state.live.started[n]).map(async (n) => {
+    const list = await get(`/api/did/${n}`).catch(() => null), box = document.getElementById(`feed-${n}`)
+    if (!list || !box) return
+    const last = did[n]?.at(-1)
+    if (did[n]?.length === list.length && last?.at === list.at(-1)?.at && box.dataset.shown) return
+    const atEnd = !box.dataset.shown || box.scrollHeight - box.scrollTop - box.clientHeight < 40 // stay put if you scrolled up to read
+    did[n] = list
+    const top = box.scrollTop
+    box.replaceChildren(...lines(list).map((x) => x))
+    box.dataset.shown = '1'
+    box.scrollTop = atEnd ? box.scrollHeight : top
+  }))
+}
+
+// Stopping one agent only makes sense while another can still give you a result.
+const canStop = (live, n) => !live.added && !['Finished', 'Stopped'].includes(live.steps[n]) && live.names.some((x) => x !== n && live.steps[x] !== 'Stopped')
+function confirmCancel(live) {
+  const done = live.judging ? live.names : live.added ? [] : live.names.filter((n) => live.steps[n] === 'Finished')
+  const text = live.judging ? 'Every version is finished. You can choose one yourself instead of waiting for the comparison.' : done.length ? `${done.map((n) => NAMES[n]).join(' and ')} has finished, so you can look at that version now.` : 'The work so far will be lost.'
+  return h('.stack.asking', { role: 'group', 'aria-label': 'Stop this build?' }, h('div', {}, h('p', {}, h('b', {}, 'Stop this build?')), h('p.small', {}, text)),
+    h('.row', {}, done.length > 0 && button('See what’s finished', async () => { ui.cancelling = false; await act('finish') }, 'main'),
+      h(`button${done.length ? '' : '.main'}`, { type: 'button', id: 'keep-building', onclick: keepBuilding }, 'Keep building'), button('Stop it', cancel)))
+}
+
+function progress(live) {
+  const order = ['Copying your project', 'Building', 'Looking at its own screenshots', 'Running the tests', 'Finished']
+  const at = (n) => (live.judging ? 5 : Math.max(order.indexOf(live.steps[n]), 0)), all = live.names.length > 1
+  return [h('.card.stack', {},
+    h('.row', {}, all && h('.circles', { 'aria-hidden': 'true' }, h('span.claude', { id: 'c1' }), h('span.codex', { id: 'c2' })),
+      h('div', {}, heading(live.judging ? 'Picking the best result' : all ? 'Your agents are building this' : `${NAMES[live.names[0]]} is working on it`),
+        h('p.small.soft', {}, live.judgingSince ? ['Comparing them for ', time(live.judgingSince)] : 'Your project doesn’t change until you choose.'))),
+    live.names.map((n) => [h('.lane', {}, who(n, NAMES[n]),
+      h('p', { 'aria-live': 'polite' }, live.judging && live.steps[n] === 'Finished' ? 'Being judged, without the judges knowing whose it is' : live.steps[n]),
+      live.started?.[n] && time(live.started[n], live.ended[n]),
+      live.started?.[n] && h('button.link', { type: 'button', id: `watch-${n}`, 'aria-expanded': String(ui.watch.includes(n)), 'aria-label': `${ui.watch.includes(n) ? 'Hide' : 'View'} what ${NAMES[n]} is doing`, onclick: () => { toggle('watch', n); follow() } }, ui.watch.includes(n) ? 'Hide' : 'View'),
+      ), ui.watch.includes(n) && live.started?.[n] && [feed(n), canStop(live, n) && h('div', {}, button(`Stop only ${NAMES[n]}`, () => act('stop', { name: n }), 'link'))]]),
+    ui.cancelling ? confirmCancel(live) : h('div', {}, h('button.link', { type: 'button', id: 'cancel', onclick: askCancel }, 'Cancel'))), all && (() => {
+    document.getElementById('c1').style.transform = `translateX(${at('claude') * 6}px)`
+    document.getElementById('c2').style.transform = `translateX(${86 - at('codex') * 6}px)`
+  })]
+}
+
+// What the agents answered.
+function reply(t, latest) {
+  const o = t.outcome, v = t.versions, names = Object.keys(v)
+  const rerun = latest && !busy() && h('.row', {}, button('Run it again', () => again(t.request)), button('Edit the request', () => write(t.request), 'link'))
+  const includes = t.includes && h('p.small.soft', {}, 'Use this also brings in the version it was built on.')
+  const tryToo = (n) => latest && !busy() && button(`Have ${NAMES[other(n)]} try it too`, () => { askToNotify(); act('also', { run: t.id }) }, 'link')
+  const both = (text, more, why) => [h('.stack', {}, heading(text), h('p.soft', {}, more), includes),
+    h('.split', {}, names.map((n) => h('.card.stack', {}, picture(t, n), who(n, `${NAMES[n]}’s version`), why(n), versionButtons(t, n, { label: 'Use this one' }))))]
+  if (t.used) {
+    return versionCard(t, t.used, 'It’s in your project',
+      h('p', {}, t.canUndo ? 'Commit it yourself whenever you’re ready. Undo puts every file back the way it was.' : 'Newer changes were added after this one. To go back, undo those first.'),
+      t.skipped.length > 0 && h('p.small', {}, `Left out for safety: ${t.skipped.join(', ')}. Private settings and linked files are never copied in.`),
+      (t.needs?.length > 0 || ui.installing === t.id || ui.notes[t.id]) && h('.stack.packages', {},
+        h('p', {}, t.needs.length ? ['Your project needs ', h('b', {}, `${t.needs.length} new ${t.needs.length === 1 ? 'package' : 'packages'}`), `: ${t.needs.slice(0, 6).join(', ')}${t.needs.length > 6 ? ` and ${t.needs.length - 6} more` : ''}`] : 'Your packages are up to date.'),
+        t.needs.length > 0 && h('div', {}, h('button', { type: 'button', id: `install-${t.id}`, disabled: !!ui.installing, onclick: () => installPackages(t.id) }, ui.installing === t.id ? 'Installing…' : t.needs.length === 1 ? 'Install it' : 'Install them')), noteFor(t.id)),
+      h('.row', {}, t.canUndo && button('Undo', () => undo(t.id)), openButton(t, t.used), button('See code changes', () => showCode(t.id, t.used), 'link')), noteFor(`${t.id}/${t.used}`))
+  }
+  if (t.lost) return h('.card.stack', {}, heading('This builds on a version you took out'), h('p', {}, 'Use the earlier version again to get this one back, or just ask for something new.'))
+  const kinds = {
+    best: () => {
+      const n = o.winner
+      return [versionCard(t, n, o.judges === 1 ? 'Recommended' : 'Best result', o.judges === 1 && h('p.small.soft', {}, 'Only one judge could answer this time.'), reasons(o.reasons), facts(t, n, o.concern), includes,
+        v[n].changed ? versionButtons(t, n) : h('p', {}, `${NAMES[n]} says your project already does this, so there is nothing to use.`)), otherResult(t, other(n), o.difference)]
+    },
+    single: () => versionCard(t, o.winner, 'Ready to use', note(t, o.winner), facts(t, o.winner), includes, versionButtons(t, o.winner), h('div', {}, tryToo(o.winner))),
+    close: () => both('Close call', 'The judges disagree, so it comes down to what you care about.', (n) => h('.stack', {}, reasons(o.for[n].reasons.slice(0, 2)), facts(t, n, o.for[n].concern))),
+    unjudged: () => both(o.skipped ? 'Choose the one you like' : 'No recommendation this time', o.skipped ? 'You skipped the comparison.' : 'The judges couldn’t compare these fairly, so have a look yourself.', (n) => facts(t, n)),
+    only: () => {
+      const n = o.winner, gone = other(n)
+      return versionCard(t, n, `Only ${NAMES[n]} finished`, h('p', {}, v[gone].failed === STOPPED ? `You stopped ${NAMES[gone]}, so there was nothing to compare.` : `${NAMES[gone]} didn’t finish (${v[gone].failed}), so there was nothing to compare.`), includes,
+        v[n].changed ? [facts(t, n), versionButtons(t, n), h('div', {}, tryToo(n))] : [h('p', {}, `${NAMES[n]} says your project already does this.`), rerun])
+    },
+    nochange: () => h('.card.stack', {}, names.length > 1 ? h('p.small.soft', {}, 'Every agent checked') : who(names[0], NAMES[names[0]]), heading(names.length > 1 ? 'Nothing to change' : 'No changes made'), note(t, names[0])),
+    failed: () => {
+      const stopped = names.every((n) => v[n].failed === STOPPED), whys = names.filter((n) => v[n].failed !== STOPPED)
+      const same = new Set(whys.map((n) => v[n].failed)).size === 1 && whys.length === names.length
+      const say = (text) => h('p', {}, `${text[0].toUpperCase()}${text.slice(1)}.`)
+      return h('.card.stack', {}, heading(stopped ? 'You stopped this one' : names.length > 1 ? 'No agent finished' : `${NAMES[names[0]]} didn’t finish`),
+        !stopped && (same ? say(v[whys[0]].failed) : whys.map((n) => say(`${NAMES[n]}: ${v[n].failed}`))), rerun)
+    },
+  }
+  return kinds[o.kind]()
+}
+
+// Earlier turns fold into one line, so the newest answer stays easy to find.
+function folded(t) {
+  const text = t.used ? `${NAMES[t.used]}’s version is in your project` : t.compared ? `Compared with ${NAMES[t.compared]}’s version below` : t.continued ? `Went on from ${NAMES[t.continued]}’s version` : t.undone ? 'You took this one out again' : OUTCOMES[t.outcome.kind](t.outcome)
+  const n = t.used ?? t.continued ?? t.outcome.winner
+  return h('.card.row.between.folded', {}, n ? who(n, text) : h('span.small', {}, h('b', {}, text)))
+}
+
+function turn(t, latest) {
+  const open = latest || ui.open.includes(t.id)
+  return h('section.turn', { id: `t-${t.id}`, 'aria-label': t.request.slice(0, 80) }, asked(t),
+    !latest && h('.fold', {}, !open && folded(t), h('button.link', { type: 'button', 'aria-expanded': String(open), onclick: () => toggle('open', t.id) }, open ? 'Hide' : 'Show')),
+    open && reply(t, latest))
+}
+
+const elsewhere = () => state.building && !state.live && h('p.small', {}, `“${state.building.request.slice(0, 50)}${state.building.request.length > 50 ? '…' : ''}” is still building. You can send this when it’s done. `, button('Go to it', () => reopen(state.building.chat), 'link'))
+
 const screens = {
-  home() {
-    const send = () => { if (!draft.trim()) { say('Type what you want first.'); return document.getElementById('ask').focus() } build(draft) }
-    return h('.home', {}, title('Two agents build it. You get the best one.'),
-      h('form.card.stack', { onsubmit: (e) => { e.preventDefault(); send() } },
-        h('label', { for: 'ask' }, 'What should we build?'),
-        h('textarea', { id: 'ask', placeholder: 'Describe a feature, a fix, or paste a spec', value: draft, oninput: (e) => (draft = e.target.value),
-          onkeydown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send() } } }),
-        h('.row.between', {}, h('p.small.soft', {}, 'Both build it at the same time. You get the best result.'),
-          state.project ? button('Build it', send, 'main') : button('Choose a project', () => act('project'), 'main'))),
-      state.last && h('.row.between', {}, h('p.small.soft.last', {}, `${NAMES[state.last.name]}’s version is in ${state.last.project}: “${state.last.request.slice(0, 90)}${state.last.request.length > 90 ? '…' : ''}”`), button('Undo it', () => undo())))
-  },
+  home: () => h('.home', {}, title('Describe it once. Get the best result.'), composer(true), ui.panel && panels[ui.panel](), elsewhere(),
+    state.who === 'all' && h('p.small.soft', {}, 'Every agent builds it separately, then the results are compared for you.'),
+    state.last && h('.row.between', {}, h('p.small.soft.last', {}, `${NAMES[state.last.name]}’s version is in ${state.last.project}: “${state.last.request.slice(0, 90)}${state.last.request.length > 90 ? '…' : ''}”`), button('Undo it', () => undo(state.last.id)))),
 
-  building() {
-    const order = ['Copying your project', 'Building', 'Looking at its own screenshots', 'Running the tests', 'Finished']
-    const at = (n) => (state.judging ? 5 : Math.max(order.indexOf(state.steps[n]), 0))
-    return [asked(), h('.card.stack', {},
-      h('.row', {}, h('.circles', { 'aria-hidden': 'true' }, h('span.claude', { id: 'c1' }), h('span.codex', { id: 'c2' })),
-        h('div', {}, title(state.judging ? 'Picking the best result' : 'Claude and Codex are both building this'),
-          h('p.small.soft', {}, 'Your project doesn’t change until you choose. This can take up to 20 minutes.'))),
-      Object.keys(NAMES).map((n) => h('.lane', {}, who(n, NAMES[n]),
-        h('p', { 'aria-live': 'polite' }, state.judging && state.steps[n] === 'Finished' ? 'Judging both versions, without knowing whose is whose' : state.steps[n]),
-        !['Finished', 'Stopped'].includes(state.steps[n]) && h('button', { type: 'button', 'aria-label': `Stop ${NAMES[n]}`, onclick: () => act('stop', { name: n }) }, 'Stop'))),
-      h('div', {}, button('Cancel', () => startOver(state.request), 'link'))), () => {
-      document.getElementById('c1').style.transform = `translateX(${at('claude') * 6}px)`
-      document.getElementById('c2').style.transform = `translateX(${86 - at('codex') * 6}px)`
-    }]
+  chat() {
+    const { live } = state, parts = live && !live.error ? progress(live) : []
+    // An attempt you stopped isn't history: whatever you send next takes its place.
+    const turns = state.turns.filter((t, i) => !t.outcome.stopped || (!live && i === state.turns.length - 1))
+    return [h('h1.hidden', {}, 'Conversation'), turns.map((t, i) => turn(t, !live && i === turns.length - 1)),
+      live && h('section.turn', { id: 't-live' }, asked(live), parts.filter((p) => typeof p !== 'function'),
+        live.error && h('.card.stack', {}, heading('It couldn’t start'), h('p', {}, live.error),
+          h('.row', {}, button('Try again', () => again(live.request), 'main'), button('Edit the request', () => write(live.request))))),
+      h('.dock', {}, ui.panel && panels[ui.panel](), elsewhere(),
+        state.from && !live && h('p.small.soft', {}, `Goes on from ${NAMES[state.from]}’s version, which isn’t in your project yet.`), composer(false)),
+      ...parts.filter((p) => typeof p === 'function')]
   },
-
-  result() {
-    const o = state.outcome, v = state.versions
-    const again = button('Run it again', () => build(state.request)), edit = button('Edit the request', () => startOver(state.request), 'link')
-    const both = (heading, text, why) => [h('.stack', {}, title(heading), h('p.soft', {}, text)),
-      h('.split', {}, Object.keys(NAMES).map((n) => h('.card.stack', {}, picture(n), who(n, `${NAMES[n]}’s version`), why(n), versionButtons(n, { label: 'Use this one' }))))]
-    const kinds = {
-      best: () => {
-        const n = o.winner
-        return [versionCard(n, o.judges === 1 ? 'Recommended' : 'Best result', o.judges === 1 && h('p.small.soft', {}, 'Only one judge could answer this time.'), reasons(o.reasons), facts(n, o.concern),
-          v[n].changed ? versionButtons(n) : h('p', {}, `${NAMES[n]} says your project already does this, so there is nothing to use.`)), otherResult(other(n), o.difference)]
-      },
-      close: () => both('Close call', 'The judges disagree, so it comes down to what you care about.', (n) => h('.stack', {}, reasons(o.for[n].reasons.slice(0, 2)), facts(n, o.for[n].concern))),
-      unjudged: () => both('Two results, no recommendation', 'The judges couldn’t compare these fairly. Have a look at both.', (n) => facts(n)),
-      only: () => {
-        const n = o.winner, gone = other(n)
-        return versionCard(n, `Only ${NAMES[n]} finished`, h('p', {}, `${NAMES[gone]} didn’t finish (${v[gone].failed}), so there was nothing to compare.`),
-          v[n].changed ? [facts(n), versionButtons(n)] : h('p', {}, `${NAMES[n]} says your project already does this.`), h('.row', {}, again))
-      },
-      nochange: () => h('.card.stack.narrow', {}, title('Your project already does this'), h('p', {}, 'Claude and Codex both checked and found nothing to change. If something still looks wrong, describe what you see.')),
-      failed: () => h('.card.stack.narrow', {}, title('Neither agent finished'), Object.keys(NAMES).map((n) => h('p', {}, `${NAMES[n]}: ${v[n].failed}.`)), h('p', {}, 'Your project hasn’t changed.'), h('.row', {}, again)),
-    }
-    return [asked(), kinds[o.kind](), h('.row', {}, edit, button('New request', () => startOver(''), 'link'))]
-  },
-
-  used() {
-    const n = state.used
-    return [asked(), h('.card.stack', {}, who(n, `${NAMES[n]}’s version`), title('It’s in your project'),
-      h('p', {}, 'Commit it yourself whenever you’re ready. Undo puts every file back the way it was.'),
-      state.skipped.length > 0 && h('p.small', {}, `Left out for safety: ${state.skipped.join(', ')}. Private settings and linked files are never copied in.`),
-      h('.row', {}, button('New request', () => startOver(''), 'main'), button('Undo', () => undo()), button('See code changes', () => showCode(n), 'link')))]
-  },
-
-  error: () => [asked(), h('.card.stack.narrow', {}, title('It couldn’t start'), h('p', {}, state.error), h('p', {}, 'Your project hasn’t changed.'),
-    h('.row', {}, button('Try again', () => build(state.request), 'main'), button('Edit the request', () => startOver(state.request))))],
 
   warn() {
-    const { files, name, undo: undoing } = ui.warn, one = files.length === 1
-    return h('.card.stack.narrow', {}, title(one ? `You edited ${files[0]}` : `You edited ${files.length} of these files`),
+    const { files, run, name, undo: undoing } = ui.warn, one = files.length === 1
+    return h('.card.stack.narrow', {}, title(one ? `${files[0]} has changed since` : `${files.length} of these files have changed since`),
       !one && h('ul', {}, files.slice(0, 8).map((f) => h('li', {}, f)), files.length > 8 && h('li', {}, `and ${files.length - 8} more`)),
-      h('p', {}, undoing ? 'Undoing now would remove those edits. A copy of them is kept in the app’s runs folder.' : 'Using this version would replace those edits. Undo would bring them back.'),
-      h('.row', {}, button('Keep my edits', () => { ui.warn = null; draw() }, 'main'), button(undoing ? 'Undo anyway' : 'Replace them', () => (undoing ? undo(true) : use(name, true)))))
+      h('p', {}, undoing ? 'Undoing now would remove those newer changes. A copy of them is kept in the app’s runs folder.' : 'Using this version would replace those newer changes. Undo would bring them back.'),
+      h('.row', {}, button('Keep my changes', () => { ui.warn = null; draw() }, 'main'), button(undoing ? 'Undo anyway' : 'Replace them', () => (undoing ? undo(run, true) : use(run, name, true)))))
   },
 
   code() {
-    const { name, files, file, diff } = ui.code, used = state.screen === 'used'
+    const { run, name, files, file, diff } = ui.code, t = state.turns.find((x) => x.id === run), used = t.used === name
     const sum = (k) => files.reduce((n, f) => n + (f[k] ?? 0), 0).toLocaleString('en-US')
     const count = (f) => h('span.count', {}, f.add === null ? 'not text' : `+${f.add}`, f.cut ? h('i', {}, ` −${f.cut}`) : null)
-    const versions = Object.keys(NAMES).filter((n) => state.versions[n].changed && !state.versions[n].failed)
+    const versions = Object.keys(t.versions).filter((n) => t.versions[n].changed && !t.versions[n].failed)
     const body = h('div', {}, (diff?.lines ?? []).map(([sign, n, text], i) => (sign === '@' ? (i ? h('.gap') : null) : h(`div${sign === '+' ? '.add' : sign === '-' ? '.cut' : ''}`, {}, h('span.n', {}, String(n)), `${sign === '-' ? '−' : sign} ${text}`))))
     return [h('div', {}, button('Back', () => { ui.code = null; draw() }, 'link')),
-      h('.row.between', {}, h('div', {}, title(`What ${NAMES[name]} changed`), h('p.small.soft', {}, `${files.length} ${files.length === 1 ? 'file' : 'files'}, ${sum('add')} lines added, ${sum('cut')} removed. ${used ? 'This is in your project.' : 'Nothing is in your project yet.'}`)),
-        !used && versions.length === 2 && h('.switch', { role: 'group', 'aria-label': 'Whose code?' }, versions.map((n) => h('button', { type: 'button', 'aria-pressed': String(n === name), onclick: () => showCode(n) }, NAMES[n])))),
-      h('.card.code', {}, h('.files', { role: 'group', 'aria-label': 'Changed files' }, files.map((f) => h('button', { type: 'button', 'aria-pressed': String(f.path === file), onclick: () => showCode(name, f.path) }, f.path, count(f)))),
+      h('.row.between', {}, h('div', {}, title(`What ${NAMES[name]} changed`), h('p.small.soft', {}, `${files.length} ${files.length === 1 ? 'file' : 'files'}, ${sum('add')} lines added, ${sum('cut')} removed. ${used ? 'This is in your project.' : 'This isn’t in your project.'}`)),
+        versions.length === 2 && h('.switch', { role: 'group', 'aria-label': 'Whose code?' }, versions.map((n) => h('button', { type: 'button', 'aria-pressed': String(n === name), onclick: () => showCode(run, n) }, NAMES[n])))),
+      h('.card.code', {}, h('.files', { role: 'group', 'aria-label': 'Changed files' }, files.map((f) => h('button', { type: 'button', 'aria-pressed': String(f.path === file), onclick: () => showCode(run, name, f.path) }, f.path, count(f)))),
         h('.lines', {}, h('p.small', {}, h('b', {}, file ?? 'No files'), diff?.cut && h('span.soft', {}, ' First 3,000 lines. Open in VS Code to see the rest.')),
           h('.scroll', { tabindex: '0', role: 'region', 'aria-label': 'Code' }, diff?.lines.length ? body : h('p', {}, '   Nothing to show as text.')))),
-      h('.row', {}, !used && button('Use this version', () => use(name), 'main'), button('Open in VS Code', () => act('editor', { name })))]
+      h('.row', {}, !t.used && !t.lost && button('Use this version', () => use(run, name), 'main'), button('Open in VS Code', () => act('editor', { run, name })))]
   },
 }
 
+const svg = (body, size = 18) => new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`, 'image/svg+xml').documentElement
+const ICONS = {
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+  dial: '<path d="M4 8h9M19 8h1M4 16h1M11 16h9"/><circle cx="16" cy="8" r="2.5"/><circle cx="8" cy="16" r="2.5"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5.5 5 12.5 0 18M12 3c-5 5.5-5 12.5 0 18"/>',
+  people: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.6c1.8.9 3 2.9 3 5.4"/>',
+  list: '<path d="M4 6h16M4 12h16M4 18h10"/>',
+  bin: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
+  down: '<path d="m7 10 5 5 5-5"/>',
+  mark: '<circle cx="12" cy="12" r="12" fill="#10141c" stroke="none"/><path d="m7 12.5 3.4 3.4L17 9" stroke="#fff" stroke-width="2.6"/>',
+}
+// A button that opens a panel under the request box.
+const picker = (panel, icon, label) => h('button.picker', { type: 'button', 'aria-expanded': String(ui.panel === panel), id: `pick-${panel}`, onclick: () => { ui.panel = ui.panel === panel ? null : panel; draw() } }, svg(ICONS[icon]), h('span', {}, label), svg(ICONS.down))
+
 function top() {
-  const toggle = (panel) => () => { ui.panel = ui.panel === panel ? null : panel; draw() }
-  const svg = new DOMParser().parseFromString('<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="38" height="24" viewBox="0 0 38 24"><circle cx="12" cy="12" r="12" fill="#ff8a3d"/><circle cx="26" cy="12" r="12" fill="#3d6bff"/><path d="M19 2.25a12 12 0 0 1 0 19.5a12 12 0 0 1 0-19.5Z" fill="#10141c"/></svg>', 'image/svg+xml').documentElement
-  const folder = state.project?.split('/').pop()
-  return [h('.logo', {}, svg, 'Both'), h('.row', {},
-    h('button.link', { type: 'button', 'aria-expanded': String(ui.panel === 'project'), onclick: toggle('project') }, folder ?? 'Choose a project'),
-    h('button', { type: 'button', 'aria-expanded': String(ui.panel === 'models'), onclick: toggle('models') }, `Models: ${LEVELS[state.level][0]}`))]
+  return [h('.row', {}, chatList().length > 0 && h('button.icon', { type: 'button', id: 'list', title: 'Conversations', 'aria-expanded': String(listShown()), 'aria-controls': 'side', onclick: toggleList }, svg(ICONS.list), h('span', {}, 'Conversations')), h('.logo', {}, svg(ICONS.mark, 26), 'Standout')),
+    h('.row', {}, typeof state.internet === 'boolean' ? h('button.where', { type: 'button', id: 'pick-internet', 'aria-expanded': String(ui.panel === 'internet'), 'aria-label': `${state.project.split('/').pop()}: internet ${state.internet ? 'allowed' : 'off'}. Change`,
+      onclick: () => { ui.panel = ui.panel === 'internet' ? null : 'internet'; draw() } }, svg(ICONS.globe), h('span', {}, `${state.project.split('/').pop()} · ${state.internet ? 'Online' : 'Offline'}`)) : state.screen === 'chat' && h('span.small.soft.where', {}, state.project?.split('/').pop()),
+    state.screen === 'chat' && button('New request', fresh))].filter(Boolean)
 }
 
+const choice = (label, options, current, pick) => h('.levels', { role: 'group', 'aria-label': label }, options.map(([k, name, ...lines]) =>
+  h('button', { type: 'button', 'aria-pressed': String(current === k), onclick: () => pick(k) }, h('b', {}, name), lines.map((l) => [h('br'), h('span.small.soft', {}, l)]))))
+const panel = (name, ...content) => h('.card.stack.panel', {}, h('.row.between', {}, h('h2', {}, name), button('Close', closePanel, 'link')), ...content)
+
 const panels = {
-  models: () => h('.card.stack', {}, h('.row.between', {}, h('h2', {}, 'Models'), button('Close', () => { ui.panel = null; draw() }, 'link')),
-    h('.levels', { role: 'group', 'aria-label': 'Model level' }, Object.entries(LEVELS).map(([k, [name, models, use]]) =>
-      h('button', { type: 'button', 'aria-pressed': String(state.level === k), onclick: () => act('level', { level: k }) }, h('b', {}, name), h('br'), h('span.small.soft', {}, models), h('br'), h('span.small.soft', {}, use)))),
-    h('p.small.soft', {}, `Both use medium thinking. Your choice stays until you change it.${state.screen === 'building' ? ' It applies from the next request.' : ''}`)),
-  project: () => h('form.card.stack', { onsubmit: async (e) => { e.preventDefault(); const folder = e.target.folder.value; if (folder.trim() && await act('project', { folder })) { ui.panel = null; draw() } } },
-    h('.row.between', {}, h('h2', {}, 'Project'), button('Close', () => { ui.panel = null; draw() }, 'link')),
-    h('label', { for: 'folder' }, 'Folder'), h('input', { id: 'folder', name: 'folder', value: state.project ?? '', placeholder: '~/my-project', spellcheck: false, autocomplete: 'off' }),
-    h('.row', {}, h('button.main', { type: 'submit' }, 'Use this folder'), button('Browse', async () => { if (await act('project')) { ui.panel = null; draw() } }))),
+  path: () => h('form.card.stack', { onsubmit: async (e) => { // only when the system has no folder window
+    e.preventDefault()
+    const r = await act('project', { folder: document.getElementById('folder').value })
+    if (r?.chosen) { ui.panel = null; draw(); if (r.setUp) say(`Git was set up in ${r.chosen}.`) }
+  } }, h('label', { for: 'folder' }, 'Project folder'), h('input', { id: 'folder', placeholder: '~/my-project', required: true, spellcheck: false, autocomplete: 'off' }),
+    h('.row', {}, h('button.main', { type: 'submit' }, 'Use this folder'), button('Close', () => { ui.panel = null; draw() }, 'link'))),
+  internet: () => panel('Can agents use the internet for this project?', choice('Internet', [[true, 'Allow', 'They can install packages and look things up. Versions you open can load online content.'], [false, 'Keep offline', 'Nothing goes in or out. Fonts, maps and live data may be missing when you open a version.']], state.internet, setInternet),
+    h('p.small.soft', {}, 'Either way, your other files and private keys stay out of reach.')),
+  models: () => panel(state.who === 'all' ? 'Models' : `${NAMES[state.who]}’s model`, choice('Model', Object.entries(LEVELS).map(([k, name]) => [k, name, ...(state.who === 'all' ? Object.keys(NAMES).map((n) => `${NAMES[n]}: ${MODELS[k][n]}`) : [MODELS[k][state.who]]), USES[k][state.who]]), state.level, (level) => pick('level', { level }))),
+  agents: () => panel('Who builds it', choice('Who builds it', [['all', 'All agents', 'Each builds it, you get the best one'], ['claude', 'Claude', 'Only Claude builds it'], ['codex', 'Codex', 'Only Codex builds it']], state.who, (who) => pick('who', { who }))),
 }
 
 // ---------- Drawing ----------
 
-let lastScreen = null, drawn = ''
+let lastScreen = null, lastChat, lastTurn, drawn = '', chatScroll = 0
 function draw() {
   if (!state) return
-  if (!state.versions) { ui.code = null; if (!ui.warn?.undo) ui.warn = null } // moved on, maybe in another tab
+  if (!working()) ui.cancelling = false
+  const known = (run) => state.turns?.some((t) => t.id === run) || state.last?.id === run
+  if (ui.code && !known(ui.code.run)) ui.code = null // moved on, maybe in another tab
+  if (ui.warn && !known(ui.warn.run)) ui.warn = null
   const name = ui.warn ? 'warn' : ui.code ? 'code' : state.screen
   const now = JSON.stringify([name, state, ui])
   if (now === drawn) return
   drawn = now
   const main = document.getElementById('main')
   const active = document.activeElement, scroll = document.querySelector('.files')?.scrollTop
+  const feeds = [...document.querySelectorAll('.feed')].map((x) => [x.id, x.scrollTop, x.scrollHeight - x.scrollTop - x.clientHeight < 40])
   const key = active?.id || active?.textContent, cursor = active?.selectionStart, typed = document.getElementById('folder')?.value
-  const parts = [ui.panel && panels[ui.panel](), screens[name]()].flat(9).filter(Boolean)
+  if (lastScreen === 'chat' && name !== 'chat') chatScroll = scrollY
+  const parts = [screens[name]()].flat(9).filter(Boolean)
   document.getElementById('top').replaceChildren(...top())
+  const list = document.getElementById('side'), at = list.scrollTop
+  list.hidden = !listShown()
+  list.replaceChildren(...(list.hidden ? [] : side()))
+  list.scrollTop = at
+  document.getElementById('shade').hidden = list.hidden || wide.matches
   main.replaceChildren(...parts.filter((p) => typeof p !== 'function'))
   parts.filter((p) => typeof p === 'function').forEach((after) => after())
-  if (typed !== undefined && document.getElementById('folder')) document.getElementById('folder').value = typed
+  document.body.className = `on-${name}${listShown() ? ' with-list' : ''}`
+  if (state.chat !== lastChat) { lastChat = state.chat; lastTurn = null } // another conversation: show its newest message
+  for (const [id, top, atEnd] of feeds) { const x = document.getElementById(id); if (x) { x.dataset.shown = '1'; x.scrollTop = atEnd ? x.scrollHeight : top } }
+  if (typed && document.getElementById('folder')) document.getElementById('folder').value = typed
   if (scroll) document.querySelector('.files')?.scrollTo(0, scroll)
-  document.title = { building: 'Building… · Both', result: 'Result ready · Both' }[state.screen] ?? 'Both'
-  if (name !== lastScreen && lastScreen) { scrollTo(0, 0); (name === 'home' ? document.getElementById('ask') : main.querySelector('h1'))?.focus() }
-  else if (key) {
+  const newest = state.live ? 'live' : state.turns?.at(-1)?.id
+  document.title = working() ? 'Building… · Standout' : state.turns?.length && !state.turns.at(-1).used ? 'Result ready · Standout' : 'Standout'
+  if (name !== lastScreen && lastScreen) {
+    scrollTo(0, name === 'chat' ? chatScroll : 0)
+    ;(document.getElementById('ask') ?? main.querySelector('h1'))?.focus({ preventScroll: true })
+  } else if (key) {
     const same = active.tagName === 'H1' ? main.querySelector('h1') : document.getElementById(active.id) ?? [...document.querySelectorAll('button')].find((b) => b.textContent === key)
     same?.focus({ preventScroll: true })
     if (cursor !== undefined && cursor !== null && same?.setSelectionRange) same.setSelectionRange(cursor, cursor)
   }
+  if (name === 'chat' && newest !== lastTurn) {
+    document.getElementById(`t-${newest}`)?.scrollIntoView({ block: 'start' })
+    if (lastTurn === 'live') document.getElementById('quiet').textContent = 'The answer is ready.'
+  }
+  if (name === 'chat' || name === 'home') lastTurn = newest
   lastScreen = name
 }
 
+try { ui.listClosed = localStorage.listClosed === '1' } catch {}
+async function update() {
+  if (ui.busy) return
+  const at = acted, s = await get('/api/state')
+  if (at !== acted) return
+  state = s
+  if (!s.live) for (const n in did) delete did[n]
+  draw(); follow(); listen()
+}
 async function refresh() {
-  try { if (!ui.busy) { const at = acted, s = await get('/api/state'); if (at === acted) { state = s; draw() } } } catch { if (state) say('The app isn’t running. Start it again in the terminal.') }
-  setTimeout(refresh, state?.screen === 'building' ? 1000 : 4000)
+  try { await update() } catch { if (state) say('The app isn’t running. Start it again in the terminal.') }
+  setTimeout(refresh, state?.live || state?.building ? 1000 : 4000)
 }
 refresh()

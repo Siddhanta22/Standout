@@ -1,0 +1,134 @@
+// Runs a finished version that needs its own server, such as a React project, so you can click around in it.
+// It runs in a spare copy, kept away from the rest of your files, behind an address of its own.
+import { execFile, spawn } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import { cleanEnv, copyArgs, sandboxed } from './system.mjs'
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
+
+// ---------- Packages ----------
+
+const wanted = (folder) => { const p = readJson(path.join(folder, 'package.json')); return { ...p?.devDependencies, ...p?.dependencies } }
+const installed = (folder, name) => readJson(path.join(folder, 'node_modules', name, 'package.json'))?.version ?? null
+export const notInstalled = (folder) => Object.keys(wanted(folder)).filter((name) => !installed(folder, name))
+
+// What your project still has to install after a version was put in it. `old` is how package.json was before.
+export function newPackages(project, old, copy) {
+  const now = wanted(project), was = wanted(old)
+  return Object.keys(now).filter((name) => {
+    const mine = installed(project, name), theirs = installed(copy, name)
+    return !mine || (now[name] !== was[name] && theirs && theirs !== mine)
+  })
+}
+
+const LOCKS = { 'pnpm-lock.yaml': 'pnpm', 'yarn.lock': 'yarn', 'bun.lock': 'bun', 'bun.lockb': 'bun', 'package-lock.json': 'npm' }
+export function installer(folder) {
+  const lock = Object.keys(LOCKS).find((f) => fs.existsSync(path.join(folder, f))) ?? 'package-lock.json', command = LOCKS[lock]
+  return { lock, command, args: command === 'npm' ? ['install', '--no-audit', '--no-fund'] : ['install'] }
+}
+
+// ---------- Starting a version ----------
+
+const scriptOf = (copy) => { const s = readJson(path.join(copy, 'package.json'))?.scripts ?? {}; return s.dev ? 'dev' : s.start ? 'start' : null }
+export const canStart = (copy) => !!scriptOf(copy)
+
+const plain = (text) => text.replace(/\x1b\[[\d;?]*[a-zA-Z]/g, '')
+// The most telling line of what a program printed: its first error, or else its last line.
+const lastWords = (out) => {
+  const lines = plain(out).split('\n').map((l) => l.trim()).filter((l) => l && !/^(>|at |Node\.js v|npm (error|notice|warn)? ?(A complete log|Lifecycle|code|path|workspace|location|command))/i.test(l))
+  return (lines.find((l) => /\berror\b.*\w+|not found|cannot find/i.test(l)) ?? lines.at(-1) ?? '').slice(0, 240)
+}
+
+const freePort = () => new Promise((ok, no) => { const s = net.createServer().once('error', no).listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)) }) })
+
+function answers(port, url) {
+  return new Promise((ok) => {
+    const req = http.get({ host: 'localhost', port, path: url, headers: { accept: 'text/html' }, timeout: 20_000 }, (res) => { res.resume(); ok({ html: /html/.test(res.headers['content-type'] ?? '') }) })
+    req.on('error', () => ok(null)).on('timeout', () => req.destroy())
+  })
+}
+
+// Sends the page on from an address of its own. Offline, the browser itself is told not to load anything from elsewhere.
+async function doorway(port, internet) {
+  const inside = `localhost:${port}`
+  const headers = (h) => ({ ...h, host: inside, ...(h.origin && { origin: `http://${inside}` }), ...(h.referer && { referer: h.referer.replace(/^http:\/\/[^/]+/, `http://${inside}`) }) })
+  const mine = (req) => req.headers.host === `127.0.0.1:${server.address().port}`
+  const server = http.createServer((req, res) => {
+    if (!mine(req)) return res.writeHead(403).end()
+    const on = http.request({ host: 'localhost', port, method: req.method, path: req.url, headers: headers(req.headers) }, (from) => {
+      const h = { ...from.headers }
+      if (h.location) h.location = h.location.replace(new RegExp(`^https?://(localhost|127\\.0\\.0\\.1):${port}`), '')
+      if (!internet) h['content-security-policy'] = [h['content-security-policy'], `default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self' data: blob: ws://127.0.0.1:${server.address().port}`].filter(Boolean)
+      res.writeHead(from.statusCode, h); from.pipe(res)
+    })
+    on.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end('This version has stopped. Close this tab and open it again from Standout.') })
+    req.pipe(on)
+  })
+  server.on('upgrade', (req, socket, head) => {
+    if (!mine(req)) return socket.destroy()
+    const on = net.connect(port, 'localhost', () => {
+      on.write(`${req.method} ${req.url} HTTP/1.1\r\n${Object.entries(headers(req.headers)).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n`)
+      on.write(head); on.pipe(socket); socket.pipe(on)
+    })
+    for (const s of [on, socket]) s.on('error', () => { on.destroy(); socket.destroy() })
+    socket.on('close', () => on.destroy())
+  })
+  await new Promise((ok, no) => server.once('error', no).listen(0, '127.0.0.1', ok))
+  return server
+}
+
+export class CantOpen extends Error {}
+
+// Gives back the address and a way to stop it. `block` is Standout's own port, which a version has no business with.
+export async function startVersion(copy, { internet = false, hidden = [], block, limit = 120_000, signal } = {}) {
+  const dir = path.join(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'standout-open-')), 'project')
+  let child, server, out = '', over = false
+  const stop = () => { try { process.kill(-child.pid, 'SIGKILL') } catch {} }
+  const close = () => { over = true; if (child) stop(); server?.close(); server?.closeAllConnections(); fs.rmSync(path.dirname(dir), { recursive: true, force: true, maxRetries: 3 }) }
+  signal?.addEventListener('abort', close)
+  const start = (command, extra = {}) => {
+    child = spawn(...sandboxed(dir, hidden, command, { localhost: true, internet, block }), { cwd: dir, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...cleanEnv(), npm_config_cache: path.join(os.tmpdir(), 'standout-npm'), ...extra } })
+    child.over = new Promise((ok) => child.on('error', () => ok(1)).on('close', (code) => ok(code ?? 1)))
+    for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (d) => (out = (out + d).slice(-20_000)))
+  }
+  try {
+    await promisify(execFile)('cp', copyArgs(copy, dir))
+    if (over) throw new CantOpen('It was closed.')
+    if (notInstalled(dir).length) {
+      if (!internet) throw new CantOpen('This version uses packages that aren’t installed. Allow the internet for this project, then open it again.')
+      const { command, args } = installer(dir)
+      start([command, ...args])
+      const code = await Promise.race([child.over, wait(300_000).then(() => 'late')])
+      if (code !== 0) throw new CantOpen(code === 'late' ? 'Installing its packages took too long.' : `Its packages couldn’t be installed. ${lastWords(out) ?? ''}`)
+      out = ''
+    }
+    const port = await freePort(), until = Date.now() + limit
+    start(['npm', 'run', scriptOf(dir)], { PORT: String(port), HOST: 'localhost', BROWSER: 'none', NEXT_TELEMETRY_DISABLED: '1' })
+    let ended = null, first = null
+    child.over.then((code) => (ended = code))
+    while (!over) {
+      // Its own words come first, because some tools pick a port themselves.
+      const said = [...plain(out).matchAll(/http:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d+)(\/[^\s'"`)]*)?/g)].map((m) => [+m[1], m[2] ?? '/'])
+      for (const [p, url] of [...said, [port, '/']]) {
+        if (p === block) continue
+        const found = await answers(p, url)
+        if (found) first ??= Date.now()
+        if (found && (found.html || Date.now() - first > 5000)) {
+          server = await doorway(p, internet)
+          if (over) break
+          return { url: `http://127.0.0.1:${server.address().port}${url}`, close, over: child.over }
+        }
+      }
+      if (ended !== null) throw new CantOpen(`It couldn’t start. ${lastWords(out) ?? ''}`.trim())
+      if (Date.now() > until) throw new CantOpen('It took too long to start.')
+      await wait(300)
+    }
+    throw new CantOpen('It was closed.')
+  } catch (e) { close(); throw e }
+}
