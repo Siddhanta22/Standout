@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { SYSTEM, copyFolder, folderWindows, missing, safePath, sandboxed, tooWide } from '../system.mjs'
+import { SYSTEM, copyFolder, folderWindows, missing, safePath, sandboxed, tooWide, toolsIn } from '../system.mjs'
 
 test('each system says what it needs, and plain Windows points to WSL2', () => {
   assert.equal(missing('mac'), null)
@@ -56,5 +56,13 @@ test('copying a folder keeps links as links', () => {
   fs.mkdirSync(path.join(root, 'a')); fs.writeFileSync(path.join(root, 'a/x'), '1'); fs.symlinkSync('x', path.join(root, 'a/link'))
   copyFolder(path.join(root, 'a'), path.join(root, 'b'))
   assert.equal(fs.readlinkSync(path.join(root, 'b/link')), 'x')
+  fs.rmSync(root, { recursive: true })
   assert.ok(SYSTEM)
+})
+
+test('tools in your home folder can be read, but not certificates kept next to them', () => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'home-')))
+  for (const d of ['.dotnet/sdk', '.dotnet/corefx/cryptography', '.pyenv']) fs.mkdirSync(path.join(home, d), { recursive: true })
+  assert.deepEqual(toolsIn(home).map((p) => path.relative(home, p)).sort(), ['.dotnet/sdk', '.pyenv'])
+  fs.rmSync(home, { recursive: true })
 })

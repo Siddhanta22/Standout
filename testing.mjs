@@ -1,0 +1,44 @@
+// Runs a project's own tests, whatever it is written in.
+
+// Package managers and compilers get a cache of their own, because your home folder is locked while they run.
+export const caches = (dir) => ({
+  npm_config_cache: `${dir}/npm`, PIP_CACHE_DIR: `${dir}/pip`, UV_CACHE_DIR: `${dir}/uv`, PYTHONDONTWRITEBYTECODE: '1', PIP_DISABLE_PIP_VERSION_CHECK: '1',
+  GOPATH: `${dir}/go`, GOCACHE: `${dir}/go-build`, CARGO_HOME: `${dir}/cargo`, BUNDLE_PATH: `${dir}/bundle`, GEM_HOME: `${dir}/gems`, COMPOSER_HOME: `${dir}/composer`,
+  GRADLE_USER_HOME: `${dir}/gradle`, MAVEN_ARGS: `-Dmaven.repo.local=${dir}/maven`, DOTNET_CLI_HOME: `${dir}/dotnet`, NUGET_PACKAGES: `${dir}/nuget`, DOTNET_NOLOGO: '1', XDG_CACHE_HOME: `${dir}/cache`,
+})
+
+const NAMES = { python: 'Python', python3: 'Python', pytest: 'pytest', go: 'Go', cargo: 'Rust', ruby: 'Ruby', bundle: 'Bundler', php: 'PHP', composer: 'Composer', java: 'Java', mvn: 'Maven', gradle: 'Gradle', dotnet: '.NET', swift: 'Swift', mix: 'Elixir', deno: 'Deno', bun: 'Bun', uv: 'uv', poetry: 'Poetry' }
+const missingTool = (text) => /(?:^|\n)[^\n]*?([\w.+-]+): (?:command )?not found/.exec(text)?.[1] ?? /(?:command not found: |env: )([\w.+-]+)/.exec(text)?.[1]
+
+// What a finished test command means. `ready` is false if the packages it needs couldn't be installed first.
+export function readTests(r, ready = true, online = true) {
+  const text = `${r.out}\n${r.err}`
+  const unchecked = (why) => ({ test: 'unchecked', testWhy: why })
+  if (r.timedOut) return unchecked('they took too long')
+  if (r.code === 127) { const tool = missingTool(text); return unchecked(tool ? `${NAMES[tool] ?? tool} isn’t installed` : 'something they need isn’t installed') }
+  if (/unable to locate a java runtime/i.test(text)) return unchecked('Java isn’t installed')
+  if (/no such module 'XCTest'/.test(text)) return unchecked('Xcode isn’t installed')
+  if (/No module named '?pytest'?/.test(text)) return unchecked('pytest isn’t installed')
+  if (/no tests? (found|ran|to run|collected|files?)|\bran 0 tests|\b0 tests? (ran|executed)/i.test(text) && !/[1-9]\d* (passed|failed)|\bran [1-9]/i.test(text) && !/^(ok|FAIL)\s+\S/m.test(text)) return { test: 'no tests' } // Go names every package without tests, even when others ran
+  if (r.ok) return { test: 'passed' }
+  if (!ready) return unchecked('the packages they need couldn’t be installed')
+  if (!online && /no such host|could ?n[o’']t resolve|could not resolve|getaddrinfo|ENOTFOUND|EAI_AGAIN|network is unreachable|name resolution|dial tcp|failed to (download|fetch)|could not transfer artifact|unable to load the service index/i.test(text)) return unchecked('they need packages, and the internet is off')
+  return { test: 'failed', testOutput: text.trim().slice(-1500) }
+}
+
+export const looksTested = (files) => files.some((f) => /(^|[/_.-])(tests?|specs?)([/_.-]|$)|tests?\.\w+$/i.test(f))
+
+export const testsSchema = { type: 'object', additionalProperties: false, required: ['setup', 'test'], properties: { setup: { type: 'string' }, test: { type: 'string' } } }
+export const testsRules = `- test: the one shell command that runs all of the project's own tests from its top folder, in whatever language it is, judged from its own files, such as "python3 -m pytest" for .py files, "ruby -Itest test/test_x.rb" for .rb files, "go test ./...", "cargo test" or "swift test --disable-sandbox". Empty if it has no tests, if you can't tell, or if package.json has a test script, because that is run anyway.
+- setup: the shell command that first installs what those tests need, inside this folder only. Empty if nothing is needed. For Python use a virtual environment, such as "python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt pytest", and then run the tests with it. Never use sudo, and never install anything for the whole computer.`
+export const testsPrompt = (project) => `Work out how this project's own tests are run. Don't use any tools.
+
+${project}
+
+Reply with:
+${testsRules}`
+
+export const readHow = (answer) => {
+  const line = (s) => (typeof s === 'string' && s.length < 500 && !/\bsudo\b/.test(s) ? s.trim() : '')
+  return { setup: line(answer?.setup), test: line(answer?.test) }
+}

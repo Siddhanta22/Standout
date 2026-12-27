@@ -4,7 +4,17 @@ import fs from 'node:fs'
 import { execFileSync } from 'node:child_process'
 const args = process.argv.slice(2), me = args[0] === 'exec' ? 'codex' : 'claude'
 const prompt = fs.readFileSync(0, 'utf8'), request = /<request>([\s\S]*?)<\/request>/.exec(prompt)?.[1] ?? '', says = (word) => request.includes(word)
-if (args.includes('--output-schema') || args.includes('--json-schema')) {
+const page = args[args.indexOf('--mcp-config') + 1]?.startsWith?.('{"mcpServers') ? JSON.parse(args[args.indexOf('--mcp-config') + 1]).mcpServers.page.args : JSON.parse(args.find((a) => a.startsWith('mcp_servers.page.args='))?.slice(22) ?? 'null')
+if (page) { // the tester: it asks the running version whose it is, and the request says what it should find
+  const job = JSON.parse(page[1]), whose = /by (claude|codex)/.exec(await (await fetch(job.url)).text())?.[1]
+  const worked = says(`FAILS-${whose}`) || (says(`FLAKY-${whose}`) && me === 'claude') ? 'no' : 'yes'
+  fs.writeFileSync(job.picture, 'after trying it')
+  fs.writeFileSync(job.out, JSON.stringify(Object.fromEntries([...prompt.matchAll(/^(\d)\. /gm)].map((m) => [m[1], { worked, saw: `${me} saw it` }]))))
+} else if (prompt.includes('<project_files>')) {
+  const answer = { visible: !says('NOSCREEN'), tries: says('TRY') ? ['Someone sees the page'] : [], setup: '', test: says('OTHERTEST') ? 'grep -q claude made.txt' : says('NOTOOL') ? 'nosuchtool test' : '' }
+  if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
+  else console.log(JSON.stringify({ structured_output: answer }))
+} else if (args.includes('--output-schema') || args.includes('--json-schema')) {
   if (says('SLOW-judges')) await new Promise((r) => setTimeout(r, 60_000))
   const a = prompt.slice(prompt.indexOf('<version_A>'), prompt.indexOf('</version_A>'))
   const wanted = says('SPLIT') && me === 'codex' ? 'by codex' : 'by claude'
@@ -17,6 +27,7 @@ if (args.includes('--output-schema') || args.includes('--json-schema')) {
     : { type: 'item.started', item: { type: 'command_execution', command: '/bin/zsh -lc "npm test"' } }))
   if (says(`SLOW-${me}`)) await new Promise((r) => setTimeout(r, 60_000))
   if (says(`BREAK-${me}`) || (says(`ONCE-${me}`) && !fs.existsSync(`${process.env.HOME}/again`))) { console.error('usage limit reached'); process.exit(1) }
+  if (says('NOTES')) console.log(JSON.stringify(me === 'claude' ? { type: 'result', result: 'Made it.\n\nTo get started:\n- Run npm start with your Claude key' } : { type: 'item.completed', item: { type: 'agent_message', text: 'Made it.\n\nTo get started:\n- Run npm start with your Claude key' } }))
   if (says('TELL')) fs.writeFileSync('told.txt', prompt)
   if (says('REBUILD')) fs.writeFileSync('second.txt', fs.existsSync('dist') ? 'leftovers' : 'no leftovers')
   else if (says('SECOND')) fs.writeFileSync('second.txt', `second by ${me}\n`)
@@ -26,6 +37,13 @@ if (args.includes('--output-schema') || args.includes('--json-schema')) {
   if (says('SERVER')) {
     fs.writeFileSync('server.js', says('CRASH') ? 'console.error("Error: no such thing")\nprocess.exit(1)' : `require('http').createServer((q, s) => s.setHeader('content-type', 'text/html').end('<h1>served by ${me}, host ' + q.headers.host + '</h1>')).listen(process.env.PORT, 'localhost')`)
     fs.writeFileSync('package.json', JSON.stringify({ scripts: { start: 'node server.js' } }))
+  }
+  if (says('FIXEDPORT')) fs.writeFileSync('server.js', `const port = ${/FIXEDPORT-(\d+)/.exec(request)[1]}; require('http').createServer((q, s) => s.setHeader('content-type', 'text/html').end('<h1>served by ${me}</h1>')).listen(port, 'localhost', () => console.log('http://localhost:' + port))`)
+  if (says(`NEEDSSETTING-${me}`)) fs.writeFileSync('server.js', 'console.error("Set ADMIN_PASSWORD first."); process.exit(1)')
+  if (says('BARESERVER')) fs.rmSync('package.json')
+  if (says('BUILDFIRST')) {
+    fs.writeFileSync('server.js', `const page = require('fs').readFileSync('dist/index.html'); require('http').createServer((q, s) => s.setHeader('content-type', 'text/html').end(page)).listen(process.env.PORT, 'localhost')`)
+    fs.writeFileSync('package.json', JSON.stringify({ scripts: { build: `mkdir -p dist && echo '<h1>built by ${me}</h1>' > dist/index.html`, start: 'node server.js' } }))
   }
   if (says('PACKAGE')) {
     fs.mkdirSync('tiny', { recursive: true }); fs.writeFileSync('tiny/package.json', JSON.stringify({ name: 'tiny', version: '1.0.0' }))

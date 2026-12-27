@@ -36,7 +36,9 @@ export function installer(folder) {
 // ---------- Starting a version ----------
 
 const scriptOf = (copy) => { const s = readJson(path.join(copy, 'package.json'))?.scripts ?? {}; return s.dev ? 'dev' : s.start ? 'start' : null }
-export const canStart = (copy) => !!scriptOf(copy)
+// Without a start script, a server.js that listens is started the way npm itself would.
+const bareServer = (copy) => { try { return /\.listen\(/.test(fs.readFileSync(path.join(copy, 'server.js'), 'utf8')) } catch { return false } }
+export const canStart = (copy) => !!scriptOf(copy) || bareServer(copy)
 
 const plain = (text) => text.replace(/\x1b\[[\d;?]*[a-zA-Z]/g, '')
 // The most telling line of what a program printed: its first error, or else its last line.
@@ -84,10 +86,14 @@ async function doorway(port, internet) {
 }
 
 export class CantOpen extends Error {}
+export const PORT_TAKEN = 'Something else is using the port it needs.'
+
+// These build as they go. Anything else with a build script has to be built before it starts.
+const BUILDS_ITSELF = /react-scripts|\bvite\b(?! preview)|webpack|parcel|nodemon|--watch|\b(ng|vue-cli-service|snowpack) serve|\b(next|astro|nuxt|remix|expo) (dev|start --dev)|gatsby develop/
 
 // Gives back the address and a way to stop it. `block` is Standout's own port, which a version has no business with.
 export async function startVersion(copy, { internet = false, hidden = [], block, limit = 120_000, signal } = {}) {
-  const dir = path.join(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'standout-open-')), 'project')
+  const dir = path.join(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-open-${process.pid}-`)), 'project')
   let child, server, out = '', over = false
   const stop = () => { try { process.kill(-child.pid, 'SIGKILL') } catch {} }
   const close = () => { over = true; if (child) stop(); server?.close(); server?.closeAllConnections(); fs.rmSync(path.dirname(dir), { recursive: true, force: true, maxRetries: 3 }) }
@@ -108,8 +114,15 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
       if (code !== 0) throw new CantOpen(code === 'late' ? 'Installing its packages took too long.' : `Its packages couldn’t be installed. ${lastWords(out) ?? ''}`)
       out = ''
     }
+    const { build, start: begins } = readJson(path.join(dir, 'package.json'))?.scripts ?? {}
+    if (build && scriptOf(dir) === 'start' && !BUILDS_ITSELF.test(begins)) {
+      start(['npm', 'run', 'build'])
+      await Promise.race([child.over, wait(300_000)]) // if it fails, starting it will say so
+      stop(); out = ''
+      if (over) throw new CantOpen('It was closed.')
+    }
     const port = await freePort(), until = Date.now() + limit
-    start(['npm', 'run', scriptOf(dir)], { PORT: String(port), HOST: 'localhost', BROWSER: 'none', NEXT_TELEMETRY_DISABLED: '1' })
+    start(scriptOf(dir) ? ['npm', 'run', scriptOf(dir)] : ['node', 'server.js'], { PORT: String(port), HOST: 'localhost', BROWSER: 'none', NEXT_TELEMETRY_DISABLED: '1' })
     let ended = null, first = null
     child.over.then((code) => (ended = code))
     while (!over) {
@@ -119,12 +132,15 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
         if (p === block) continue
         const found = await answers(p, url)
         if (found) first ??= Date.now()
+        if (found) await wait(300) // the answer may come from another program, while this one is still finding out its port is taken
+        if (ended !== null) break
         if (found && (found.html || Date.now() - first > 5000)) {
           server = await doorway(p, internet)
           if (over) break
-          return { url: `http://127.0.0.1:${server.address().port}${url}`, close, over: child.over }
+          return { url: `http://127.0.0.1:${server.address().port}${url}`, dir, close, over: child.over }
         }
       }
+      if (ended !== null && /EADDRINUSE|address already in use|port \S+ is (already )?(in use|taken|busy|being used)/i.test(out)) throw new CantOpen(PORT_TAKEN)
       if (ended !== null) throw new CantOpen(`It couldn’t start. ${lastWords(out) ?? ''}`.trim())
       if (Date.now() > until) throw new CantOpen('It took too long to start.')
       await wait(300)
@@ -132,3 +148,32 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
     throw new CantOpen('It was closed.')
   } catch (e) { close(); throw e }
 }
+
+// ---------- Plain pages, which only have to be served ----------
+
+export const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.txt': 'text/plain', '.md': 'text/plain' }
+
+export const isPage = (copy) => fs.existsSync(path.join(copy, 'index.html')) && !canStart(copy)
+
+async function servePage(copy, internet, signal) {
+  const root = fs.realpathSync(copy)
+  const server = http.createServer((req, res) => {
+    if (req.headers.host !== `127.0.0.1:${server.address().port}`) return res.writeHead(403).end()
+    try {
+      const wanted = decodeURIComponent(new URL(req.url, 'http://x').pathname)
+      const file = fs.realpathSync(path.join(root, wanted.endsWith('/') ? `${wanted}index.html` : wanted))
+      if (!file.startsWith(root + path.sep)) throw new Error()
+      const body = fs.readFileSync(file)
+      res.writeHead(200, { 'content-type': TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+        ...(!internet && { 'content-security-policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:" }) }) // no internet here either
+      res.end(body)
+    } catch { res.writeHead(404).end('Not found') }
+  })
+  await new Promise((ok, no) => server.once('error', no).listen(0, '127.0.0.1', ok))
+  const close = () => { server.close(); server.closeAllConnections() }
+  signal?.addEventListener('abort', close)
+  return { url: `http://127.0.0.1:${server.address().port}/`, dir: root, close }
+}
+
+// Opens a version, whichever kind it is. Each one gets its own address, so a page an agent wrote can't reach Standout's buttons.
+export const openCopy = (copy, options) => (isPage(copy) ? servePage(copy, options.internet, options.signal) : startVersion(copy, options))

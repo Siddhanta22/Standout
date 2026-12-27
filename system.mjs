@@ -80,11 +80,12 @@ export function cleanEnv() {
   return env
 }
 
-// Tools you installed in your home folder, such as Node through nvm, still have to work.
-function toolsIn(home) {
-  const within = (p) => p.startsWith(home + path.sep)
+// Tools you installed in your home folder, such as Node through nvm, still have to work. Only the programs: some of these keep certificates next to them.
+const TOOLCHAINS = ['.pyenv', '.rbenv', '.asdf', '.rustup', '.nvm', '.volta', '.sdkman/candidates', ...['dotnet', 'host', 'shared', 'sdk', 'sdk-manifests', 'packs', 'templates'].map((p) => `.dotnet/${p}`), '.deno/bin', '.bun/bin', '.ghcup', '.juliaup', '.local/share/uv', '.local/share/mise', 'Library/Application Support/dotnetup']
+export function toolsIn(home = fs.realpathSync(os.homedir())) {
+  const within = (p) => p.startsWith(home + path.sep) && p !== path.join(home, '.dotnet')
   const node = path.dirname(path.dirname(fs.realpathSync(process.execPath)))
-  return [node, ...safePath(process.env.PATH).split(path.delimiter).filter((p) => fs.existsSync(p)).map((p) => fs.realpathSync(p))].filter(within)
+  return [...new Set([node, ...safePath(process.env.PATH).split(path.delimiter), ...TOOLCHAINS.map((p) => path.join(home, p))].filter((p) => fs.existsSync(p)).map((p) => fs.realpathSync(p)))].filter(within)
 }
 
 // Tools such as Vite look for settings in every folder above a project, and give up if one is there but locked.
@@ -98,8 +99,8 @@ export function workFolder(otherwise) {
 }
 // Removes what a run left behind if it was cut off, such as when the computer restarted.
 export function sweep() {
-  for (const dir of list(SHARED_ROOT)) {
-    const pid = /\.standout-(\d+)-/.exec(dir)?.[1]
+  for (const dir of [...list(SHARED_ROOT), ...list(os.tmpdir())]) {
+    const pid = /^\.?standout-(?:open-|chrome-|cache-)?(\d+)-/.exec(path.basename(dir))?.[1]
     if (!pid) continue
     try { process.kill(+pid, 0) } catch (e) { if (e.code === 'ESRCH') fs.rmSync(dir, { recursive: true, force: true }) }
   }

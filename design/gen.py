@@ -143,6 +143,7 @@ building=f'''{request}
 {sif('notAsking','<div>'+btn('Cancel','askCancel',LNK)+'</div>')}
 {sif('askingCancel','<div role="group" aria-label="Stop this build?" style="border-top: 1px solid #d3dae4; padding-top: 16px; display: flex; flex-direction: column; gap: 12px"><p style="margin: 0; font-size: 16px; line-height: 1.45"><b style="font-weight: 600">Stop this build?</b><br>The work so far will be lost. If a version is already finished, you can look at it instead.</p><div style="display: flex; flex-wrap: wrap; gap: 10px">'+btn('Keep building','keepBuilding')+btn('Stop it','cancel')+'</div></div>')}
 </div>'''
+tried=lambda items:'<ul style="margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 15px; line-height: 1.45">'+''.join(f'<li style="display: flex; gap: 8px"><span role="img" aria-label="Works" style="flex: none; width: 14px; font-weight: 700; color: #17794a">✓</span><span>{i}</span></li>' for i in items)+'</ul>'
 result=f'''{request}
 <div style="{CARD}padding: 24px; display: flex; flex-wrap: wrap; gap: 28px">
 <div style="flex: 1 1 340px">{shot(K,ALTK)}</div>
@@ -150,6 +151,7 @@ result=f'''{request}
 <div style="display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between">{tag("Claude's version",OR)}<span style="font-size: 13px; {MUT}">{{{{ claudeModel }}}}</span></div>
 <h1 style="margin: 0; font-size: 34px; line-height: 1.1; letter-spacing: -0.025em">Best result</h1>
 {reasons(["Shows each person's share and who is in each split","Shares leftover cents fairly between friends","Has broader tests for the money calculations"])}
+{tried(["Someone adds a shared expense","The app shows who owes whom"])}
 <p style="margin: 0; font-size: 15px; line-height: 1.45; {MUT}"><b style="color: #10141c; font-weight: 600">Tests passed.</b> Watch out: trips are limited to 20 people.</p>
 <div style="display: flex; flex-wrap: wrap; gap: 10px; margin-top: auto">{btn('Use this','useClaude',PRI)}{btn('Open it','openIt')}{btn('See code changes','codeClaude',LNK)}</div>
 </div>
@@ -299,7 +301,7 @@ script='const CODE = '+CODE+';\n'+'''class Component extends DCLogic {
     const s = this.state;
     const M = { Best: { Claude: 'Opus 5.6', Codex: 'GPT-6.3 Astra' }, Fast: { Claude: 'Sonnet 5.6', Codex: 'GPT-6.2 Sol' } };
     const color = { Claude: '#ff8a3d', Codex: '#3d6bff' };
-    const steps = ['Reading your project', 'Building', 'Looking at its own screenshots', 'Running the tests', 'Finished, judges are comparing'];
+    const steps = ['Reading your project', 'Building', 'Looking at its own screenshots', 'Checking that it works', 'Finished, judges are comparing'];
     const active = s.only ? [s.only] : s.mode === 'Both' ? ['Claude', 'Codex'] : [s.mode];
     const flags = {};
     for (const n of ['home', 'building', 'result', 'close', 'solo', 'single', 'session', 'warn', 'failed', 'nochange', 'signin', 'code']) flags['is' + n[0].toUpperCase() + n.slice(1)] = s.screen === n;
@@ -364,7 +366,7 @@ board('Main.dc.html',0,0,1200,940,'Try it: clickable prototype',expand='fill',is
 def wrap(f,title,x,y,w,h,attrs):
     open(f,'w').write(page(title,f'<div style="width: {w}px; height: {h}px; overflow: hidden; background: #eef1f5"><dc-import name="Main" {attrs} hint-size="100%,820px"></dc-import></div>',EMPTY,w,h)); board(f,x,y,w,h,title)
 wrap('Phone.dc.html','On a phone',1280,0,390,1285,'screen="result"')
-scr=[('Building','2. Building, with Claude’s steps open','screen="building"',980),('Result','3. Best result, other version open','screen="result" other="{{ true }}"',1100),('Code','See code changes, from any result','screen="code"',900),('Close','3b. Close call','screen="close"',1000),('OnlyOne','3c. Only one finished','screen="solo"',820),
+scr=[('Building','2. Building, with Claude’s steps open','screen="building"',980),('Result','3. Best result, other version open','screen="result" other="{{ true }}"',1160),('Code','See code changes, from any result','screen="code"',900),('Close','3b. Close call','screen="close"',1000),('OnlyOne','3c. Only one finished','screen="solo"',820),
 ('Session','4. After Use this (memory list comes later)','screen="session" memory="{{ true }}"',1000),('Single','5. A follow-up, built by one agent','screen="single"',820),('Warning','Safety: you edited the same file','screen="warn"',820),('Models','Model settings','screen="home" settings="{{ true }}"',1180),('List','Your conversations, with delete','screen="session" list="{{ true }}"',820),('NewProject','1b. Choose or make a project folder','screen="home" project="{{ true }}"',1200),('NoChange','3d. Nothing to change','screen="nochange"',820),('SignIn','First time: sign in','screen="signin"',820),('Internet','Asked once per project, before its first build','screen="home" internet="{{ true }}"',1000)]
 for i,(f,t,a,h) in enumerate(scr): wrap(f+'.dc.html',t,(i%6)*1280,1740+(i//6)*1220,1200,h,a)
 
@@ -387,7 +389,7 @@ def seg(x1,y1,x2,y2,name=None):
 def lab(x,y,t,w): L.append(f'<div style="position: absolute; left: {x}px; top: {y}px; width: {w}px; text-align: center; font-size: 13px; line-height: 16px; font-weight: 600; color: #3b4453">{t}</div>')
 r0,r1,r2,r3,r4=230,430,630,830,1030
 c=[64+320*i for i in range(7)]
-card(c[0],r1,'Type a request','Then click Build it'); dia(c[1],r1,'Who builds it?'); card(c[2],r1,'Every agent builds it','Each in its own copy, then judged blind'); dia(c[3],r1,'Do the judges agree?')
+card(c[0],r1,'Type a request','Then click Build it'); dia(c[1],r1,'Who builds it?'); card(c[2],r1,'Every agent builds it','Each in its own copy, then tried and judged'); dia(c[3],r1,'Do the judges agree?')
 card(c[4],r1,'Best result','Three reasons, one warning',fill='#10141c',line='#10141c',col='#ffffff'); dia(c[5],r1,'Did you edit the same files?'); card(c[6],r1,'It’s in your project','Undo takes you back')
 card(c[1],r2,'One agent builds it','Claude or Codex'); card(c[3],r2,'Close call','Best reason for each'); card(c[6],r2,'Ask for a change','In the same conversation')
 card(c[2],r0,'None finished','Project unchanged, try again'); card(c[2],r3,'Only one finished','Have the other try it too'); card(c[2],r4,'One result','Have the other agent try it too'); card(c[5],r0,'Warning','Keep my edits, or replace them')
@@ -457,9 +459,13 @@ sw=lambda c,n,u:f'<div style="flex: 1 1 150px"><div style="height: 72px; border-
 choices='<div style="display: flex; gap: 16px">'+sw('#eef1f5','Mist','Page')+sw('#ffffff','White','Cards')+sw('#10141c','Ink','Text and main button')+sw(OR,'Orange','Always Claude')+sw(BL,'Blue','Always Codex')+'</div>'+h2('What you decided')+table('t',['Choice','How it shows up'],[34,66],[
 ('One clear answer first','The best result gets the whole screen. The other version stays closed until you ask for it.'),
 ('You always decide','Nothing enters your project until you click Use this.'),
-('Honest wording','“Best result” only appears when the judges agree. Otherwise it says “Close call”.'),
+('Working comes first','What you asked for is tried in a hidden browser with made-up details, the same list for every version. One that fails can’t beat one that works.'),
+('Then your style, then polish','Ask for something plain and the plainer one wins. Looks only decide when nothing else does.'),
+('Honest wording','“Best result” only appears when the judges agree, or when only one version works. If it still fails something, it says “Closest, but not finished”.'),
+('Not checked isn’t failed','If something can’t be tried here, it says so and why.'),
 ('A running clock, not an estimate','Each agent shows how long it has been working. View shows its steps live.'),
 ('A notification when it’s done','Only when you aren’t looking at Standout, and never for a build you cancelled.'),
+('Tests in any language','Your project’s own tests are run whatever it’s written in, and compared with how they went before.'),
 ('One internet question per project','No modes. Your other files and private keys stay out of reach either way.'),
 ('No questions during a task','Models are set once and shown quietly on every result.'),
 ('No number of agents','The name, logo and headings work with any number, so Antigravity and others can join.'),
@@ -475,6 +481,6 @@ choices='<div style="display: flex; gap: 16px">'+sw('#eef1f5','Mist','Page')+sw(
 ('One dark button per choice','The next step is obvious. A close call gets two equal ones, because neither wins.'),
 ('Screenshots first, code one click away','You see what you’ll get. The code is there whenever you want to check it.'),
 ('One typeface, Schibsted Grotesk','Plain and easy to read, so the results stand out.')])
-doc('Choices.dc.html','Design choices',choices,1280,6640,1200,1590)
+doc('Choices.dc.html','Design choices',choices,1280,6640,1200,1960)
 notes={'t1':dict(x=0,y=1420,text='Every screen',kind='title1',maxW=2400)}
 json.dump(dict(v=3,createdOnFiles=dict(v=1,at=datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')),title='Standout: screens and button flow',launch=dict(view='canvas'),pages=[],boards=B,order=O,notes=notes,designSystems=[]),open('canvas.json','w'),indent=1)

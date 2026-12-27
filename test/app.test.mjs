@@ -61,12 +61,20 @@ test('request, best result, code, warning, Use this, Undo', { concurrency: false
   assert.deepEqual([t.read('readme.txt'), t.read('made.txt')], ['my edit', null])
 })
 
-test('close call, then the other version', async () => {
+test('when the judges disagree one is suggested, and the other can still be used', async () => {
   const t = await app()
-  const s = await t.build('SPLIT')
-  assert.equal(s.outcome.kind, 'close')
-  await t.post('use', { name: 'codex' })
-  assert.equal(t.read('made.txt'), '<b>by codex</b>\n')
+  const { outcome } = await t.build('SPLIT')
+  assert.deepEqual([outcome.kind, Object.keys(outcome.for).sort()], ['near', ['claude', 'codex']])
+  const name = outcome.winner === 'claude' ? 'codex' : 'claude'
+  await t.post('use', { name })
+  assert.equal(t.read('made.txt'), `<b>by ${name}</b>\n`)
+})
+
+test('the notes on how to get started are there after Use this', async () => {
+  const t = await app()
+  await t.build('NOTES')
+  assert.equal((await t.post('use', { name: 'claude' })).state.versions.claude.start, '- Run npm start with your Claude key')
+  assert.equal((await t.state()).versions.claude.note, 'Made it.')
 })
 
 test('one agent fails, or both do, or neither changes anything', async () => {
@@ -211,6 +219,7 @@ test('a version with its own server opens in a spare copy, and says why when it 
   const t = await app()
   await t.build('SERVER')
   assert.equal((await t.state()).versions.claude.page, true)
+  assert.ok((await t.state()).versions.claude.shot && (await t.state()).versions.codex.shot) // pictures of the running app
   fs.writeFileSync(path.join(t.project, '.env'), 'KEY=1')
   const [a, b] = await Promise.all([t.post('open', { name: 'claude' }), t.post('open', { name: 'codex' })])
   assert.equal(a.keys, true)
@@ -229,6 +238,76 @@ test('a version with its own server opens in a spare copy, and says why when it 
   const broken = await t.post('open', { name: 'claude' })
   assert.equal(broken.status, 400)
   assert.match(broken.error, /couldn’t start\. Error: no such thing/)
+})
+
+test('what you asked for is tried in every version, and a failure only counts twice', async () => {
+  const t = await app()
+  await t.build('SERVER TRY FAILS-claude')
+  const tried = async (n) => (await t.state()).versions[n].tried.map((x) => [x.what, x.worked])
+  assert.deepEqual(await tried('claude'), [['It opens', 'yes'], ['Someone sees the page', 'no']])
+  assert.deepEqual(await tried('codex'), [['It opens', 'yes'], ['Someone sees the page', 'yes']])
+  const o = (await t.state()).outcome
+  assert.deepEqual([o.winner, o.judges], ['codex', 0]) // the judges here always prefer claude's
+  await t.post('fresh')
+  await t.build('PAGE TRY FLAKY-claude')
+  assert.deepEqual(await tried('claude'), [['It opens', 'yes'], ['Someone sees the page', 'yes']])
+  await t.post('fresh')
+  await t.build('SERVER CRASH TRY')
+  assert.deepEqual(await tried('codex'), [['It opens', 'no']])
+  await t.post('fresh')
+  await t.build('PAGE NOSCREEN TRY')
+  assert.deepEqual([await tried('codex'), (await t.state()).versions.codex.shot], [[], null])
+})
+
+test('a project that couldn’t start before the change isn’t held against a version', async () => {
+  const t = await app()
+  fs.writeFileSync(path.join(t.project, 'package.json'), JSON.stringify({ scripts: { start: 'echo "Error: no database"; exit 1' } }))
+  await t.build('SERVER CRASH TRY')
+  const s = await t.state()
+  assert.deepEqual([s.versions.claude.tried[0].worked, s.outcome.broken], ['unsure', undefined])
+})
+
+test('side by side, both pictures show the same moment', async () => {
+  const t = await app()
+  await t.build('SERVER TRY')
+  const { shot } = (await t.state()).versions.claude, get = async (u) => (await fetch(t.url + u)).text()
+  assert.equal(await get(shot), 'after trying it')
+  assert.match(await get(`${shot}?first`), /PNG/)
+})
+
+test('a plain server.js without a package.json is opened and tried too', async () => {
+  const t = await app()
+  await t.build('SERVER BARESERVER TRY')
+  const { claude } = (await t.state()).versions
+  assert.deepEqual([claude.tried.map((x) => x.worked).join(), claude.page, !!claude.shot], ['yes,yes', true, true])
+  assert.match((await t.post('open', { name: 'claude' })).url, /^http:/)
+})
+
+test('a version that only needs a setting first goes to the judges', async () => {
+  const t = await app(), s = await t.build('SERVER TRY NEEDSSETTING-codex')
+  assert.deepEqual([s.versions.codex.tried[0].worked, s.outcome.judges], ['unsure', 2])
+})
+
+test('versions that need the same port, or a build first, are both tried', async () => {
+  const t = await app(), works = async () => Object.values((await t.state()).versions).map((v) => v.tried.map((x) => x.worked).join())
+  await t.build('SERVER TRY FIXEDPORT-39641')
+  assert.deepEqual(await works(), ['yes,yes', 'yes,yes'])
+  const [a, b] = Object.values((await t.state()).versions).map((v) => v.tried[1].saw)
+  assert.equal(a, b) // the same tester for both
+  await t.post('fresh')
+  await t.build('BUILDFIRST TRY')
+  assert.deepEqual(await works(), ['yes,yes', 'yes,yes'])
+})
+
+test('tests run in any language, and say so when they can’t', async () => {
+  const t = await app()
+  await t.build('OTHERTEST')
+  let v = (await t.state()).versions
+  assert.deepEqual([v.claude.test, v.codex.test], ['passed', 'failed'])
+  await t.post('fresh')
+  await t.build('NOTOOL')
+  v = (await t.state()).versions
+  assert.deepEqual([v.claude.test, v.claude.testWhy], ['unchecked', 'nosuchtool isn’t installed'])
 })
 
 test('the internet question is asked per project, and agents are told the answer', async () => {
@@ -408,12 +487,13 @@ test('a version can’t be used without the earlier one it was built on', async 
   assert.equal(t.read('second.txt'), 'second by claude\n')
 })
 
-test('a close call has to be settled before going on', async () => {
+test('a follow-up goes on from the suggested version', async () => {
   const t = await app()
-  assert.equal((await t.build('SPLIT')).choose, true)
-  assert.match((await t.post('build', { request: 'more' })).error, /Choose one of the versions/)
-  await t.post('use', { name: 'codex' })
-  assert.equal((await t.build('SECOND')).outcome.winner, 'codex')
+  const { outcome, choose } = await t.build('SPLIT')
+  assert.equal(choose, false)
+  await t.build('SECOND')
+  const { turns } = await (await fetch(`${t.url}/api/state`)).json()
+  assert.equal(turns[0].continued, outcome.winner)
 })
 
 test('a second agent can try the same request, and then both are judged', async () => {

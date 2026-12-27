@@ -111,3 +111,12 @@ button.where span { overflow: hidden; text-overflow: ellipsis; white-space: nowr
 @media (max-width: 480px) { .dock .composer .picker svg:first-child { display: none; } .dock .composer .picker { gap: 4px; padding: 0 7px; } .dock .composer .row { gap: 6px; } .dock .composer .main { padding: 0 14px; } }
 .asking { scroll-margin-bottom: 210px; border-top: 1px solid var(--line); padding-top: 14px; }
 .packages { padding: 14px 16px; background: var(--mist); border-radius: 12px; gap: 10px; }
+.tried { list-style: none; padding: 0; gap: 6px; font-size: 14px; }
+.tried li { display: flex; gap: 8px; }
+.tried .mark { flex: none; width: 14px; font-weight: 700; color: #17794a; }
+.tried .no .mark { color: #b3261e; }
+.tried .unsure .mark { color: var(--soft); }
+.badge { font-size: 13px; font-weight: 600; background: var(--ink); color: #fff; border-radius: 99px; padding: 3px 11px; }
+.pair > .card > :last-child { margin-top: auto; }
+.start { gap: 8px; background: var(--mist); border-radius: 10px; padding: 14px 16px; font-size: 15px; }
+.start code { font-size: 13.5px; overflow-wrap: anywhere; }

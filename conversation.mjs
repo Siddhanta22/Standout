@@ -13,7 +13,7 @@ export function base(turns) {
     if (t.used || t.undone) return {}
     if (lostBase(t, turns) || !finished(t).length) continue
     const { kind, winner } = t.outcome
-    if (kind === 'close' || kind === 'unjudged') return { choose: true }
+    if (kind === 'unjudged') return { choose: true }
     if (finished(t).includes(winner)) return { from: { run: t.id, name: winner } }
   }
   return {}
@@ -21,7 +21,12 @@ export function base(turns) {
 
 const cut = (text, max) => { const s = (text ?? '').trim(); return s.length > max ? `${s.slice(0, max)}…` : s }
 
-const brief = (note, max) => cut(note?.split('\n\nAfter seeing screenshots:')[0], max)
+// An agent's closing message: what it did, and how to get started with it. The newest instructions win.
+export function readNote(note) {
+  const title = /(?:^|\n)[ \t]*[#*]*[ \t]*To get started[ \t]*:?[ \t]*[*]*:?[ \t]*\n/i, parts = (note ?? '').split('\n\nAfter seeing screenshots:').map((p) => p.split(title))
+  return { said: parts[0][0].trim(), start: parts.findLast((p) => p.length > 1)?.at(-1).trim() ?? '' }
+}
+const brief = (note, max) => cut(readNote(note).said, max)
 
 // Requests, choices and passed-over ideas, never the whole chat. No agent is named, so the judges stay blind.
 export function remember(all, from) {

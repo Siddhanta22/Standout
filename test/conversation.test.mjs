@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { base, remember } from '../conversation.mjs'
+import { base, readNote, remember } from '../conversation.mjs'
 
 const v = (note, more = {}) => ({ failed: null, diff: true, note, ...more })
 const turn = (id, more = {}) => ({ id, request: `ask ${id}`, results: { claude: v('note C'), codex: v('note X') }, outcome: { kind: 'best', winner: 'claude', difference: 'It has a picture.' }, used: null, undone: false, from: null, on: [], also: null, ...more })
@@ -10,7 +10,8 @@ test('where a follow-up starts', () => {
   assert.deepEqual(base([turn('1')]), { from: { run: '1', name: 'claude' } })
   assert.deepEqual(base([turn('1', { used: 'codex' })]), {})
   assert.deepEqual(base([turn('1', { undone: true })]), {})
-  assert.deepEqual(base([turn('1', { outcome: { kind: 'close' } })]), { choose: true })
+  assert.deepEqual(base([turn('1', { outcome: { kind: 'near', winner: 'codex' } })]), { from: { run: '1', name: 'codex' } })
+  assert.deepEqual(base([turn('1', { outcome: { kind: 'unjudged' } })]), { choose: true })
   const failed = turn('2', { outcome: { kind: 'failed' }, results: { claude: v('', { failed: 'x' }) } })
   assert.deepEqual(base([turn('1'), failed]), { from: { run: '1', name: 'claude' } })
   assert.deepEqual(base([turn('1', { undone: true }), turn('2', { on: ['1'] })]), {})
@@ -32,4 +33,12 @@ test('what the agents are told', () => {
   const failed = turn('2', { from: { run: '1', name: 'claude' }, results: { claude: v('', { failed: 'x' }) }, outcome: { kind: 'failed' } })
   assert.match(remember([turn('1'), failed, turn('3', { from: { run: '1', name: 'claude' }, used: 'claude' })]), /ask 1\n   They kept this result/)
   assert.doesNotMatch(remember([turn('1'), turn('2', { also: '1' })]), /ask 1/)
+})
+
+test('how to get started is kept apart from what the agent says it did', () => {
+  assert.deepEqual(readNote('Made a shop.\n\nTo get started:\n- Run `npm start`\n- The owner’s password is in password.txt'), { said: 'Made a shop.', start: '- Run `npm start`\n- The owner’s password is in password.txt' })
+  assert.deepEqual(readNote('Made it.\n\n**To get started**\n- Run it\n\nAfter seeing screenshots: Fixed the menu.\n\n## To get started:\n- Run it twice'), { said: 'Made it.', start: '- Run it twice' })
+  assert.deepEqual(readNote('Made it.\n\nTo get started:\n- Run it\n\nAfter seeing screenshots: Looks fine.'), { said: 'Made it.', start: '- Run it' })
+  assert.deepEqual(readNote('It is easy to get started with this.'), { said: 'It is easy to get started with this.', start: '' })
+  assert.deepEqual(readNote(undefined), { said: '', start: '' })
 })

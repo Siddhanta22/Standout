@@ -8,9 +8,10 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { base, lostBase, remember } from './conversation.mjs'
-import { alongside, changedFiles, fileDiff, leaveOut, undo, useVersion } from './files.mjs'
-import { CantOpen, canStart, installer, newPackages, startVersion } from './open.mjs'
+import { base, lostBase, remember, readNote } from './conversation.mjs'
+import { decide } from './outcome.mjs'
+import { alongside, changedFiles, fileDiff, hasKeys, undo, useVersion } from './files.mjs'
+import { CantOpen, TYPES, canStart, installer, isPage, newPackages, openCopy } from './open.mjs'
 import { editor, folderWindows, fromWindow, holdsHome, missing, tooWide } from './system.mjs'
 
 const HERE = import.meta.dirname
@@ -18,7 +19,6 @@ const RUNS = process.env.BOTH_RUNS || path.join(HERE, 'runs')
 const SETTINGS = path.join(RUNS, 'settings.json')
 const PORT = Number(process.env.PORT ?? 4100)
 const AGENTS = ['claude', 'codex']
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.txt': 'text/plain', '.md': 'text/plain' }
 
 const readJson = (file, other) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return other } }
 fs.mkdirSync(RUNS, { recursive: true })
@@ -42,7 +42,8 @@ function readRun(id) {
   if (!cache.has(id)) {
     const r = readJson(path.join(dirOf(id), 'result.json')), turn = readJson(path.join(dirOf(id), 'turn.json'), {})
     if (!r?.outcome || turn.cancelled) return null
-    const results = Object.fromEntries(Object.entries(r.results).map(([n, v]) => [n, { failed: v.failed, diff: !!v.diff, note: v.note, model: v.model, minutes: v.minutes, files: v.files, build: v.checks.build, test: v.checks.test, shot: !!v.shots?.length }]))
+    const results = Object.fromEntries(Object.entries(r.results).map(([n, v]) => [n, { failed: v.failed, diff: !!v.diff, note: v.note, start: v.start, model: v.model, minutes: v.minutes, files: v.files, build: v.checks.build, test: v.checks.test, testWhy: v.checks.testWhy, shot: v.shots?.length ? (v.shots.some((f) => f.endsWith('-used.png')) ? 'used' : 'desktop') : null, tried: v.tried ?? [] }]))
+    if (r.outcome.kind === 'close') r.outcome = decide(r.results, r.verdicts, r.before) // saved before every result had a suggestion
     if (r.outcome.kind === 'failed' && Object.values(r.results).every((v) => v.failed === 'you stopped it')) r.outcome.stopped = true
     cache.set(id, { id, chat: turn.chat ?? id, who: turn.who ?? 'all', from: turn.from ?? null, on: turn.on ?? [], added: turn.added ?? null, also: turn.also ?? null,
       request: r.request, project: r.project, copies: r.copies, outcome: r.outcome, results, at: startedAt(id) })
@@ -202,7 +203,7 @@ function listChats(runs) {
   // Attempts you stopped don't count, and a conversation with nothing else is only listed while it's open.
   const chats = Object.values(Object.groupBy(runs, (t) => t.chat)).filter((turns) => turns[0].chat === settings.chat || turns.some((t) => !t.outcome.stopped)).map((all) => {
     const kept = all.filter((t) => !t.outcome.stopped), turns = kept.length ? kept : all.slice(-1), last = turns.at(-1)
-    return { id: last.chat, request: turns[0].request, count: turns.length, project: path.basename(last.project), kind: last.outcome.kind, winner: last.outcome.winner ?? null, stopped: !!last.outcome.stopped, used: turns.findLast((t) => t.used)?.used ?? null, at: last.at, building: false }
+    return { id: last.chat, request: turns[0].request, count: turns.length, project: path.basename(last.project), kind: last.outcome.kind, winner: last.outcome.winner ?? null, broken: !!last.outcome.broken, stopped: !!last.outcome.stopped, used: turns.findLast((t) => t.used)?.used ?? null, at: last.at, building: false }
   })
   if (live) {
     let chat = chats.find((c) => c.id === live.chat)
@@ -235,7 +236,7 @@ function deleteChat(id) {
 }
 
 function show(t, turns, undoable) {
-  const versions = Object.fromEntries(Object.entries(t.results).map(([n, { diff, shot, ...v }]) => [n, { ...v, changed: diff, shot: shot ? `/api/shot/${t.id}/${n}` : null, page: !v.failed && (isPage(t.copies[n]) || canStart(t.copies[n])) }]))
+  const versions = Object.fromEntries(Object.entries(t.results).map(([n, { diff, shot, note, ...v }]) => [n, { ...v, note: readNote(note).said, start: v.start ?? readNote(note).start, changed: diff, shot: shot ? `/api/shot/${t.id}/${n}` : null, page: !v.failed && (isPage(t.copies[n]) || canStart(t.copies[n])) }]))
   return { id: t.id, request: t.request, added: t.added, versions, outcome: t.outcome, used: t.used, undone: t.undone, skipped: t.skipped,
     canUndo: !!t.used && canUndo(t, undoable), needs: t.used && canUndo(t, undoable) ? needs(t) : [], continued: turns.find((x) => x.from?.run === t.id)?.from.name ?? null, compared: turns.find((x) => x.also === t.id)?.added ?? null, includes: !!t.from, lost: !t.used && lostBase(t, turns) }
 }
@@ -290,13 +291,9 @@ function setProject(chosen) {
 // ---------- Opening a finished page ----------
 // Each version gets its own address, so a page an agent wrote can't reach this app's buttons.
 
-const isPage = (copy) => fs.existsSync(path.join(copy, 'index.html')) && !Object.keys(readJson(path.join(copy, 'package.json'), {})?.scripts ?? {}).some((s) => s === 'start' || s === 'dev')
 const previews = new Map() // copy -> { run, ready, close }
 const MOST_OPEN = 4
 function closePreview(key) { const p = previews.get(key); previews.delete(key); p?.close() }
-
-// Private settings such as .env are never in a copy, so parts of it may not work there.
-const hasKeys = (project) => { try { return fs.readdirSync(project).some((f) => /^\.env(\.|$)/i.test(f) && leaveOut(f)) } catch { return false } }
 
 async function openVersion(id, name) {
   const { t, copy } = finished(id, name), internet = allowed(t.project) === true
@@ -306,30 +303,11 @@ async function openVersion(id, name) {
     while (previews.size >= MOST_OPEN) closePreview(previews.keys().next().value)
     const stop = new AbortController(), p = { run: id, internet, close: () => stop.abort() }
     previews.set(copy, p)
-    p.ready = isPage(copy) ? servePage(copy, internet, stop.signal) : startVersion(copy, { internet, hidden: [], block: server.address().port, signal: stop.signal })
+    p.ready = openCopy(copy, { internet, block: server.address().port, signal: stop.signal })
     const gone = () => { if (previews.get(copy) === p) closePreview(copy) }
     p.ready.then((r) => r.over?.then(gone), gone)
   }
   try { return { url: (await previews.get(copy).ready).url, keys: canStart(copy) && hasKeys(t.project) } } catch (e) { throw e instanceof CantOpen ? new Problem(e.message) : e }
-}
-
-async function servePage(copy, internet, signal) {
-    const root = fs.realpathSync(copy)
-    const server = http.createServer((req, res) => {
-      if (req.headers.host !== `127.0.0.1:${server.address().port}`) return res.writeHead(403).end()
-      try {
-        const wanted = decodeURIComponent(new URL(req.url, 'http://x').pathname)
-        const file = fs.realpathSync(path.join(root, wanted.endsWith('/') ? `${wanted}index.html` : wanted))
-        if (!file.startsWith(root + path.sep)) throw new Error()
-        const body = fs.readFileSync(file)
-        res.writeHead(200, { 'content-type': TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
-          ...(!internet && { 'content-security-policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:" }) }) // no internet here either
-        res.end(body)
-      } catch { res.writeHead(404).end('Not found') }
-    })
-    await new Promise((ok, no) => server.once('error', no).listen(0, '127.0.0.1', ok))
-    signal.addEventListener('abort', () => { server.close(); server.closeAllConnections() })
-    return { url: `http://127.0.0.1:${server.address().port}/` }
 }
 
 // ---------- New packages, once a version is in your project ----------
@@ -414,7 +392,7 @@ const server = http.createServer(async (req, res) => {
       if (!live || !Object.hasOwn(live.did, run)) throw new Problem('Nothing to show.', 404)
       return send(200, live.did[run])
     }
-    if (api === 'api' && what === 'shot') { finished(run, name); return send(200, fs.readFileSync(path.join(dirOf(run), 'screens', `${name}-desktop.png`)), 'image/png', 'private, max-age=86400') }
+    if (api === 'api' && what === 'shot') { const { t } = finished(run, name); return send(200, fs.readFileSync(path.join(dirOf(run), 'screens', `${name}-${url.searchParams.has('first') ? 'desktop' : t.results[name].shot}.png`)), 'image/png', 'private, max-age=86400') }
     if (api === 'api' && what === 'code') {
       const { copy, gitDir } = finished(run, name)
       const files = changedFiles(gitDir, copy)
