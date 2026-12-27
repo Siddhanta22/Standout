@@ -98,8 +98,8 @@ export function workFolder(otherwise) {
 }
 // Removes what a run left behind if it was cut off, such as when the computer restarted.
 export function sweep() {
-  for (const dir of list(SHARED_ROOT)) {
-    const pid = /\.standout-(\d+)-/.exec(dir)?.[1]
+  for (const dir of [...list(SHARED_ROOT), ...list(os.tmpdir())]) {
+    const pid = /^\.?standout-(?:open-|chrome-)?(\d+)-/.exec(path.basename(dir))?.[1]
     if (!pid) continue
     try { process.kill(+pid, 0) } catch (e) { if (e.code === 'ESRCH') fs.rmSync(dir, { recursive: true, force: true }) }
   }

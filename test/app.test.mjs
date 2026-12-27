@@ -211,6 +211,7 @@ test('a version with its own server opens in a spare copy, and says why when it 
   const t = await app()
   await t.build('SERVER')
   assert.equal((await t.state()).versions.claude.page, true)
+  assert.ok((await t.state()).versions.claude.shot && (await t.state()).versions.codex.shot) // pictures of the running app
   fs.writeFileSync(path.join(t.project, '.env'), 'KEY=1')
   const [a, b] = await Promise.all([t.post('open', { name: 'claude' }), t.post('open', { name: 'codex' })])
   assert.equal(a.keys, true)

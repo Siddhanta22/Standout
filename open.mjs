@@ -87,7 +87,7 @@ export class CantOpen extends Error {}
 
 // Gives back the address and a way to stop it. `block` is Standout's own port, which a version has no business with.
 export async function startVersion(copy, { internet = false, hidden = [], block, limit = 120_000, signal } = {}) {
-  const dir = path.join(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'standout-open-')), 'project')
+  const dir = path.join(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-open-${process.pid}-`)), 'project')
   let child, server, out = '', over = false
   const stop = () => { try { process.kill(-child.pid, 'SIGKILL') } catch {} }
   const close = () => { over = true; if (child) stop(); server?.close(); server?.closeAllConnections(); fs.rmSync(path.dirname(dir), { recursive: true, force: true, maxRetries: 3 }) }
@@ -122,7 +122,7 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
         if (found && (found.html || Date.now() - first > 5000)) {
           server = await doorway(p, internet)
           if (over) break
-          return { url: `http://127.0.0.1:${server.address().port}${url}`, close, over: child.over }
+          return { url: `http://127.0.0.1:${server.address().port}${url}`, dir, close, over: child.over }
         }
       }
       if (ended !== null) throw new CantOpen(`It couldn’t start. ${lastWords(out) ?? ''}`.trim())
@@ -132,3 +132,32 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
     throw new CantOpen('It was closed.')
   } catch (e) { close(); throw e }
 }
+
+// ---------- Plain pages, which only have to be served ----------
+
+export const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.txt': 'text/plain', '.md': 'text/plain' }
+
+export const isPage = (copy) => fs.existsSync(path.join(copy, 'index.html')) && !Object.keys(readJson(path.join(copy, 'package.json'))?.scripts ?? {}).some((s) => s === 'start' || s === 'dev')
+
+async function servePage(copy, internet, signal) {
+  const root = fs.realpathSync(copy)
+  const server = http.createServer((req, res) => {
+    if (req.headers.host !== `127.0.0.1:${server.address().port}`) return res.writeHead(403).end()
+    try {
+      const wanted = decodeURIComponent(new URL(req.url, 'http://x').pathname)
+      const file = fs.realpathSync(path.join(root, wanted.endsWith('/') ? `${wanted}index.html` : wanted))
+      if (!file.startsWith(root + path.sep)) throw new Error()
+      const body = fs.readFileSync(file)
+      res.writeHead(200, { 'content-type': TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+        ...(!internet && { 'content-security-policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:" }) }) // no internet here either
+      res.end(body)
+    } catch { res.writeHead(404).end('Not found') }
+  })
+  await new Promise((ok, no) => server.once('error', no).listen(0, '127.0.0.1', ok))
+  const close = () => { server.close(); server.closeAllConnections() }
+  signal?.addEventListener('abort', close)
+  return { url: `http://127.0.0.1:${server.address().port}/`, dir: root, close }
+}
+
+// Opens a version, whichever kind it is. Each one gets its own address, so a page an agent wrote can't reach Standout's buttons.
+export const openCopy = (copy, options) => (isPage(copy) ? servePage(copy, options.internet, options.signal) : startVersion(copy, options))

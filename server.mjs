@@ -10,7 +10,7 @@ import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { base, lostBase, remember } from './conversation.mjs'
 import { alongside, changedFiles, fileDiff, leaveOut, undo, useVersion } from './files.mjs'
-import { CantOpen, canStart, installer, newPackages, startVersion } from './open.mjs'
+import { CantOpen, TYPES, canStart, installer, isPage, newPackages, openCopy } from './open.mjs'
 import { editor, folderWindows, fromWindow, holdsHome, missing, tooWide } from './system.mjs'
 
 const HERE = import.meta.dirname
@@ -18,7 +18,6 @@ const RUNS = process.env.BOTH_RUNS || path.join(HERE, 'runs')
 const SETTINGS = path.join(RUNS, 'settings.json')
 const PORT = Number(process.env.PORT ?? 4100)
 const AGENTS = ['claude', 'codex']
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.txt': 'text/plain', '.md': 'text/plain' }
 
 const readJson = (file, other) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return other } }
 fs.mkdirSync(RUNS, { recursive: true })
@@ -290,7 +289,6 @@ function setProject(chosen) {
 // ---------- Opening a finished page ----------
 // Each version gets its own address, so a page an agent wrote can't reach this app's buttons.
 
-const isPage = (copy) => fs.existsSync(path.join(copy, 'index.html')) && !Object.keys(readJson(path.join(copy, 'package.json'), {})?.scripts ?? {}).some((s) => s === 'start' || s === 'dev')
 const previews = new Map() // copy -> { run, ready, close }
 const MOST_OPEN = 4
 function closePreview(key) { const p = previews.get(key); previews.delete(key); p?.close() }
@@ -306,30 +304,11 @@ async function openVersion(id, name) {
     while (previews.size >= MOST_OPEN) closePreview(previews.keys().next().value)
     const stop = new AbortController(), p = { run: id, internet, close: () => stop.abort() }
     previews.set(copy, p)
-    p.ready = isPage(copy) ? servePage(copy, internet, stop.signal) : startVersion(copy, { internet, hidden: [], block: server.address().port, signal: stop.signal })
+    p.ready = openCopy(copy, { internet, block: server.address().port, signal: stop.signal })
     const gone = () => { if (previews.get(copy) === p) closePreview(copy) }
     p.ready.then((r) => r.over?.then(gone), gone)
   }
   try { return { url: (await previews.get(copy).ready).url, keys: canStart(copy) && hasKeys(t.project) } } catch (e) { throw e instanceof CantOpen ? new Problem(e.message) : e }
-}
-
-async function servePage(copy, internet, signal) {
-    const root = fs.realpathSync(copy)
-    const server = http.createServer((req, res) => {
-      if (req.headers.host !== `127.0.0.1:${server.address().port}`) return res.writeHead(403).end()
-      try {
-        const wanted = decodeURIComponent(new URL(req.url, 'http://x').pathname)
-        const file = fs.realpathSync(path.join(root, wanted.endsWith('/') ? `${wanted}index.html` : wanted))
-        if (!file.startsWith(root + path.sep)) throw new Error()
-        const body = fs.readFileSync(file)
-        res.writeHead(200, { 'content-type': TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
-          ...(!internet && { 'content-security-policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:" }) }) // no internet here either
-        res.end(body)
-      } catch { res.writeHead(404).end('Not found') }
-    })
-    await new Promise((ok, no) => server.once('error', no).listen(0, '127.0.0.1', ok))
-    signal.addEventListener('abort', () => { server.close(); server.closeAllConnections() })
-    return { url: `http://127.0.0.1:${server.address().port}/` }
 }
 
 // ---------- New packages, once a version is in your project ----------

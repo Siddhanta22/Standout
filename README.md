@@ -79,7 +79,8 @@ npm test
 | `activity.mjs` | Turns agent output into readable steps |
 | `files.mjs` | Puts a version into your project, and takes it out again |
 | `open.mjs` | Starts a finished version so you can try it |
-| `screenshots.mjs` | Takes screenshots of finished web pages |
+| `browser.mjs` | The hidden browser that checks finished versions |
+| `screenshots.mjs` | Takes pictures of running versions |
 | `system.mjs` | Sandboxing, and what differs between systems |
 | `design/gen.py` | Generates the design boards |
 
