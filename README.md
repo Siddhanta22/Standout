@@ -1,0 +1,86 @@
+# Standout
+
+Describe it once. Get the best result.
+
+Standout sends one coding request to several coding agents. Each one builds it separately, the results are compared for you, and you see one clear recommendation. Today the agents are Claude Code and Codex.
+
+It runs on your own computer, in your browser. This is an early prototype.
+
+## How it works
+
+1. Choose a project folder and describe what you want.
+2. Each agent builds it in its own copy of your project, including changes you haven't committed.
+3. Claude and Codex each judge the results without being told who made which.
+4. If the judges agree, you see the **Best result**. If they don't, you see a **Close call** with the case for each version.
+5. Open a version to try it, read its code changes, then choose **Use this** to put it in your project.
+
+You can also pick a single agent, and ask for changes in the same conversation.
+
+## Run it
+
+You need:
+
+- A Mac
+- [Node.js](https://nodejs.org) (made and tested with version 24)
+- Git
+- Claude Code and Codex, signed in. Either the commands or their VS Code extensions will do.
+- Chrome, Edge or Chromium, if you want screenshots of finished web pages
+
+```bash
+git clone https://github.com/Siddhanta22/standout.git
+cd standout
+npm start
+```
+
+Then open http://localhost:4100. There is nothing to install first, because Standout has no dependencies.
+
+If that port is taken, choose another one:
+
+```bash
+PORT=4200 npm start
+```
+
+Every build uses your own Claude and Codex accounts, and counts towards their limits.
+
+## Your files
+
+- **Your project changes only when you say so.** That means **Use this**, **Undo** or **Install it**. If you edited the same files in the meantime, Standout warns you first.
+- **Undo** puts the files back the way they were. You make your own commits.
+- **Private keys stay out.** Files such as `.env` are never copied for the agents.
+- **Agents are kept inside their copies.** The rest of your home folder is blocked while they work.
+- **The internet is your choice.** Standout asks once for each project, and you can change it at the top of the page.
+- **New packages are never installed in your project without asking.**
+
+Your code and requests do go to Anthropic and OpenAI, because Claude Code and Codex need them to work.
+
+Conversations and finished versions are saved in `runs/`, which Git ignores.
+
+## What it can't do yet
+
+- Open Python and other projects that don't start with `npm start` or `npm run dev`. Plain web pages do open.
+- Run more than one build at a time.
+- Run on Windows or Linux with any promise. Some groundwork is there, but it hasn't been tried on a real computer.
+
+## For developers
+
+Run the tests:
+
+```bash
+npm test
+```
+
+| File | What it does |
+| --- | --- |
+| `server.mjs` | The local app and everything its buttons do |
+| `app/` | The page you see |
+| `both.mjs` | Runs the agents and the judges |
+| `outcome.mjs` | Turns the judges' answers into one recommendation |
+| `conversation.mjs` | What agents are told about earlier requests |
+| `activity.mjs` | Turns agent output into readable steps |
+| `files.mjs` | Puts a version into your project, and takes it out again |
+| `open.mjs` | Starts a finished version so you can try it |
+| `screenshots.mjs` | Takes screenshots of finished web pages |
+| `system.mjs` | Sandboxing, and what differs between systems |
+| `design/gen.py` | Generates the design boards |
+
+The models are listed in `LEVELS`, near the top of `both.mjs`.
