@@ -128,19 +128,25 @@ function changes(gitDir, copy) {
 
 const task = (request) => `${job?.memory ? `${job.memory}\n\n` : ''}<request>\n${request}\n</request>`
 
+// Shown to the person after Use this, so they aren't left guessing.
+const GET_STARTED = `
+If the person has to do or know something before they can use the result, end your final message with a line that says only "To get started:" and then 1 to 5 short bullets in plain words: the command that starts it, any sign-in you made up and where it is kept, any key or setting they must add. Otherwise leave that line out.`
+
 const buildPrompt = (request, rules) => `Complete this request in the project in the current folder.
 
 ${task(request)}
 ${rules ? `\n<project_rules>\n${rules}\n</project_rules>\n` : ''}
 Work without asking questions; make sensible choices. Only change files in this folder. ${online ? 'You can use the internet to look things up and to install packages with npm. Never send anything from this project anywhere.' : 'There is no internet access, so use what is already installed.'} Don't start long-running servers. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing.
 
-If the result is a plain web page (an index.html that opens directly), also save ${DEMO} in this folder: a short script that, run in the open page, fills it with realistic sample data through the page's own controls. It is only used to take screenshots and is removed afterwards, so don't link to it or mention it.`
+If the result is a plain web page (an index.html that opens directly), also save ${DEMO} in this folder: a short script that, run in the open page, fills it with realistic sample data through the page's own controls. It is only used to take screenshots and is removed afterwards, so don't link to it or mention it.
+${GET_STARTED}`
 
 const reviewPrompt = (request, shots) => `You just built this in the current folder:
 
 ${task(request)}
 
-Here is how it looks when someone first opens it, on a desktop and on a phone: ${shots.map((f) => path.basename(f)).join(', ')} in the ${path.basename(path.dirname(shots[0]))} folder. Look at both images. Fix anything that looks broken, cramped, unclear or unpolished, and leave alone what already works. Run the tests again if you change anything. Same rules as before: only change files in this folder, ${online ? 'never send anything from this project anywhere' : 'no internet'}, don't mention yourself or any AI tool.`
+Here is how it looks when someone first opens it, on a desktop and on a phone: ${shots.map((f) => path.basename(f)).join(', ')} in the ${path.basename(path.dirname(shots[0]))} folder. Look at both images. Fix anything that looks broken, cramped, unclear or unpolished, and leave alone what already works. Run the tests again if you change anything. Same rules as before: only change files in this folder, ${online ? 'never send anything from this project anywhere' : 'no internet'}, don't mention yourself or any AI tool.
+${GET_STARTED}`
 
 // Both agents can write to their own copy and one folder for downloads, and can't read your other files.
 const claudeSettings = (downloads) => JSON.stringify({
@@ -277,7 +283,7 @@ async function buildAndReview(name, bin, copy, gitDir, request, rules, log, plan
 
 // The agent's closing message, without its name so the judges stay blind.
 function note(r) {
-  return (ending(r.out).said ?? '').trim().slice(0, 3000).replace(/\[([^\]]+)\]\((?!https?:)[^)]*\)/g, '$1').replace(/\b(claude|codex)\b(?!\.md)/gi, 'the developer')
+  return (ending(r.out).said ?? '').trim().slice(0, 6000).replace(/\[([^\]]+)\]\((?!https?:)[^)]*\)/g, '$1').replace(/\b(claude|codex)\b(?!\.md)/gi, 'the developer')
 }
 
 function whyFailed(r) {

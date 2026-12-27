@@ -232,7 +232,11 @@ const facts = (t, name, concern) => h('.stack', {}, checklist(t, name), h('p.sma
 const reasons = (list) => list.length > 0 && h('ul', {}, list.map((r) => h('li', {}, r)))
 const heading = (text) => h('h2.big', {}, text)
 // The agent's own closing words, without the screenshot round and Markdown marks.
-const note = (t, name) => { const text = t.versions[name].note.split('\n\nAfter seeing screenshots:')[0].replace(/\*\*|`|^#+ /gm, '').trim(); return text && h('p.note', {}, text.length > 700 ? `${text.slice(0, 700)}…` : text) }
+const note = (t, name) => { const text = t.versions[name].note.replace(/\*\*|`|^#+ /gm, '').trim(); return text && h('p.note', {}, text.length > 700 ? `${text.slice(0, 700)}…` : text) }
+
+// The agent's own notes, as plain lines. Commands between backticks look like commands.
+const getStarted = (text) => h('.stack.start', {}, h('p', {}, h('b', {}, 'To get started')), h('ul', {}, text.split('\n').map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').replace(/\*\*/g, '').trim()).filter((l) => l && !l.startsWith('```')).slice(0, 6)
+  .map((l) => h('li', {}, l.split('`').map((part, i) => (i % 2 ? h('code', {}, part) : part))))))
 
 function versionCard(t, name, text, ...content) {
   return h('.card.split', {}, picture(t, name), h('.stack', {},
@@ -412,6 +416,7 @@ function reply(t, latest) {
   if (t.used) {
     return versionCard(t, t.used, 'It’s in your project',
       h('p', {}, t.canUndo ? 'Commit it yourself whenever you’re ready. Undo puts every file back the way it was.' : 'Newer changes were added after this one. To go back, undo those first.'),
+      v[t.used].start && getStarted(v[t.used].start),
       t.skipped.length > 0 && h('p.small', {}, `Left out for safety: ${t.skipped.join(', ')}. Private settings and linked files are never copied in.`),
       (t.needs?.length > 0 || ui.installing === t.id || ui.notes[t.id]) && h('.stack.packages', {},
         h('p', {}, t.needs.length ? ['Your project needs ', h('b', {}, `${t.needs.length} new ${t.needs.length === 1 ? 'package' : 'packages'}`), `: ${t.needs.slice(0, 6).join(', ')}${t.needs.length > 6 ? ` and ${t.needs.length - 6} more` : ''}`] : 'Your packages are up to date.'),

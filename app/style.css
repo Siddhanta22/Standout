@@ -116,3 +116,7 @@ button.where span { overflow: hidden; text-overflow: ellipsis; white-space: nowr
 .tried .mark { flex: none; width: 14px; font-weight: 700; color: #17794a; }
 .tried .no .mark { color: #b3261e; }
 .tried .unsure .mark { color: var(--soft); }
+.badge { font-size: 13px; font-weight: 600; background: var(--ink); color: #fff; border-radius: 99px; padding: 3px 11px; }
+.pair > .card > :last-child { margin-top: auto; }
+.start { gap: 8px; background: var(--mist); border-radius: 10px; padding: 14px 16px; font-size: 15px; }
+.start code { font-size: 13.5px; overflow-wrap: anywhere; }

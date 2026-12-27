@@ -8,7 +8,8 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { base, lostBase, remember } from './conversation.mjs'
+import { base, lostBase, remember, readNote } from './conversation.mjs'
+import { decide } from './outcome.mjs'
 import { alongside, changedFiles, fileDiff, hasKeys, undo, useVersion } from './files.mjs'
 import { CantOpen, TYPES, canStart, installer, isPage, newPackages, openCopy } from './open.mjs'
 import { editor, folderWindows, fromWindow, holdsHome, missing, tooWide } from './system.mjs'
@@ -235,7 +236,7 @@ function deleteChat(id) {
 }
 
 function show(t, turns, undoable) {
-  const versions = Object.fromEntries(Object.entries(t.results).map(([n, { diff, shot, ...v }]) => [n, { ...v, changed: diff, shot: shot ? `/api/shot/${t.id}/${n}` : null, page: !v.failed && (isPage(t.copies[n]) || canStart(t.copies[n])) }]))
+  const versions = Object.fromEntries(Object.entries(t.results).map(([n, { diff, shot, note, ...v }]) => [n, { ...v, note: readNote(note).said, start: readNote(note).start, changed: diff, shot: shot ? `/api/shot/${t.id}/${n}` : null, page: !v.failed && (isPage(t.copies[n]) || canStart(t.copies[n])) }]))
   return { id: t.id, request: t.request, added: t.added, versions, outcome: t.outcome, used: t.used, undone: t.undone, skipped: t.skipped,
     canUndo: !!t.used && canUndo(t, undoable), needs: t.used && canUndo(t, undoable) ? needs(t) : [], continued: turns.find((x) => x.from?.run === t.id)?.from.name ?? null, compared: turns.find((x) => x.also === t.id)?.added ?? null, includes: !!t.from, lost: !t.used && lostBase(t, turns) }
 }

@@ -63,10 +63,18 @@ test('request, best result, code, warning, Use this, Undo', { concurrency: false
 
 test('when the judges disagree one is suggested, and the other can still be used', async () => {
   const t = await app()
-  const s = await t.build('SPLIT')
-  assert.equal(s.outcome.kind, 'close')
-  await t.post('use', { name: 'codex' })
-  assert.equal(t.read('made.txt'), '<b>by codex</b>\n')
+  const { outcome } = await t.build('SPLIT')
+  assert.deepEqual([outcome.kind, Object.keys(outcome.for).sort()], ['near', ['claude', 'codex']])
+  const name = outcome.winner === 'claude' ? 'codex' : 'claude'
+  await t.post('use', { name })
+  assert.equal(t.read('made.txt'), `<b>by ${name}</b>\n`)
+})
+
+test('the notes on how to get started are there after Use this', async () => {
+  const t = await app()
+  await t.build('NOTES')
+  assert.equal((await t.post('use', { name: 'claude' })).state.versions.claude.start, '- Run npm start')
+  assert.equal((await t.state()).versions.claude.note, 'Made it.')
 })
 
 test('one agent fails, or both do, or neither changes anything', async () => {
