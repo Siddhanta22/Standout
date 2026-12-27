@@ -56,5 +56,6 @@ test('copying a folder keeps links as links', () => {
   fs.mkdirSync(path.join(root, 'a')); fs.writeFileSync(path.join(root, 'a/x'), '1'); fs.symlinkSync('x', path.join(root, 'a/link'))
   copyFolder(path.join(root, 'a'), path.join(root, 'b'))
   assert.equal(fs.readlinkSync(path.join(root, 'b/link')), 'x')
+  fs.rmSync(root, { recursive: true })
   assert.ok(SYSTEM)
 })
