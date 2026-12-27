@@ -58,7 +58,7 @@ Conversations and finished versions are saved in `runs/`, which Git ignores.
 
 ## What it can't do yet
 
-- Open or try out Python and other projects that don't start with `npm start` or `npm run dev`. Plain web pages work, and tests run in any language.
+- Open or try out Python and other projects that don't start with `npm start`, `npm run dev` or a `server.js`. Plain web pages work, and tests run in any language.
 - Fix a version that failed a check. You see what doesn't work, and can ask for the fix.
 - Run more than one build at a time.
 - Run on Windows or Linux with any promise. Some groundwork is there, but it hasn't been tried on a real computer.

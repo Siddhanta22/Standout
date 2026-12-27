@@ -137,7 +137,7 @@ const buildPrompt = (request, rules) => `Complete this request in the project in
 
 ${task(request)}
 ${rules ? `\n<project_rules>\n${rules}\n</project_rules>\n` : ''}
-Work without asking questions; make sensible choices. Only change files in this folder. ${online ? 'You can use the internet to look things up and to install packages with npm. Never send anything from this project anywhere.' : 'There is no internet access, so use what is already installed.'} Don't start long-running servers. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing.
+Work without asking questions; make sensible choices. Only change files in this folder. ${online ? 'You can use the internet to look things up and to install packages with npm. Never send anything from this project anywhere.' : 'There is no internet access, so use what is already installed.'} Don't start long-running servers. If you make a new web app that needs a server, let \`npm start\` start it, on the port in the PORT environment variable, unless the request or the project calls for something other than Node. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing.
 
 If the result is a plain web page (an index.html that opens directly), also save ${DEMO} in this folder: a short script that, run in the open page, fills it with realistic sample data through the page's own controls. It is only used to take screenshots and is removed afterwards, so don't link to it or mention it.
 ${GET_STARTED}`

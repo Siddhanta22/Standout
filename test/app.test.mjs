@@ -275,6 +275,14 @@ test('side by side, both pictures show the same moment', async () => {
   assert.match(await get(`${shot}?first`), /PNG/)
 })
 
+test('a plain server.js without a package.json is opened and tried too', async () => {
+  const t = await app()
+  await t.build('SERVER BARESERVER TRY')
+  const { claude } = (await t.state()).versions
+  assert.deepEqual([claude.tried.map((x) => x.worked).join(), claude.page, !!claude.shot], ['yes,yes', true, true])
+  assert.match((await t.post('open', { name: 'claude' })).url, /^http:/)
+})
+
 test('versions that need the same port, or a build first, are both tried', async () => {
   const t = await app(), works = async () => Object.values((await t.state()).versions).map((v) => v.tried.map((x) => x.worked).join())
   await t.build('SERVER TRY FIXEDPORT-39641')

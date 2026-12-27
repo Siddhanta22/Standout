@@ -36,7 +36,9 @@ export function installer(folder) {
 // ---------- Starting a version ----------
 
 const scriptOf = (copy) => { const s = readJson(path.join(copy, 'package.json'))?.scripts ?? {}; return s.dev ? 'dev' : s.start ? 'start' : null }
-export const canStart = (copy) => !!scriptOf(copy)
+// Without a start script, a server.js that listens is started the way npm itself would.
+const bareServer = (copy) => { try { return /\.listen\(/.test(fs.readFileSync(path.join(copy, 'server.js'), 'utf8')) } catch { return false } }
+export const canStart = (copy) => !!scriptOf(copy) || bareServer(copy)
 
 const plain = (text) => text.replace(/\x1b\[[\d;?]*[a-zA-Z]/g, '')
 // The most telling line of what a program printed: its first error, or else its last line.
@@ -112,7 +114,7 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
       if (code !== 0) throw new CantOpen(code === 'late' ? 'Installing its packages took too long.' : `Its packages couldn’t be installed. ${lastWords(out) ?? ''}`)
       out = ''
     }
-    const { build, start: begins } = readJson(path.join(dir, 'package.json')).scripts
+    const { build, start: begins } = readJson(path.join(dir, 'package.json'))?.scripts ?? {}
     if (build && scriptOf(dir) === 'start' && !BUILDS_ITSELF.test(begins)) {
       start(['npm', 'run', 'build'])
       await Promise.race([child.over, wait(300_000)]) // if it fails, starting it will say so
@@ -120,7 +122,7 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
       if (over) throw new CantOpen('It was closed.')
     }
     const port = await freePort(), until = Date.now() + limit
-    start(['npm', 'run', scriptOf(dir)], { PORT: String(port), HOST: 'localhost', BROWSER: 'none', NEXT_TELEMETRY_DISABLED: '1' })
+    start(scriptOf(dir) ? ['npm', 'run', scriptOf(dir)] : ['node', 'server.js'], { PORT: String(port), HOST: 'localhost', BROWSER: 'none', NEXT_TELEMETRY_DISABLED: '1' })
     let ended = null, first = null
     child.over.then((code) => (ended = code))
     while (!over) {
@@ -151,7 +153,7 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
 
 export const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.txt': 'text/plain', '.md': 'text/plain' }
 
-export const isPage = (copy) => fs.existsSync(path.join(copy, 'index.html')) && !Object.keys(readJson(path.join(copy, 'package.json'))?.scripts ?? {}).some((s) => s === 'start' || s === 'dev')
+export const isPage = (copy) => fs.existsSync(path.join(copy, 'index.html')) && !canStart(copy)
 
 async function servePage(copy, internet, signal) {
   const root = fs.realpathSync(copy)
