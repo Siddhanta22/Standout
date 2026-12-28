@@ -344,7 +344,7 @@ function versionButtons(t, name, { label = 'Use this', main = true } = {}) {
     broken && h('button.main', { type: 'button', id: `fix-${t.id}/${name}`, onclick: () => askFix(t.id, name, v.crash) }, 'Ask for a fix'),
     v.changed && h(`button${main && !broken ? '.main' : ''}`, { type: 'button', id: t.live ? `use-${name}` : null, onclick: () => use(t.id, name) }, label),
     !broken && openButton(t, name, main ? '' : 'link'),
-    v.changed && button('See code changes', () => showCode(t.id, name), 'link')), t.closed?.[name] && h('p.small', {}, 'It was closed so another version could be checked. You can open it again.'), noteFor(`${t.id}/${name}`, t, name))
+    v.changed && button('See what changed', () => showCode(t.id, name), 'link')), t.closed?.[name] && h('p.small', {}, 'It was closed so another version could be checked. You can open it again.'), noteFor(`${t.id}/${name}`, t, name))
 }
 
 function picture(t, name, first = '') {
@@ -371,8 +371,8 @@ const reasons = (list) => list.length > 0 && h('ul', {}, list.map((r) => h('li',
 const crashed = (t, n) => t.versions[n].crash !== undefined || ui.notes[`${t.id}/${n}`]?.crash !== undefined
 const heading = (text) => h('h2.big', {}, text)
 const marked = (text) => h('span.chosen', {}, svg(ICONS.tick, 24), text) // the one green on the page: only ever the result that stands out
-// The agent's own closing words, without the screenshot round and Markdown marks.
-const note = (t, name) => { const text = t.versions[name].note.replace(/\*\*|`|^#+ /gm, '').trim(); return text && h('p.note', {}, text.length > 700 ? `${text.slice(0, 700)}…` : text) }
+// The agent's own closing words, without Markdown marks.
+const note = (t, name, most = 700) => { const text = t.versions[name].note.replace(/\*\*|`|^#+ /gm, '').trim(); return text && h('p.note', {}, text.length > most ? `${text.slice(0, most)}…` : text) }
 
 // The agent's own notes, as plain lines. Commands between backticks look like commands.
 const getStarted = (text) => h('.stack.start', {}, h('p', {}, h('b', {}, 'To get started')), h('ul', {}, text.split('\n').map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').replace(/\*\*/g, '').trim()).filter((l) => l && !l.startsWith('```')).slice(0, 6)
@@ -601,7 +601,7 @@ function reply(t, latest) {
       (t.needs?.length > 0 || ui.installing === t.id || ui.notes[t.id]) && h('.stack.packages', {},
         h('p', {}, t.needs.length ? ['Your project needs ', h('b', {}, `${t.needs.length} new ${t.needs.length === 1 ? 'package' : 'packages'}`), `: ${t.needs.slice(0, 6).join(', ')}${t.needs.length > 6 ? ` and ${t.needs.length - 6} more` : ''}`] : 'Your packages are up to date.'),
         t.needs.length > 0 && h('div', {}, h('button', { type: 'button', id: `install-${t.id}`, disabled: !!ui.installing, onclick: () => installPackages(t.id) }, ui.installing === t.id ? 'Installing…' : t.needs.length === 1 ? 'Install it' : 'Install them')), noteFor(t.id)),
-      h('.row', {}, t.canUndo && button('Undo', () => undo(t.id)), openButton(t, t.used), button('See code changes', () => showCode(t.id, t.used), 'link')), noteFor(`${t.id}/${t.used}`, t, t.used))
+      h('.row', {}, t.canUndo && button('Undo', () => undo(t.id)), openButton(t, t.used), button('See what changed', () => showCode(t.id, t.used), 'link')), noteFor(`${t.id}/${t.used}`, t, t.used))
   }
   if (t.lost) return h('.card.stack', {}, heading('This builds on a version you took out'), h('p', {}, 'Use the earlier version again to get this one back, or just ask for something new.'))
   const kinds = {
@@ -710,6 +710,7 @@ const screens = {
     return [h('div', {}, button('Back', () => { ui.code = null; draw() }, 'link')),
       h('.row.between', {}, h('div', {}, title(`What ${NAMES[name]} changed`), h('p.small.soft', {}, `${files.length} ${files.length === 1 ? 'file' : 'files'}, ${sum('add')} lines added, ${sum('cut')} removed. ${used ? 'This is in your project.' : 'This isn’t in your project.'}`)),
         versions.length === 2 && h('.switch', { role: 'group', 'aria-label': 'Whose code?' }, versions.map((n) => h('button', { type: 'button', 'aria-pressed': String(n === name), onclick: () => showCode(run, n) }, NAMES[n])))),
+      t.versions[name].note && h('.card', {}, note(t, name, 4000)),
       h('.card.code', {}, h('.files', { role: 'group', 'aria-label': 'Changed files' }, files.map((f) => h('button', { type: 'button', 'aria-pressed': String(f.path === file), onclick: () => showCode(run, name, f.path) }, f.path, count(f)))),
         h('.lines', {}, h('p.small', {}, h('b', {}, file ?? 'No files'), diff?.cut && h('span.soft', {}, ' First 3,000 lines. Open in VS Code to see the rest.')),
           h('.scroll', { tabindex: '0', role: 'region', 'aria-label': 'Code' }, diff?.lines.length ? body : h('p', {}, '   Nothing to show as text.')))),

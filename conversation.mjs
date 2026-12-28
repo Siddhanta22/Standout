@@ -28,10 +28,16 @@ export const inFull = ({ request, asked }) => (asked ? `${request}\n\nWhen asked
 
 const cut = (text, max) => { const s = (text ?? '').trim(); return s.length > max ? `${s.slice(0, max)}…` : s }
 
-// An agent's closing message: what it did, and how to get started with it. The newest instructions win.
+// An agent's closing message: what it did, and how to get started with it. Older ones came in two parts; the newest instructions win.
 export function readNote(note) {
   const title = /(?:^|\n)[ \t]*[#*]*[ \t]*To get started[ \t]*:?[ \t]*[*]*:?[ \t]*\n/i, parts = (note ?? '').split('\n\nAfter seeing screenshots:').map((p) => p.split(title))
-  return { said: parts[0][0].trim(), start: parts.findLast((p) => p.length > 1)?.at(-1).trim() ?? '' }
+  return { said: parts.map((p) => p[0].trim()).filter(Boolean).join('\n\n'), start: parts.findLast((p) => p.length > 1)?.at(-1).trim() ?? '' }
+}
+// The message after the screenshots covers the whole job. If it left out how to get started, that still comes from the first one.
+export function lastWord(first, second) {
+  if (!second) return first
+  const { start } = readNote(first)
+  return !start || readNote(second).start ? second : `${second}\n\nTo get started:\n${start}`
 }
 const brief = (note, max) => cut(readNote(note).said, max)
 

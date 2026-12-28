@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { base, readNote, remember } from '../conversation.mjs'
+import { base, lastWord, readNote, remember } from '../conversation.mjs'
 
 const v = (note, more = {}) => ({ failed: null, diff: true, note, ...more })
 const turn = (id, more = {}) => ({ id, request: `ask ${id}`, results: { claude: v('note C'), codex: v('note X') }, outcome: { kind: 'best', winner: 'claude', difference: 'It has a picture.' }, used: null, undone: false, from: null, on: [], also: null, ...more })
@@ -29,7 +29,7 @@ test('what the agents are told', () => {
   assert.match(text, /1\. They asked: ask 1\n   They kept this result: note C\n   They passed over another version: It has a picture\./)
   assert.match(text, /2\. They asked: ask 2\n   They tried a version of this and took it out again\./)
   assert.match(text, /3\. They asked: ask 3\n   They kept this result: note X\n   They passed over another version: note C/)
-  assert.doesNotMatch(remember([turn('1', { used: 'claude', results: { claude: v('Made it.\n\nAfter seeing screenshots: looks fine') } })]), /screenshots/)
+  assert.doesNotMatch(remember([turn('1', { used: 'claude', results: { claude: v('Made it.\n\nAfter seeing screenshots: looks fine') } })]), /After seeing screenshots/)
   // Building on a version doesn't count as keeping it when the later one was taken out too.
   const dropped = [turn('1'), turn('2', { from: { run: '1', name: 'claude' }, undone: true })]
   assert.doesNotMatch(remember(dropped), /They kept/)
@@ -41,8 +41,16 @@ test('what the agents are told', () => {
 
 test('how to get started is kept apart from what the agent says it did', () => {
   assert.deepEqual(readNote('Made a shop.\n\nTo get started:\n- Run `npm start`\n- The owner’s password is in password.txt'), { said: 'Made a shop.', start: '- Run `npm start`\n- The owner’s password is in password.txt' })
-  assert.deepEqual(readNote('Made it.\n\n**To get started**\n- Run it\n\nAfter seeing screenshots: Fixed the menu.\n\n## To get started:\n- Run it twice'), { said: 'Made it.', start: '- Run it twice' })
-  assert.deepEqual(readNote('Made it.\n\nTo get started:\n- Run it\n\nAfter seeing screenshots: Looks fine.'), { said: 'Made it.', start: '- Run it' })
+  assert.deepEqual(readNote('Made it.\n\n**To get started**\n- Run it\n\nAfter seeing screenshots: Fixed the menu.\n\n## To get started:\n- Run it twice'), { said: 'Made it.\n\nFixed the menu.', start: '- Run it twice' })
+  assert.deepEqual(readNote('Made it.\n\nTo get started:\n- Run it\n\nAfter seeing screenshots: Looks fine.'), { said: 'Made it.\n\nLooks fine.', start: '- Run it' })
   assert.deepEqual(readNote('It is easy to get started with this.'), { said: 'It is easy to get started with this.', start: '' })
   assert.deepEqual(readNote(undefined), { said: '', start: '' })
+})
+
+test('the message after the screenshots is the one that counts', () => {
+  const first = 'Made it.\n\nTo get started:\n- Run it'
+  assert.equal(lastWord(first, ''), first)
+  assert.equal(lastWord('Made it.', 'Made it and fixed the menu.'), 'Made it and fixed the menu.')
+  assert.equal(lastWord(first, 'All of it.'), 'All of it.\n\nTo get started:\n- Run it')
+  assert.equal(lastWord(first, 'All of it.\n\nTo get started:\n- Run it twice'), 'All of it.\n\nTo get started:\n- Run it twice')
 })

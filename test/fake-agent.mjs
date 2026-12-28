@@ -25,6 +25,7 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   if (says('SLOW-judges')) await new Promise((r) => setTimeout(r, 60_000))
   if (says('LOOK')) fs.appendFileSync(`${process.env.HOME}/looked`, `${me} compared with ${fs.existsSync('both-files') ? fs.readdirSync('both-files') : 'none'}\n`)
   const versions = [...prompt.matchAll(/<version_([A-Z])>([\s\S]*?)<\/version_\1>/g)].map(([, letter, text]) => ({ letter, whose: /by (claude|codex|extra)/.exec(text)?.[1] }))
+  if (says('TWICE')) fs.writeFileSync(`${process.env.HOME}/judge-${me}`, prompt)
   if (says('COUNT')) fs.appendFileSync(`${process.env.HOME}/judged`, `${me}: ${versions.map((v) => v.whose)}\n`)
   const wanted = says('SPLIT') ? me : says('OUTVOTED') ? (me === 'claude' ? 'claude' : 'extra') : 'claude'
   const answer = { winner: (versions.find((v) => v.whose === wanted) ?? versions.at(-1)).letter, reasons: [`${me} judge says so`], concern: '',
@@ -45,6 +46,11 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   if (says('NOTES')) console.log(JSON.stringify(me === 'claude' ? { type: 'result', result: 'Made it.\n\nTo get started:\n- Run npm start with your Claude key' } : { type: 'item.completed', item: { type: 'agent_message', text: 'Made it.\n\nTo get started:\n- Run npm start with your Claude key' } }))
   if (says('LOOK')) { fs.appendFileSync(`${process.env.HOME}/looked`, `${me} built with ${fs.existsSync('both-files') ? fs.readdirSync('both-files') : 'none'}, ${args.filter((a) => a.includes('both-files')).length} attached\n`); if (says('KEEP')) fs.copyFileSync('both-files/like this.png', 'logo.png') }
   if (says('TELL')) fs.writeFileSync('told.txt', prompt)
+  if (says('TWICE')) { // says one thing after building, and another after the screenshots
+    const again = prompt.includes('<your_message>'), text = again ? `Everything ${me} changed.` : 'First words.\n\nTo get started:\n- Run it'
+    if (again) fs.writeFileSync(`${process.env.HOME}/again-${me}`, prompt)
+    console.log(JSON.stringify(me === 'claude' ? { type: 'result', result: text } : { type: 'item.completed', item: { type: 'agent_message', text } }))
+  }
   if (says('REBUILD')) fs.writeFileSync('second.txt', fs.existsSync('dist') ? 'leftovers' : 'no leftovers')
   else if (says('SECOND')) fs.writeFileSync('second.txt', `second by ${me}\n`)
   else if (!says('NOTHING')) { fs.writeFileSync('made.txt', `<b>by ${me}</b>\n`); fs.writeFileSync('readme.txt', `line one\nedited by ${me}\n`) }
