@@ -7,13 +7,17 @@ const turn = (id, more = {}) => ({ id, request: `ask ${id}`, results: { claude: 
 
 test('where a follow-up starts', () => {
   assert.deepEqual(base([]), {})
-  assert.deepEqual(base([turn('1')]), { from: { run: '1', name: 'claude' } })
+  // One finished version is the one you mean. With more, only you can say.
+  assert.deepEqual(base([turn('1', { results: { claude: v('note C') } })]), { from: { run: '1', name: 'claude' } })
+  assert.deepEqual(base([turn('1')]), { choose: { run: '1', names: ['claude', 'codex'], suggested: 'claude' } })
   assert.deepEqual(base([turn('1', { used: 'codex' })]), {})
   assert.deepEqual(base([turn('1', { undone: true })]), {})
-  assert.deepEqual(base([turn('1', { outcome: { kind: 'near', winner: 'codex' } })]), { from: { run: '1', name: 'codex' } })
-  assert.deepEqual(base([turn('1', { outcome: { kind: 'unjudged' } })]), { choose: true })
+  assert.deepEqual(base([turn('1', { outcome: { kind: 'near', winner: 'codex' } })]), { choose: { run: '1', names: ['codex', 'claude'], suggested: 'codex' } })
+  assert.deepEqual(base([turn('1', { outcome: { kind: 'unjudged' } })]), { choose: { run: '1', names: ['claude', 'codex'], suggested: null } })
   const failed = turn('2', { outcome: { kind: 'failed' }, results: { claude: v('', { failed: 'x' }) } })
-  assert.deepEqual(base([turn('1'), failed]), { from: { run: '1', name: 'claude' } })
+  assert.deepEqual(base([turn('1'), failed]), { choose: { run: '1', names: ['claude', 'codex'], suggested: 'claude' } })
+  // A change you stopped leaves the choice open again.
+  assert.equal(base([turn('1'), turn('2', { from: { run: '1', name: 'codex' }, outcome: { kind: 'failed', stopped: true }, results: { codex: v('', { failed: 'x' }) } })]).choose?.run, '1')
   assert.deepEqual(base([turn('1', { undone: true }), turn('2', { on: ['1'] })]), {})
   // Undo means going on from the project as it is, not from something older.
   assert.deepEqual(base([turn('1'), turn('2', { from: { run: '1', name: 'claude' }, undone: true })]), {})

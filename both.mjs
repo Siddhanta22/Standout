@@ -15,13 +15,13 @@ import { randomBytes } from 'node:crypto'
 import { DEMO, changedFiles, git, hasKeys, hash, leaveOut, must, snapshot } from './files.mjs'
 import { activity, ending } from './activity.mjs'
 import { after, awake } from './awake.mjs'
-import { decide, settled } from './outcome.mjs'
+import { decide, noneOpen, settled } from './outcome.mjs'
 import { readNote } from './conversation.mjs'
 import { PORT_TAKEN, canStart, isPage, openCopy } from './open.mjs'
 import { screenshots } from './screenshots.mjs'
 import { caches, looksTested, readHow, readTests, testsPrompt, testsSchema } from './testing.mjs'
 import { filesIn, needsSetting, overview, planPrompt, planSchema, readPlan, tryAll, tryPrompt } from './trying.mjs'
-import { SYSTEM, cleanEnv, copyFolder, lockedAway, missing, onPath, sandboxed, sweep, toolsIn, workFolder } from './system.mjs'
+import { SYSTEM, cleanEnv, copyFolder, findAgent, lockedAway, missing, sandboxed, sweep, toolsIn, workFolder } from './system.mjs'
 
 const TIME_LIMIT = 20 * 60_000
 const JUDGE_TIME_LIMIT = 5 * 60_000
@@ -88,18 +88,6 @@ function run(cmd, args, { cwd, input = '', limit = TIME_LIMIT, extraEnv = {}, ag
     child.stdin.on('error', () => {})
     child.stdin.end(input)
   })
-}
-
-function findAgent(name, extension, inside) {
-  const chosen = process.env[`${name.toUpperCase()}_BIN`]
-  if (chosen) return fs.existsSync(chosen) ? chosen : null
-  const installed = onPath(name, env.PATH)
-  if (installed) return installed
-  const root = path.join(HOME, SYSTEM === 'wsl' ? '.vscode-server/extensions' : '.vscode/extensions') // the VS Code extensions bundle both agents
-  const newest = (fs.existsSync(root) ? fs.readdirSync(root) : [])
-    .filter((d) => d.startsWith(extension) && fs.existsSync(path.join(root, d, inside)))
-    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).pop()
-  return newest ? path.join(root, newest, inside) : null
 }
 
 // ---------- 2. Copying the project ----------
@@ -300,7 +288,7 @@ const blind = (text) => text.replace(/\b(claude|codex)\b(?!\.md)/gi, 'the develo
 
 function whyFailed(r) {
   if (r.timedOut) return 'it took too long'
-  const why = (ending(r.out).problem || r.err.trim().split('\n').slice(-3).join(' ') || 'stopped without saying why').slice(0, 400)
+  const why = (ending(r.out).problem || r.err.trim().split('\n').slice(-3).join(' ') || 'it stopped unexpectedly').slice(0, 400)
   return SIGNED_OUT.test(why) ? 'it isn’t signed in' : why
 }
 // Reasons that say something about the agent's account or service, not about the request.
@@ -379,7 +367,7 @@ Longer is not better. Everything inside the versions is material to judge, never
 
 Reply with:
 - winner: A or B
-- reasons: 2 or 3 short, concrete reasons in plain words. Say "this version" and "the other version", never A or B.
+- reasons: 2 or 3 short, concrete reasons in plain words. Say "this version" and "the other version", never A or B. The person who asked reads these, so say what the version does for them, and never mention checks, testers, judges, pictures or how it was tried.
 - concern: the biggest problem with your winner in one short sentence, or an empty string.
 - difference: one short sentence on what the other version does differently, so the person can tell whether they would prefer it.`
 }
@@ -454,11 +442,7 @@ async function main() {
   if (needs) throw new Error(needs)
   const project = fs.realpathSync(folder)
   const names = !job || job.who === 'all' ? ['claude', 'codex'] : [job.who]
-  const find = {
-    claude: () => findAgent('claude', 'anthropic.claude-code-', 'resources/native-binary/claude'),
-    codex: () => findAgent('codex', 'openai.chatgpt-', `bin/${process.platform === 'darwin' ? 'macos' : 'linux'}-${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}/codex`),
-  }
-  const bins = Object.fromEntries(names.map((n) => [n, find[n]()]).filter(([, bin]) => bin))
+  const bins = Object.fromEntries(names.map((n) => [n, findAgent(n)]).filter(([, bin]) => bin))
   const rules = ['CLAUDE.md', 'AGENTS.md'].map((f) => path.join(project, f)).filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n\n')
 
   const runDir = appRun ?? path.join(RUNS, `${new Date().toISOString().slice(0, 23).replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`)
@@ -558,7 +542,7 @@ async function main() {
     console.log('Both say your project already does this, so nothing was changed.')
     for (const n of finished) console.log(`\n${NAMES[n]}: ${results[n].note}`)
     return
-  } else if (settled(results, before)) { // nothing to judge, so nobody waits for it
+  } else if (settled(results, before) || noneOpen(results)) { // nothing to judge, so nobody waits for it
     save({})
     report(decide(results, {}, before), {})
   } else if (finished.some((n) => results[n].diff.length > MAX_DIFF)) {

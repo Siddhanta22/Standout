@@ -85,7 +85,8 @@ async function doorway(port, internet) {
   return server
 }
 
-export class CantOpen extends Error {}
+// `crash` is what a version said when it stopped by itself, for the agent that has to fix it.
+export class CantOpen extends Error { constructor(message, crash) { super(message); this.crash = crash } }
 export const PORT_TAKEN = 'Something else is using the port it needs.'
 
 // These build as they go. Anything else with a build script has to be built before it starts.
@@ -141,7 +142,7 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
         }
       }
       if (ended !== null && /EADDRINUSE|address already in use|port \S+ is (already )?(in use|taken|busy|being used)/i.test(out)) throw new CantOpen(PORT_TAKEN)
-      if (ended !== null) throw new CantOpen(`It couldn’t start. ${lastWords(out) ?? ''}`.trim())
+      if (ended !== null) throw new CantOpen(`It couldn’t start. ${lastWords(out)}`.trim(), lastWords(out))
       if (Date.now() > until) throw new CantOpen('It took too long to start.')
       await wait(300)
     }

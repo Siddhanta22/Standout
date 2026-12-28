@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { decide, settled } from '../outcome.mjs'
+import { decide, noneOpen, settled } from '../outcome.mjs'
 const ok = { failed: null, diff: 'x' }, bad = { failed: 'why', diff: '' }, same = { failed: null, diff: '' }
 const v = (winner, reasons = ['r']) => ({ winner, reasons, concern: 'c', difference: 'd' })
 const kind = (...a) => decide(...a).kind
@@ -13,14 +13,30 @@ test('disagreeing judges still give one suggestion: the smaller change', () => {
   const o = decide({ claude: { ...ok, diff: 'a long change' }, codex: { ...ok, diff: 'short' } }, { claude: v('codex', ['for codex']), codex: v('claude', ['for claude']) })
   assert.deepEqual([o.kind, o.winner], ['near', 'codex'])
   assert.deepEqual([o.for.codex.reasons, o.for.claude.reasons], [['for codex'], ['for claude']])
-  assert.equal(o.flawed, false)
+  assert.deepEqual([o.working, o.failing], [[], []]) // nothing was tried, so nobody can say they work
 })
 test('when the judges disagree, fewer things that don’t work beats a smaller change', () => {
   const some = (diff, ...list) => ({ ...tried(...list), diff })
   const r = { claude: some('a long change', ['a', 'no'], ['b', 'yes'], ['c', 'yes']), codex: some('short', ['a', 'yes'], ['b', 'no'], ['c', 'no']) }
   const o = decide(r, { claude: v('claude'), codex: v('codex') })
   assert.deepEqual([o.kind, o.winner, o.broken], ['near', 'claude', ['a']])
-  assert.equal(o.flawed, true)
+  assert.deepEqual([o.working, o.failing], [[], ['claude', 'codex']])
+})
+test('a close result only says a version works when that was seen', () => {
+  const close = (claude, codex) => { const o = decide({ claude, codex }, { claude: v('claude'), codex: v('codex') }); return [o.kind, o.working, o.failing] }
+  const good = tried(['a', 'yes'], ['b', 'yes'])
+  assert.deepEqual(close(good, good), ['near', ['claude', 'codex'], []])
+  assert.deepEqual(close(good, tried(['a', 'yes'], ['b', 'unsure'])), ['near', ['claude', 'codex'], []]) // not being able to check isn't a failure
+  assert.deepEqual(close(good, tried(['a', 'unsure'])), ['near', ['claude'], []])
+  assert.deepEqual(close(good, { ...same }), ['near', ['claude'], []]) // it changed nothing
+  assert.deepEqual(close(tried(['a', 'unsure']), tried(['a', 'no'])), ['near', [], ['codex']])
+})
+test('nothing is suggested when no version opens, whatever the judges say', () => {
+  const r = { claude: tried(['It opens', 'no']), codex: tried(['It opens', 'no']) }
+  assert.deepEqual(decide(r, { claude: v('claude'), codex: v('claude') }), { kind: 'unjudged', unopened: true })
+  assert.equal(noneOpen(r), true)
+  assert.equal(noneOpen({ ...r, codex: tried(['It opens', 'unsure']) }), false) // it may only miss a password of yours
+  assert.equal(noneOpen({ claude: r.claude }), false) // on its own, there is nothing to choose between
 })
 test('one judge is said to be one judge', () => assert.equal(decide({ claude: ok, codex: ok }, { claude: { error: 'e' }, codex: v('codex') }).judges, 1))
 test('no judges means no recommendation', () => {

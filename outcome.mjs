@@ -22,6 +22,10 @@ export function settled(results, before) {
   return { winner: names.find((n) => n !== loser[0]), lost: lost[loser[0]].slice(0, 3) }
 }
 
+// When no version opens, suggesting one would only mislead, so there is nothing to judge either.
+const opens = (r) => r.tried?.find((t) => t.what === 'It opens')?.worked
+export const noneOpen = (results) => { const all = Object.values(results).filter((r) => !r.failed && r.diff); return all.length > 1 && all.every((r) => opens(r) === 'no') }
+
 // Turns the two results and the two judges' answers into the one thing the user sees.
 export function decide(results, verdicts = {}, before = {}) {
   const o = pick(results, verdicts, before), broken = o.winner ? failures(results[o.winner], before) : []
@@ -33,6 +37,7 @@ function pick(results, verdicts, before) {
   if (Object.keys(results).length === 1) return results[finished[0]].diff ? { kind: 'single', winner: finished[0] } : { kind: 'nochange' }
   if (finished.length === 1) return { kind: 'only', winner: finished[0] }
   if (finished.every((n) => !results[n].diff)) return { kind: 'nochange' }
+  if (noneOpen(results)) return { kind: 'unjudged', unopened: true }
   const sure = settled(results, before)
   if (sure) return { kind: 'best', winner: sure.winner, judges: 0, lost: sure.lost, reasons: [], concern: '', difference: '' }
   const short = (v) => ({ reasons: v.reasons.slice(0, 3), concern: v.concern, difference: v.difference ?? '' })
@@ -42,7 +47,10 @@ function pick(results, verdicts, before) {
   if (answered.length === 2 && claude.winner !== codex.winner) {
     // Both have something going for them, so suggest the one with less that doesn't work, then the smaller change.
     const [winner] = finished.filter((n) => results[n].diff).toSorted((a, b) => failures(results[a], before).length - failures(results[b], before).length || results[a].diff.length - results[b].diff.length)
-    return { kind: 'near', winner, flawed: finished.some((n) => failures(results[n], before).length > 0), for: { [claude.winner]: short(claude), [codex.winner]: short(codex) } }
+    // Close doesn't mean both are good. `working` is only what was seen to work, with nothing failing.
+    const failing = finished.filter((n) => failures(results[n], before).length)
+    const working = finished.filter((n) => results[n].diff && !failing.includes(n) && Object.values(checked(results[n], before)).some((t) => t.worked === 'yes'))
+    return { kind: 'near', winner, working, failing, for: { [claude.winner]: short(claude), [codex.winner]: short(codex) } }
   }
   const winner = verdicts[answered[0]].winner
   // When both agree, the reasons come from the rival's judge.

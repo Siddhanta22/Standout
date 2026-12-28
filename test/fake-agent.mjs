@@ -28,7 +28,8 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
     : { type: 'item.started', item: { type: 'command_execution', command: '/bin/zsh -lc "npm test"' } }))
   if (says('COUNT')) fs.appendFileSync(`${process.env.HOME}/builds`, `${me}\n`)
   if (says(`PAUSE-${me}`) && !fs.existsSync(`${process.env.HOME}/paused`)) { fs.writeFileSync(`${process.env.HOME}/paused`, ''); await new Promise((r) => setTimeout(r, 60_000)) } // slow only the first time
-  if (says(`LATE-${me}`)) await new Promise((r) => setTimeout(r, 6000))
+  if (says(`LATE-${me}`)) while (!fs.existsSync(`${process.env.HOME}/go`)) await new Promise((r) => setTimeout(r, 100)) // until the test says so
+  if (says(`QUIET-${me}`)) process.exit(1)
   if (says(`OUT-${me}`)) { console.error('Not logged in · Please run /login'); process.exit(1) }
   if (says(`SLOW-${me}`)) await new Promise((r) => setTimeout(r, 60_000))
   if (says(`BREAK-${me}`) || (says(`ONCE-${me}`) && !fs.existsSync(`${process.env.HOME}/again`))) { console.error('usage limit reached'); process.exit(1) }

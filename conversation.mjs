@@ -7,14 +7,18 @@ const finished = (t) => Object.keys(t.results).filter((n) => !t.results[n].faile
 export const lostBase = (t, turns) => t.on.some((id) => !turns.find((x) => x.id === id)?.used)
 
 // {} means the project as it is now. `from` is a version that isn't in the project yet.
-// `choose` means only the person can say which version to go on with.
+// `choose` means there is more than one version, and only the person can say which one to go on with.
 export function base(turns) {
   for (const t of turns.toReversed()) {
     if (t.used || t.undone) return {}
-    if (lostBase(t, turns) || !finished(t).length) continue
-    const { kind, winner } = t.outcome
-    if (kind === 'unjudged') return { choose: true }
-    if (finished(t).includes(winner)) return { from: { run: t.id, name: winner } }
+    if (lostBase(t, turns) || t.outcome.stopped) continue // you stopped it, so you're back where you were
+    if (!finished(t).length) { // nothing came of it, so you're still on the version it started from
+      if (t.from) return { from: t.from }
+      continue
+    }
+    const names = finished(t), suggested = names.includes(t.outcome.winner) ? t.outcome.winner : null
+    if (names.length > 1) return { choose: { run: t.id, names: names.toSorted((a, b) => (b === suggested) - (a === suggested)), suggested } }
+    if (suggested) return { from: { run: t.id, name: suggested } }
   }
   return {}
 }
