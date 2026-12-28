@@ -41,7 +41,7 @@ const dirOf = (id) => path.join(RUNS, id)
 // What the page needs to know about one version.
 // What a version said when it couldn't start, for the agent that has to fix it.
 const crashOf = (v) => { const t = v.tried?.find((x) => x.what === 'It opens' && x.worked === 'no'); return t && t.saw.replace(/^It couldn’t start\.\s*/, '') }
-const brief = (v) => ({ failed: v.failed, crash: crashOf(v), unavailable: !!v.unavailable, diff: !!v.diff, note: v.note, start: v.start, model: v.model, minutes: v.minutes, files: v.files, build: v.checks.build, test: v.checks.test, testWhy: v.checks.testWhy, shot: v.shots?.length ? (v.shots.some((f) => f.endsWith('-used.png')) ? 'used' : 'desktop') : null, tried: v.tried ?? [] })
+const brief = (v) => ({ failed: v.failed, crash: crashOf(v), unavailable: !!v.unavailable, diff: !!v.diff, note: v.note, start: v.start, model: v.model, minutes: v.minutes, files: v.files, build: v.checks.build, test: v.checks.test, testWhy: v.checks.testWhy, buildWhy: v.checks.buildWhy, shot: v.shots?.length ? (v.shots.some((f) => f.endsWith('-used.png')) ? 'used' : 'desktop') : null, tried: v.tried ?? [] })
 
 // A finished request never changes, so the big file is read once. What was used or undone is read every time.
 const cache = new Map()

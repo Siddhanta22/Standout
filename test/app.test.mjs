@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { findBrowser } from '../system.mjs'
@@ -529,6 +530,24 @@ test('a project that couldn’t start before the change isn’t held against a v
   await t.build('SERVER CRASH TRY')
   const s = await t.state()
   assert.deepEqual([s.versions.claude.tried[0].worked, s.outcome.broken], ['unsure', undefined])
+})
+
+test('a version is kept away from your own database, and needing one isn’t held against it', { skip: process.platform !== 'darwin' }, async () => {
+  let visits = 0
+  const yours = net.createServer((c) => { visits++; c.end() }); await new Promise((ok) => yours.listen(0, '127.0.0.1', ok))
+  const t = await app(), port = yours.address().port, saw = 'It needs another program that runs on this computer.'
+  try {
+    await t.build(`SERVER TRY FAILS-claude YOURDATA-${port}`)
+    let { claude, codex } = (await t.state()).versions
+    assert.deepEqual(claude.tried.map((x) => [x.what, x.worked, x.saw]), [['It opens', 'yes', ''], ['Someone sees the page', 'unsure', saw]])
+    assert.deepEqual([codex.tried[1].worked, codex.shot], ['yes', null]) // a picture would only show an error
+    await t.post('fresh')
+    await t.build(`SERVER TRY STOPS DBTESTS YOURDATA-${port}`);
+    ({ claude } = (await t.state()).versions)
+    assert.deepEqual([claude.crash, claude.tried[0].worked, claude.tried[0].saw], [undefined, 'unsure', saw])
+    assert.deepEqual([claude.build, claude.buildWhy, claude.test, claude.testWhy], ['unchecked', 'it needs another program that runs on this computer', 'unchecked', 'they need another program that runs on this computer'])
+    assert.equal(visits, 0)
+  } finally { yours.close() }
 })
 
 test('side by side, both pictures show the same moment', async () => {

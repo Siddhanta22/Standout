@@ -24,7 +24,7 @@ import { PORT_TAKEN, canStart, isPage, openCopy } from './open.mjs'
 import { FOLDER as FILES, described, toBuild, toCompare, unpackPdfs } from './attached.mjs'
 import { isPicture } from './app/kinds.js'
 import { screenshots } from './screenshots.mjs'
-import { caches, looksTested, readHow, readTests, testsPrompt, testsSchema } from './testing.mjs'
+import { caches, keptFrom, looksTested, readHow, readTests, testsPrompt, testsSchema } from './testing.mjs'
 import { filesIn, needsSetting, overview, planPrompt, planSchema, readPlan, tryAll, tryPrompt } from './trying.mjs'
 import { SYSTEM, cleanEnv, copyFolder, findAgent, lockedAway, missing, sandboxed, sweep, toolsIn, workFolder } from './system.mjs'
 
@@ -233,7 +233,7 @@ function build(name, bin, copy, prompt, limit, shots = []) {
 // Some projects insist on one port, which the other version may be using right now. So wait a while for it.
 async function openFor(agent, copy) {
   for (const until = Date.now() + 120_000; ;) {
-    try { return await openCopy(copy, { internet: online, block: Number(process.env.STANDOUT_PORT) || undefined, limit: 60_000, signal: quit[agent].signal }) } catch (e) {
+    try { return await openCopy(copy, { internet: online, apart: true, block: Number(process.env.STANDOUT_PORT) || undefined, limit: 60_000, signal: quit[agent].signal }) } catch (e) {
       if (e.message !== PORT_TAKEN || Date.now() > until || stopped.has(agent)) throw e
       tell({ portTaken: true }) // maybe by a version you opened
       await new Promise((r) => setTimeout(r, 2000))
@@ -247,7 +247,8 @@ async function pictures(copy, outDir, label, demo, agent) {
   let app
   try {
     app = await openFor(agent, copy)
-    return await screenshots(app.url, outDir, label, { demo, internet: online })
+    const shots = await screenshots(app.url, outDir, label, { demo, internet: online })
+    return app.needs?.() ? [] : shots // nothing an agent should try to fix
   } catch (e) {
     console.log(`  (no pictures of ${NAMES[agent]}'s version: ${e.message})`)
     return []
@@ -292,6 +293,7 @@ async function tryOut(name, copy, plan, { bins, project, request, note, demo, ru
   const refused = (e) => /couldn’t start/.test(e.message)
   let app
   try { app = await openFor(name, copy).catch((e) => (refused(e) ? openFor(name, copy) : Promise.reject(e))) } catch (e) {
+    if (e.needs) return { shots: [], tried: [{ what: 'It opens', worked: 'unsure', saw: `It needs ${e.needs}.` }] }
     let sure = refused(e) && !hasKeys(project) && !needsSetting(e.message), saw = e.message // it may only miss a key or password that is yours to give
     if (sure && canStart(original)) await openFor(name, original).then((a) => a.close(), (e) => { if (refused(e)) { sure = false; saw = 'The project didn’t start here before the change either.' } })
     return { shots: [], tried: [{ what: 'It opens', worked: sure ? 'no' : 'unsure', saw }] }
@@ -305,6 +307,8 @@ async function tryOut(name, copy, plan, { bins, project, request, note, demo, ru
       const tester = second ? testers.at(-1) : testers[0]
       return sendTester(tester, bins[tester], app, path.join(dir, second ? 'b' : 'a'), tryPrompt(task(request), plan.tries, numbers, note), { out, count: plan.tries.length, picture: used }, name)
     })
+    const needs = app.needs?.() // what didn't work, or looks wrong, may only be missing that
+    if (needs) return { shots: [], tried: [{ what: 'It opens', worked: 'yes', saw: '' }, ...tried.map((t) => (t.worked === 'no' ? { ...t, worked: 'unsure', saw: `It needs ${needs}.` } : t))] }
     return { shots: fs.existsSync(used) ? [...shots, used] : shots, tried: [{ what: 'It opens', worked: 'yes', saw: '' }, ...tried] }
   } finally { app.close() }
 }
@@ -363,12 +367,14 @@ process.on('exit', () => cache && fs.rmSync(cache, { recursive: true, force: tru
 async function check(copy, agent, how) {
   const scripts = scriptsIn(copy)
   cache ??= fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-cache-${process.pid}-`))
-  const go = (...command) => run(...sandboxed(copy, PRIVATE, command, { localhost: true, internet: online, block: process.env.STANDOUT_PORT }), { // it runs code the agents wrote
+  const go = (...command) => run(...sandboxed(copy, PRIVATE, command, { localhost: true, internet: online, block: process.env.STANDOUT_PORT, apart: true }), { // it runs code the agents wrote
     cwd: copy, limit: JUDGE_TIME_LIMIT, agent, extraEnv: caches(cache) })
   const results = {}
   if (scripts.build) {
     const r = await go('npm', 'run', 'build')
-    results.build = r.ok ? 'passed' : 'failed'
+    const needs = !r.ok && keptFrom(r.out + r.err)
+    results.build = r.ok ? 'passed' : needs ? 'unchecked' : 'failed'
+    if (needs) results.buildWhy = `it needs ${needs}`
     if (!r.ok) results.buildOutput = (r.out + r.err).slice(-1500)
   }
   if (scripts.test) return { ...results, ...readTests(await go('npm', 'run', 'test'), true, online) }
@@ -385,7 +391,7 @@ async function howTested(copy, plan, bins, dir) {
 }
 
 const describe = (checks, before) => ['build', 'test'].filter((n) => checks[n]).map((n) =>
-  `${n} ${checks[n]}${checks.testWhy && n === 'test' ? ` (${checks.testWhy})` : ''}${checks[n] === 'failed' && before[n] === 'failed' ? ' (it already failed before this change)' : ''}`).join(', ') || 'no build or test script found'
+  `${n} ${checks[n]}${checks[`${n}Why`] ? ` (${checks[`${n}Why`]})` : ''}${checks[n] === 'failed' && before[n] === 'failed' ? ' (it already failed before this change)' : ''}`).join(', ') || 'no build or test script found'
 
 // ---------- 5. Judging ----------
 

@@ -1,4 +1,5 @@
 // Runs a project's own tests, whatever it is written in.
+import { DATABASES } from './system.mjs'
 
 // Package managers and compilers get a cache of their own, because your home folder is locked while they run.
 export const caches = (dir) => ({
@@ -9,6 +10,13 @@ export const caches = (dir) => ({
 
 const NAMES = { python: 'Python', python3: 'Python', pytest: 'pytest', go: 'Go', cargo: 'Rust', ruby: 'Ruby', bundle: 'Bundler', php: 'PHP', composer: 'Composer', java: 'Java', mvn: 'Maven', gradle: 'Gradle', dotnet: '.NET', swift: 'Swift', mix: 'Elixir', deno: 'Deno', bun: 'Bun', uv: 'uv', poetry: 'Poetry' }
 const missingTool = (text) => /(?:^|\n)[^\n]*?([\w.+-]+): (?:command )?not found/.exec(text)?.[1] ?? /(?:command not found: |env: )([\w.+-]+)/.exec(text)?.[1]
+
+// Whether something failed only because it couldn't reach a database or another program, which checks are kept away from.
+export function keptFrom(text) {
+  const lines = text.split('\n').filter((l) => /(EPERM|ECONNREFUSED|operation not permitted|connection refused)/i.test(l) && /connect|dial|port\b|:\d{4,5}\b|\.sock/i.test(l))
+  const data = (l) => /\.s\.PGSQL|mysql|postgres|mongo|redis/i.test(l) || (l.match(/\d{4,5}/g) ?? []).some((p) => DATABASES.includes(+p))
+  return lines.some(data) ? 'a database' : lines.some((l) => /EPERM|not permitted/i.test(l)) ? 'another program that runs on this computer' : null
+}
 
 // What a finished test command means. `ready` is false if the packages it needs couldn't be installed first.
 export function readTests(r, ready = true, online = true) {
@@ -21,6 +29,8 @@ export function readTests(r, ready = true, online = true) {
   if (/No module named '?pytest'?/.test(text)) return unchecked('pytest isn’t installed')
   if (/no tests? (found|ran|to run|collected|files?)|\bran 0 tests|\b0 tests? (ran|executed)/i.test(text) && !/[1-9]\d* (passed|failed)|\bran [1-9]/i.test(text) && !/^(ok|FAIL)\s+\S/m.test(text)) return { test: 'no tests' } // Go names every package without tests, even when others ran
   if (r.ok) return { test: 'passed' }
+  const needs = keptFrom(text)
+  if (needs) return { ...unchecked(`they need ${needs}`), testOutput: text.trim().slice(-1500) } // judges still see it, because other tests may have failed too
   if (!ready) return unchecked('the packages they need couldn’t be installed')
   if (!online && /no such host|could ?n[o’']t resolve|could not resolve|getaddrinfo|ENOTFOUND|EAI_AGAIN|network is unreachable|name resolution|dial tcp|failed to (download|fetch)|could not transfer artifact|unable to load the service index/i.test(text)) return unchecked('they need packages, and the internet is off')
   return { test: 'failed', testOutput: text.trim().slice(-1500) }

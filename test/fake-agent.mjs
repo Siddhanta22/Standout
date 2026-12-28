@@ -63,6 +63,9 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   }
   if (says('FIXEDPORT')) fs.writeFileSync('server.js', `const port = ${/FIXEDPORT-(\d+)/.exec(request)[1]}; require('http').createServer((q, s) => s.setHeader('content-type', 'text/html').end('<h1>served by ${me}</h1>')).listen(port, 'localhost', () => console.log('http://localhost:' + port))`)
   if (says(`NEEDSSETTING-${me}`)) fs.writeFileSync('server.js', 'console.error("Set ADMIN_PASSWORD first."); process.exit(1)')
+  const db = /YOURDATA-(\d+)/.exec(request)?.[1] // needs something already running on this computer
+  if (db && says('SERVER')) fs.writeFileSync('server.js', `const fail = (e) => { console.error(e.message); ${says('STOPS') ? 'process.exit(1)' : ''} }; require('net').connect(${db}, '127.0.0.1').on('error', fail).on('connect', () => console.log('got in'))\n${fs.readFileSync('server.js', 'utf8')}`)
+  if (db && says('DBTESTS')) fs.writeFileSync('package.json', JSON.stringify({ scripts: { start: 'node server.js', build: 'node server.js', test: 'node server.js' } }))
   if (says('BARESERVER')) fs.rmSync('package.json')
   if (says('BUILDFIRST')) {
     fs.writeFileSync('server.js', `const page = require('fs').readFileSync('dist/index.html'); require('http').createServer((q, s) => s.setHeader('content-type', 'text/html').end(page)).listen(process.env.PORT, 'localhost')`)
