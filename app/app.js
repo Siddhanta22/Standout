@@ -708,7 +708,7 @@ const picker = (panel, icon, label) => h('button.picker', { type: 'button', 'ari
 function top() {
   return [h('.row', {}, chatList().length > 0 && h('button.icon', { type: 'button', id: 'list', title: 'Conversations', 'aria-expanded': String(listShown()), 'aria-controls': 'side', onclick: toggleList }, svg(ICONS.list), h('span', {}, 'Conversations')), h('.logo', {}, svg(ICONS.mark, 26), 'Standout')),
     h('.row', {}, typeof state.internet === 'boolean' ? h('button.where', { type: 'button', id: 'pick-internet', 'aria-expanded': String(ui.panel === 'internet'), 'aria-label': `${state.project.split('/').pop()}: internet ${state.internet ? 'allowed' : 'off'}. Change`,
-      onclick: () => { ui.panel = ui.panel === 'internet' ? null : 'internet'; draw() } }, svg(ICONS.globe), h('span', {}, `${state.project.split('/').pop()} · ${state.internet ? 'Online' : 'Offline'}`)) : state.screen === 'chat' && h('span.small.soft.where', {}, state.project?.split('/').pop()),
+      onclick: () => { ui.panel = ui.panel === 'internet' ? null : 'internet'; draw() } }, svg(ICONS.globe), h('span', {}, `${state.project.split('/').pop()} · Internet ${state.internet ? 'on' : 'off'}`)) : state.screen === 'chat' && h('span.small.soft.where', {}, state.project?.split('/').pop()),
     state.screen === 'chat' && button('New request', fresh))].filter(Boolean)
 }
 
