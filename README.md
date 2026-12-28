@@ -2,7 +2,7 @@
 
 Describe it once. Get the best result.
 
-Standout sends one coding request to several coding agents. Each one builds it separately, the results are compared for you, and you see one clear recommendation. Today the agents are Claude Code and Codex.
+Standout sends one coding request to several coding agents. Each one builds it separately, the results are compared for you, and you see one clear recommendation. Today the agents are Claude Code, Codex and Antigravity.
 
 It runs on your own computer, in your browser. This is an early prototype.
 
@@ -26,7 +26,7 @@ You need:
 - A Mac
 - [Node.js](https://nodejs.org) (made and tested with version 24)
 - Git
-- Claude Code and Codex, signed in (one of them is enough to start). Either the commands or their VS Code extensions will do.
+- Claude Code, Codex or Antigravity, signed in. One is enough to start. For Claude Code and Codex, either the commands or their VS Code extensions will do. Antigravity needs its command line program, and works in Standout on a Mac only for now.
 - Chrome, Edge or Chromium, if you want finished web pages tried out and photographed
 
 ```bash
@@ -43,7 +43,7 @@ If that port is taken, choose another one:
 PORT=4200 npm start
 ```
 
-Every build uses your own Claude and Codex accounts, and counts towards their limits.
+Claude and Codex build unless you choose otherwise, and Antigravity joins when you tick it. Every build uses your own accounts with the agents you ticked, and counts towards their limits.
 
 ## Your files
 
@@ -54,7 +54,7 @@ Every build uses your own Claude and Codex accounts, and counts towards their li
 - **The internet is your choice.** Standout asks once for each project, and you can change it at the top of the page.
 - **New packages are never installed in your project without asking.**
 
-Your code and requests do go to Anthropic and OpenAI, because Claude Code and Codex need them to work.
+Your code and requests do go to the makers of the agents you use (Anthropic, OpenAI or Google), because the agents need them to work.
 
 Conversations and finished versions are saved in `runs/`, which Git ignores.
 
