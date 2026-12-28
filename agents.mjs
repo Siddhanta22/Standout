@@ -13,6 +13,11 @@ export const AGENTS = {
     models: { best: { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', use: 'Complex coding' }, fast: { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', use: 'Everyday coding' } },
     extension: 'openai.chatgpt-', inside: `bin/${mac ? 'macos' : 'linux'}-${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}/codex`, signIn: 'login',
   },
+  antigravity: {
+    name: 'Antigravity',
+    models: { best: { id: 'gemini-4-neon', name: 'Gemini Neon', use: 'Hard problems that need deep reasoning' }, fast: { id: 'gemini-helium', name: 'Gemini Helium', use: 'Everyday coding and maintenance' } },
+    command: 'agy', home: '.gemini/bin/agy', signIn: '', // it asks you to sign in when it opens
+  },
 }
 // A pretend one for the tests, which costs nobody anything.
 if (process.env.EXTRA_BIN) AGENTS.extra = { name: 'Extra', runsAs: 'claude', models: { best: { id: 'extra-best', name: 'Extra Best', use: 'Testing' }, fast: { id: 'extra-fast', name: 'Extra Fast', use: 'Quick testing' } }, signIn: 'login' }

@@ -15,6 +15,7 @@ import { randomBytes } from 'node:crypto'
 import { AGENTS, NAMES, agentsOf } from './agents.mjs'
 import { DEMO, changedFiles, git, hasKeys, hash, leaveOut, must, snapshot } from './files.mjs'
 import { activity, ending } from './activity.mjs'
+import { answer, antigravity, conversation, tooEarly } from './antigravity.mjs'
 import { after, awake } from './awake.mjs'
 import { contenders, decide, noneOpen, settled } from './outcome.mjs'
 import { askPrompt, askSchema, readAsk } from './asking.mjs'
@@ -40,7 +41,7 @@ const pick = (name) => ['--model', modelOf(name), '--effort', EFFORT]
 const MAX_DIFF = 300_000 // characters per result
 const HOME = os.homedir()
 const RUNS = process.env.BOTH_RUNS || path.join(import.meta.dirname, 'runs')
-const PRIVATE = ['.ssh', '.aws', '.config', '.claude', '.claude.json', '.codex', '.netrc', '.npmrc'].map((p) => path.join(HOME, p))
+const PRIVATE = ['.ssh', '.aws', '.config', '.claude', '.claude.json', '.codex', '.gemini', '.netrc', '.npmrc'].map((p) => path.join(HOME, p))
 
 // ---------- 1. Running commands ----------
 
@@ -182,8 +183,28 @@ const RUNS_AS = {
     judge: ({ name, pictures, schemaFile, answerFile }) => [...codexArgs, ...attach(pictures), ...pick(name), '--web-search', 'disabled', '--sandbox', 'read-only', '--output-schema', schemaFile, '-o', answerFile, '-'],
     read: (r, answerFile) => JSON.parse(fs.readFileSync(answerFile, 'utf8')),
   },
+  antigravity: {
+    build: ({ name, bin, copy, downloads }) => antigravity('build', bin, { copy, downloads, online, model: pick(name) }),
+    quick: ({ bin, model, dir, schema }) => antigravity('quick', bin, { copy: dir, model, schema }),
+    test: ({ bin, model, dir, server }) => antigravity('test', bin, { copy: dir, model, server }),
+    judge: ({ name, bin, dir, schema }) => antigravity('judge', bin, { copy: dir, model: pick(name), schema }),
+    read: (r) => answer(r.out),
+  },
 }
 const how = (name) => RUNS_AS[AGENTS[name].runsAs ?? name]
+// Starts an agent's own program for one of those. Most only need arguments. One that needs more says so itself.
+async function start(job, name, bin, about, options) {
+  const set = await how(name)[job]({ name, bin, ...about })
+  if (Array.isArray(set)) return run(bin, set, options)
+  try {
+    const go = () => run(set.cmd, set.args, { ...options, input: set.input(options.input), extraEnv: { ...options.extraEnv, ...set.env } })
+    let r = await go()
+    if (!r.ok && tooEarly(r.out)) r = await go()
+    const id = conversation(r.out)
+    if (id) await run(...set.forget(id), { cwd: options.cwd, limit: 10_000 })
+    return r
+  } finally { set.done() }
+}
 const attach = (files) => files.flatMap((f) => ['--image', f])
 // Where an answer goes, and what it has to look like.
 function answerIn(dir, schema) {
@@ -198,7 +219,7 @@ function build(name, bin, copy, prompt, limit, shots = []) {
   fs.mkdirSync(downloads, { recursive: true })
   const more = { extraEnv: { npm_config_cache: path.join(downloads, 'npm'), TMPDIR: downloads } }
   const onLine = (line) => activity(line, real).forEach((did) => tell({ by: name, did }))
-  return run(bin, how(name).build({ name, copy: real, downloads, pictures: shots }), { cwd: copy, input: prompt, limit, agent: name, onLine, ...more })
+  return start('build', name, bin, { copy: real, downloads, pictures: shots }, { cwd: copy, input: prompt, limit, agent: name, onLine, ...more })
 }
 
 // Some projects insist on one port, which the other version may be using right now. So wait a while for it.
@@ -231,7 +252,7 @@ async function pictures(copy, outDir, label, demo, agent) {
 async function quick(name, bin, prompt, schema, dir, limit = 60_000) {
   fs.mkdirSync(dir, { recursive: true })
   const to = answerIn(dir, schema), model = ['--model', modelOf(name, 'fast'), '--effort', 'low']
-  const r = await run(bin, how(name).quick({ model, dir: fs.realpathSync(dir), ...to }), { cwd: dir, input: prompt, limit })
+  const r = await start('quick', name, bin, { model, dir: fs.realpathSync(dir), ...to }, { cwd: dir, input: prompt, limit })
   try { return how(name).read(r, to.answerFile) } catch { return null }
 }
 
@@ -252,7 +273,7 @@ function sendTester(tester, bin, app, dir, prompt, more, agent) {
   fs.mkdirSync(dir, { recursive: true })
   const q = JSON.stringify, limit = JUDGE_TIME_LIMIT, server = [path.join(import.meta.dirname, 'tester.mjs'), q({ url: app.url, dir: app.dir, internet: online, limit, ...more })]
   const model = ['--model', modelOf(tester, 'fast'), '--effort', 'low'], real = fs.realpathSync(dir)
-  return run(bin, how(tester).test({ model, dir: real, server }), { cwd: dir, input: prompt, limit, agent })
+  return start('test', tester, bin, { model, dir: real, server }, { cwd: dir, input: prompt, limit, agent })
 }
 
 // Starts a version in a spare copy, takes its pictures, and has the list tried on it.
@@ -313,11 +334,12 @@ const blind = (text) => text.replace(new RegExp(`\\b(${Object.entries(NAMES).fla
 function whyFailed(r) {
   if (r.timedOut) return 'it took too long'
   const why = (ending(r.out).problem || r.err.trim().split('\n').slice(-3).join(' ') || 'it stopped unexpectedly').slice(0, 400)
-  return SIGNED_OUT.test(why) ? 'it isn’t signed in' : why
+  return SIGNED_OUT.test(why) ? 'it isn’t signed in' : NOT_INCLUDED.test(why) ? 'your plan doesn’t include this model' : why
 }
 // Reasons that say something about the agent's account or service, not about the request.
 const SIGNED_OUT = /not logged in|run \/login|(log|sign) ?in again|invalid api key|\bunauthorized\b|\b401\b|authentication(_error| failed| required)/i
-const UNAVAILABLE = /isn’t (installed|signed in)|(usage|rate|session|weekly) limit|hit your limit|quota|credit balance|out of credits|\b(429|503|529)\b|overloaded|service unavailable|at capacity/i
+const NOT_INCLUDED = /not recognized as a known model/i
+const UNAVAILABLE = /isn’t (installed|signed in)|doesn’t include this model|(usage|rate|session|weekly) limit|hit your limit|quota|credit balance|out of credits|\b(429|503|529)\b|overloaded|service unavailable|at capacity/i
 
 // ---------- 4. Checking ----------
 
@@ -401,7 +423,7 @@ ${two ? '- difference: one short sentence on what the other version does differe
 async function judge(name, bin, prompt, dir, original, pictures, letters) {
   fs.mkdirSync(dir)
   const to = answerIn(dir, judgeSchema(letters))
-  const r = await run(bin, how(name).judge({ name, pictures, ...to }), { cwd: original, input: prompt, limit: JUDGE_TIME_LIMIT, agent: 'judges' })
+  const r = await start('judge', name, bin, { dir: fs.realpathSync(original), pictures, ...to }, { cwd: original, input: prompt, limit: JUDGE_TIME_LIMIT, agent: 'judges' })
   try {
     const answer = how(name).read(r, to.answerFile)
     if (!letters.includes(answer.winner)) throw new Error()

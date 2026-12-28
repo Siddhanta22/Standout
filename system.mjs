@@ -70,9 +70,10 @@ export const copyFolder = (from, to) => must('cp', copyArgs(from, to))
 
 // Its own command if you have one, or else the program its VS Code extension brings along.
 export function findAgent(name) {
-  const chosen = process.env[`${name.toUpperCase()}_BIN`], { extension, inside } = AGENTS[name]
+  const chosen = process.env[`${name.toUpperCase()}_BIN`], { extension, inside, command = name, home } = AGENTS[name]
   if (chosen) return fs.existsSync(chosen) ? chosen : null
-  const installed = onPath(name, safePath(process.env.PATH))
+  const own = home && path.join(os.homedir(), home) // where its installer puts it
+  const installed = onPath(command, safePath(process.env.PATH)) ?? (own && fs.existsSync(own) ? own : null)
   if (installed) return installed
   if (!extension) return null
   const root = path.join(os.homedir(), SYSTEM === 'wsl' ? '.vscode-server/extensions' : '.vscode/extensions')
@@ -139,21 +140,23 @@ export const lockedAway = (copy) => [fs.realpathSync(os.homedir()), '/Volumes', 
   .filter((p, i, all) => all.indexOf(p) === i && !(p.startsWith(`${SHARED_ROOT}/`) && `${copy}/`.startsWith(`${p}/`)))
 
 // Runs a command that can only write to one copy and can't read anything else of yours.
-// It has no internet unless you allowed it. `block` is a port on this computer it may never reach.
-export function sandboxed(copy, hidden, command, { localhost = false, internet = false, block, system = SYSTEM } = {}) {
+// It has no internet unless you allowed it. `block` is a port on this computer it may never reach, and `noLocal` means none of them.
+// `also` are more folders it may write to.
+export function sandboxed(copy, hidden, command, { localhost = false, internet = false, block, also = [], noLocal = false, system = SYSTEM } = {}) {
   const real = (p) => fs.realpathSync(p)
   const home = real(os.homedir()), tools = toolsIn(home)
   if (system === 'mac') {
     const q = JSON.stringify
     return ['/usr/bin/sandbox-exec', ['-p', `(version 1)(allow default)
     (deny file-write*)
-    (allow file-write* (subpath ${q(real(copy))}) (subpath ${q(real(os.tmpdir()))}) (subpath "/dev"))
+    (allow file-write* ${[copy, ...also, os.tmpdir()].map((p) => `(subpath ${q(real(p))})`).join(' ')} (subpath "/dev"))
     (deny file-read* ${[...lockedAway(real(copy)), ...hidden].map((p) => `(subpath ${q(p)})`).join(' ')})
     (allow file-read-metadata (subpath "/Users") (subpath ${q(home)}))
-    (allow file-read* ${[copy, ...tools].map((p) => `(subpath ${q(real(p))})`).join(' ')})
+    (allow file-read* ${[copy, ...also, ...tools].map((p) => `(subpath ${q(real(p))})`).join(' ')})
     ${internet ? '' : '(deny network*)'}
     ${localhost && !internet ? '(allow network* (local ip "localhost:*") (remote ip "localhost:*"))' : ''}
-    ${block ? `(deny network-outbound (remote ip "localhost:${Number(block)}"))` : ''}`, ...command]]
+    ${block ? `(deny network-outbound (remote ip "localhost:${Number(block)}"))` : ''}
+    ${noLocal ? '(deny network-outbound (remote ip "localhost:*"))' : ''}`, ...command]]
   }
   const temp = real(os.tmpdir())
   const hide = [home, ...hidden.filter((p) => !p.startsWith(home + path.sep)), '/run/WSL'].filter((p) => fs.existsSync(p)).map(real) // /run/WSL can start Windows programs
