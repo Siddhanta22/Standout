@@ -18,10 +18,11 @@ function h(tag, props = {}, ...children) {
   const el = document.createElement(name || 'div')
   if (classes.length) el.className = classes.join(' ')
   for (const [k, v] of Object.entries(props)) {
+    if (v === null || v === undefined) continue
     if (k.startsWith('on')) el.addEventListener(k.slice(2), v)
     else if (k === 'value') el.value = v
     else if (k in el && typeof v !== 'string') el[k] = v
-    else if (v !== null && v !== undefined) el.setAttribute(k, v)
+    else el.setAttribute(k, v)
   }
   el.append(...children.flat(9).filter((c) => c !== null && c !== undefined && c !== false))
   return el
@@ -159,8 +160,8 @@ function askUse(name) {
 }
 async function use(run, name, force) {
   const early = state.live?.id === run
-  if (early && ui.using !== name && stillBuilding().length) return askUse(name)
-  if (early) { ui.using = name; ui.stopping = true }
+  if (early && !force && ui.using !== name && stillBuilding().length) return askUse(name)
+  if (early) { ui.using = name; ui.stopping = true; ui.warn = null }
   const r = await act('use', { run, name, force })
   ui.using = null; ui.stopping = false; draw()
   if (!r) return
@@ -229,7 +230,7 @@ function versionButtons(t, name, { label = 'Use this', main = true } = {}) {
   return h('.stack', {}, h('.row', {},
     v.changed && h(`button${main ? '.main' : ''}`, { type: 'button', id: t.live ? `use-${name}` : null, onclick: () => use(t.id, name) }, label),
     openButton(t, name, main ? '' : 'link'),
-    v.changed && button('See code changes', () => showCode(t.id, name), 'link')), noteFor(`${t.id}/${name}`))
+    v.changed && button('See code changes', () => showCode(t.id, name), 'link')), t.closed?.[name] && h('p.small', {}, 'It was closed so the other version could be checked. You can open it again.'), noteFor(`${t.id}/${name}`))
 }
 
 function picture(t, name, first = '') {
@@ -492,6 +493,7 @@ function reply(t, latest) {
 function interrupted(p) {
   const left = p.names.filter((n) => !p.kept.includes(n)), list = (names) => names.map((n) => NAMES[n]).join(' and ')
   const text = !left.length ? 'Every version was finished. Only the comparison is left.' : p.kept.length ? `${list(p.kept)}’s version was finished and is kept. ${list(left)} starts again.` : 'Nothing was finished yet, so it starts again from the beginning.'
+  if (p.lost) return h('.card.stack', {}, heading('This build was interrupted'), h('p', {}, 'It builds on a version you took out. Use that one again to resume this, or just ask for something new.'))
   return h('.card.stack', {}, heading('This build was interrupted'), h('p', {}, text),
     h('.row', {}, h('button.main', { type: 'button', disabled: busy(), onclick: () => resume(p.id) }, 'Resume'), button('Edit the request', () => write(p.request), 'link')))
 }

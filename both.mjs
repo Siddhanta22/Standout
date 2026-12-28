@@ -188,6 +188,7 @@ async function openFor(agent, copy) {
   for (const until = Date.now() + 120_000; ;) {
     try { return await openCopy(copy, { internet: online, block: Number(process.env.STANDOUT_PORT) || undefined, limit: 60_000, signal: quit[agent].signal }) } catch (e) {
       if (e.message !== PORT_TAKEN || Date.now() > until || stopped.has(agent)) throw e
+      tell({ portTaken: true }) // maybe by a version you opened
       await new Promise((r) => setTimeout(r, 2000))
     }
   }
@@ -481,7 +482,7 @@ async function main() {
   for (const name of ['before', ...names]) {
     copies[name] = path.join(runDir, randomBytes(4).toString('hex')) // a random name gives nothing away
     if (name === 'before') startingPoint(project, runDir, copies.before)
-    else if ((job?.also || job?.resume) && reuse(name, runDir, copies[name], results)) continue
+    else if ((job?.also || job?.resume) && reuse(name, runDir, copies[name], results)) step(name, 'Finished')
     else if (!bins[name]) { // the others carry on
       delete copies[name]
       results[name] = { ...EMPTY(name), failed: 'it isn’t installed', unavailable: true }

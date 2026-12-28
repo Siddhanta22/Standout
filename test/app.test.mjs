@@ -164,6 +164,73 @@ test('a finished version can be looked at and used while the other still builds'
   assert.equal((await t.post('undo')).state.used, null)
 })
 
+test('using a version early stops nothing until your own edits are safe', async () => {
+  const t = await app()
+  await t.post('build', { request: 'SLOW-codex' })
+  const { live } = await t.until((x) => x.steps?.claude === 'Finished')
+  fs.writeFileSync(path.join(t.project, 'readme.txt'), 'my edit')
+  const r = await t.post('use', { run: live.id, name: 'claude' })
+  assert.deepEqual([r.conflicts, r.state.live?.steps.codex, t.read('made.txt')], [['readme.txt'], 'Building', null])
+  const s = (await t.post('use', { run: live.id, name: 'claude', force: true })).state
+  assert.deepEqual([s.live, s.used], [null, 'claude'])
+})
+
+test('Resume isn’t offered for a request you replaced, or one built on something you undid', async () => {
+  const t = await app(), cutOff = async (request) => {
+    fs.rmSync(path.join(t.home, 'paused'), { force: true })
+    await t.post('build', { request })
+    await t.until((x) => x.steps?.claude === 'Building' && fs.existsSync(path.join(t.home, 'paused')))
+    t.child.kill('SIGKILL'); await t.start()
+    return (await t.until((x) => x.paused)).paused
+  }
+  assert.ok(await cutOff('PAUSE-claude'))
+  await t.post('build', { request: 'SLOW-claude' })
+  assert.equal((await t.post('cancel')).state.paused, undefined) // the first one was given up for this
+  await t.build('first')
+  await t.post('use', { name: 'claude' })
+  const { id } = await cutOff('SECOND PAUSE-claude')
+  assert.equal((await t.post('undo')).status, 200)
+  assert.equal((await t.state()).paused.lost, true)
+  assert.equal((await t.post('resume', { run: id })).status, 409)
+})
+
+test('a build that was cut off while copying still keeps the earlier version', async () => {
+  const t = await app()
+  await t.post('who', { who: 'claude' })
+  await t.build('do it')
+  await t.post('also')
+  await t.until((x) => x.live)
+  t.child.kill('SIGKILL'); await t.start()
+  const { paused } = await t.until((x) => x.paused)
+  fs.rmSync(path.join(t.root, 'runs', paused.id, 'begun.json'), { force: true }) // as if it was still copying
+  await t.post('resume', { run: paused.id })
+  await t.until((x) => x.steps?.claude === 'Finished')
+  assert.equal((await t.until((x) => !x.live)).outcome.kind, 'best')
+})
+
+test('opening a version early doesn’t keep the port the other one needs', async () => {
+  const t = await app()
+  await t.post('build', { request: 'SERVER TRY FIXEDPORT-39642 LATE-codex' })
+  const { live } = await t.until((x) => x.steps?.claude === 'Finished')
+  assert.equal((await t.post('open', { run: live.id, name: 'claude' })).status, 200)
+  const s = await t.until((x) => !x.live)
+  assert.deepEqual(s.versions.codex.tried.map((x) => x.worked), ['yes', 'yes'])
+})
+
+test('a second Standout doesn’t take a running build for an interrupted one', async () => {
+  const t = await app()
+  await t.build('do it')
+  await t.post('build', { request: 'SLOW-claude' })
+  await t.until((x) => x.steps?.claude === 'Building')
+  const first = t.child, url = t.url
+  await t.start()
+  const s = await t.state()
+  assert.deepEqual([s.paused, s.chats.length, s.chats[0].paused], [null, 1, undefined])
+  assert.equal((await t.post('delete', { id: s.chat })).status, 409)
+  first.kill('SIGKILL')
+  assert.ok((await t.until((x) => x.paused)).paused)
+})
+
 test('using a version while they are being compared skips the comparison', async () => {
   const t = await app()
   await t.post('build', { request: 'SLOW-judges' })
@@ -204,7 +271,7 @@ test('an interrupted build waits for Resume, and keeps what was finished', async
   await t.post('build', { request: 'PAUSE-codex COUNT' })
   await t.until((x) => x.steps?.claude === 'Finished' && x.steps.codex === 'Building')
   t.child.kill('SIGKILL'); await t.start()
-  let s = await t.state()
+  let s = await t.until((x) => x.paused)
   assert.deepEqual([s.screen, s.live, s.building, s.paused.request, s.paused.kept, s.chats[0].paused], ['chat', null, null, 'PAUSE-codex COUNT', ['claude'], true])
   await new Promise((r) => setTimeout(r, 1000))
   assert.deepEqual([(await t.state()).live, builds()], [null, ['claude', 'codex']]) // never by itself
@@ -222,7 +289,7 @@ test('a comparison that was interrupted is picked up again, or replaced by what 
   await t.post('build', { request: 'PAUSE-judges COUNT' })
   await t.until((x) => x.live?.judging && ['claude', 'codex'].every((n) => fs.existsSync(path.join(t.home, `paused-${n}`))))
   t.child.kill('SIGKILL'); await t.start()
-  let s = await t.state()
+  let s = await t.until((x) => x.paused)
   assert.deepEqual([s.turns.length, s.paused.kept.sort()], [0, ['claude', 'codex']])
   const run = s.paused.id
   await t.post('fresh')
@@ -235,7 +302,7 @@ test('a comparison that was interrupted is picked up again, or replaced by what 
   await t.post('build', { request: 'PAUSE-claude' })
   await t.until((x) => x.steps?.claude === 'Building')
   t.child.kill('SIGKILL'); await t.start()
-  assert.ok((await t.state()).paused)
+  await t.until((x) => x.paused)
   s = await t.build('something else')
   assert.deepEqual([s.paused, s.turns.map((x) => x.request)], [null, ['PAUSE-judges COUNT', 'something else']])
   assert.equal((await t.post('delete', { id: s.chat })).state.chats.length, 0)
