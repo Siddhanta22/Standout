@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { findPostgres, needsPostgres, notSetUp, readSettings, settingsPrompt, startPostgres } from '../database.mjs'
+import { onlyLooks } from '../files.mjs'
 
 const folder = (files) => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'standout-needs-')))
@@ -41,4 +42,10 @@ test('a throwaway Postgres works, can’t get out, and leaves nothing behind', {
   } finally { await db.close(); fs.rmSync(escape, { force: true }) }
   assert.deepEqual(fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith(`standout-db-${process.pid}-`)), [])
   assert.notEqual(ask('select 1').status, 0)
+})
+
+test('styles, pictures and documents can’t break tests, but anything else can', () => {
+  assert.ok(onlyLooks(['app/style.css', 'logo.svg', 'README.md']))
+  for (const f of ['page.html', 'app.jsx', 'requirements.txt', 'theme.json']) assert.ok(!onlyLooks(['style.css', f]), f)
+  assert.ok(!onlyLooks([]))
 })

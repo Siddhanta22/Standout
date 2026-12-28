@@ -13,7 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { AGENTS, NAMES, agentsOf } from './agents.mjs'
-import { DEMO, changedFiles, git, hasKeys, hash, leaveOut, must, snapshot } from './files.mjs'
+import { DEMO, changedFiles, git, hasKeys, hash, leaveOut, must, onlyLooks, snapshot } from './files.mjs'
 import { activity, ending } from './activity.mjs'
 import { answer, antigravity, conversation, tooEarly } from './antigravity.mjs'
 import { after, awake } from './awake.mjs'
@@ -402,7 +402,7 @@ function scriptsIn(copy) {
 // `how` says how the tests run, for projects without an npm test script.
 let cache = null
 process.on('exit', () => cache && fs.rmSync(cache, { recursive: true, force: true, maxRetries: 3 }))
-async function check(copy, agent, how) {
+async function check(copy, agent, how, tests = true) {
   const scripts = scriptsIn(copy)
   cache ??= fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-cache-${process.pid}-`))
   let db = null
@@ -428,6 +428,7 @@ async function check(copy, agent, how) {
       if (needs) results.buildWhy = `it needs ${needs}`
       if (!r.ok) results.buildOutput = (r.out + r.err).slice(-1500)
     }
+    if (!tests) return scripts.test || how.test ? { ...results, test: 'skipped', testWhy: 'only styles, pictures or documents changed' } : results
     if (scripts.test) return { ...results, ...await tested(['npm', 'run', 'test'], true) }
     if (!how.test) return results
     const ready = !how.setup || (online && (await go('sh', '-c', how.setup)).ok)
@@ -603,9 +604,10 @@ async function main() {
   if (job?.added) testers.sort((a, b) => (a === job.added) - (b === job.added))
   fs.writeFileSync(path.join(runDir, 'begun.json'), JSON.stringify({ before: copies.before, testers })) // from here on it can be resumed
   // In a spare copy, so what the checks leave behind isn't taken for the agent's work.
-  const checkCopy = async (name, plan) => {
+  const looks = {} // the versions that only changed those
+  const checkCopy = async (name, plan, tests = true) => {
     const spare = work(`check-${name}`)
-    try { copyFolder(copies[name], spare); return await check(spare, name, await howTested(copies[name], plan, bins, path.join(runDir, `tests-${name}`))) } finally { tidy(`check-${name}`) }
+    try { copyFolder(copies[name], spare); return await check(spare, name, tests ? await howTested(copies[name], plan, bins, path.join(runDir, `tests-${name}`)) : plan, tests) } finally { tidy(`check-${name}`) }
   }
   let beforeChecks = null
   if (names.length > 1) { // in a copy of its own, so what the checks leave behind never reaches an agent or a judge
@@ -628,8 +630,9 @@ async function main() {
       results[name] = { failed, unavailable: !!failed && !stopped.has(name) && !r.timedOut && UNAVAILABLE.test(failed), diff, note, start, demo, model: `${modelOf(name)}, ${EFFORT}`, minutes, checks: {}, shots: [], files: failed ? 0 : changedFiles(gitDir, copies[name]).length }
       if (!failed) {
         git(gitDir, copies[name], 'commit', '-qm', 'finished', '--allow-empty', '--no-verify')
+        looks[name] = onlyLooks(changedFiles(gitDir, copies[name]).map((f) => f.path))
         step(name, 'Checking that it works')
-        const [checks, tryResult] = await Promise.all([checkCopy(name, await planned), diff ? tryOut(name, copies[name], await planned, { bins, project, request, note, demo, runDir, original: copies.before, testers }) : null])
+        const [checks, tryResult] = await Promise.all([checkCopy(name, await planned, !looks[name]), diff ? tryOut(name, copies[name], await planned, { bins, project, request, note, demo, runDir, original: copies.before, testers }) : null])
         Object.assign(results[name], { checks, ...tryResult })
       }
     } catch (e) { // one agent's trouble must not cost you the others' work
@@ -643,6 +646,9 @@ async function main() {
   }))
   for (const n of names) { const r = results[n]; delete results[n]; results[n] = r } // the same order every time, whoever finished first
   const finished = Object.keys(results).filter((n) => !results[n].failed)
+  // If another version changed more than that, all of them get the tests, so they can be compared.
+  const skipped = finished.filter((n) => results[n].checks.test === 'skipped')
+  if (finished.some((n) => results[n].diff && !looks[n] && results[n].checks.test !== 'skipped')) await Promise.all(skipped.map(async (n) => { try { results[n].checks = await checkCopy(n, await planned); keep(runDir, n, copies[n], results[n]) } catch {} }))
   const before = finished.length > 1 ? await beforeChecks : {}
   const save = (extra) => fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify({ request, project, level, copies, before, results: Object.fromEntries(names.map((n) => [n, results[n]])), outcome: decide(results, extra.verdicts, before), ...extra }, null, 2))
 

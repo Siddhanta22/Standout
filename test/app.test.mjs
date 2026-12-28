@@ -568,6 +568,17 @@ test('without Postgres on this computer, a version that needs it says so', async
   assert.deepEqual([claude.test, claude.testWhy, claude.tried[0].worked, claude.tried[0].saw], ['unchecked', 'they need a database', 'unsure', 'It needs a database.'])
 })
 
+test('tests are skipped when every version only changed how things look', async () => {
+  const t = await app()
+  fs.writeFileSync(path.join(t.project, 'package.json'), JSON.stringify({ scripts: { test: 'exit 0' } }))
+  const tested = async () => { const { claude, codex } = (await t.state()).versions; return [claude.test, codex.test] }
+  await t.build('STYLES-all')
+  assert.deepEqual(await tested(), ['skipped', 'skipped'])
+  await t.post('fresh')
+  await t.build('STYLES-claude')
+  assert.deepEqual(await tested(), ['passed', 'passed']) // the other one changed more, so both have to show they still work
+})
+
 test('side by side, both pictures show the same moment', async () => {
   const t = await app()
   await t.build('SERVER TRY')

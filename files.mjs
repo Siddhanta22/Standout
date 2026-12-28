@@ -12,6 +12,9 @@ export function must(cmd, args, options = {}) {
   return r.stdout
 }
 
+// Changes that can't break a project's tests: only styles, pictures, fonts or documents.
+export const onlyLooks = (paths) => paths.length > 0 && paths.every((p) => /\.(css|s[ac]ss|less|styl|png|jpe?g|gif|webp|avif|ico|svg|woff2?|ttf|otf|md)$/i.test(p))
+
 // Your own Git settings, such as signing commits or running hooks, don't apply to our private bookkeeping.
 const OURS = ['user.name=both', 'user.email=both@localhost', 'commit.gpgSign=false', 'tag.gpgSign=false', 'core.hooksPath=/dev/null', 'color.ui=false'].flatMap((s) => ['-c', s])
 
