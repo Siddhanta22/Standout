@@ -563,7 +563,7 @@ const server = http.createServer(async (req, res) => {
       return send(200, fileDiff(gitDir, copy, file))
     }
     if (url.pathname === '/agents.js') return send(200, forPage(), TYPES['.js'])
-    const page = { '/': 'index.html', '/app.js': 'app.js', '/kinds.js': 'kinds.js', '/style.css': 'style.css', '/antigravity.svg': 'antigravity.svg' }[url.pathname]
+    const page = { '/': 'index.html', '/app.js': 'app.js', '/kinds.js': 'kinds.js', '/style.css': 'style.css' }[url.pathname]
     if (!page) throw new Problem('Not found.', 404)
     send(200, fs.readFileSync(path.join(HERE, 'app', page)), `${TYPES[path.extname(page)]}; charset=utf-8`)
   } catch (e) {

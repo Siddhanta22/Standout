@@ -70,23 +70,21 @@ input { min-height: 44px; border: 1px solid var(--edge); border-radius: 10px; pa
 .thumb button::before { content: ''; position: absolute; inset: -9px; }
 .dropping .composer { outline: 3px dashed var(--chosen); outline-offset: 2px; }
 .said { max-width: 560px; font-weight: 600; }
-.logo-of { display: inline-flex; flex: none; }
-.coins { display: inline-flex; flex: none; }
-.coins:has(> * + *) .logo-of { width: 26px; height: 26px; place-items: center; place-content: center; border-radius: 50%; background: #fff; border: 1px solid var(--line); }
-.coins > * + * { margin-left: -7px; }
+.face { display: inline-flex; flex: none; }
+.faces { display: inline-flex; flex: none; gap: 3px; }
 .who { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
 .picker { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 0 10px; background: none; border: 0; max-width: 280px; font-size: 14px; font-weight: 500; color: var(--soft); }
 
-.picker > span:not(.coins) { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.picker > span:not(.faces) { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .picker svg { flex: none; }
 .picker:hover { background: var(--shade); color: var(--ink); }
 .picker[aria-expanded=true] { background: var(--shade); color: var(--ink); }
-.picker[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
-.circles { position: relative; isolation: isolate; width: 64px; height: 34px; flex: none; }
-.circles > span { position: absolute; top: 0; left: 15px; width: 34px; height: 34px; display: grid; place-items: center; background: #fff; border: 1px solid var(--line); border-radius: 50%; mix-blend-mode: multiply; /* they melt into one mark as they cross */ animation: across calc(var(--round) / 2) cubic-bezier(.37, 0, .63, 1) infinite alternate, forth calc(var(--round) / 2) cubic-bezier(.37, 0, .63, 1) infinite alternate; }
-.circles > .alone { animation: none; }
-@keyframes across { from { translate: calc(var(--reach) * -1); } to { translate: var(--reach); } }
-@keyframes forth { from { scale: .82; opacity: .6; } to { scale: 1; opacity: 1; } }
+.picker[aria-expanded=true] > svg:last-child { transform: rotate(180deg); }
+.cast { display: inline-flex; gap: 5px; flex: none; }
+.cast > span { display: inline-flex; animation: hop 1.8s infinite var(--hop); } .cast .eyes { transform-box: fill-box; transform-origin: center; animation: blink 5.2s infinite var(--blink); }
+.cast > .still { animation: none; }
+@keyframes hop { 0%, 34%, 100% { translate: 0; animation-timing-function: cubic-bezier(.2, .7, .3, 1); } 14% { translate: 0 -6px; animation-timing-function: cubic-bezier(.6, 0, .8, .4); } 26% { translate: 0; } }
+@keyframes blink { 0%, 95%, 100% { scale: 1; } 97.5% { scale: 1 .1; } }
 .forward { position: relative; display: inline-block; width: 18px; height: 18px; } .forward > span { position: absolute; inset: 0; }
 .forward > span:not(:last-child) { animation: slip .9s cubic-bezier(.16, 1, .3, 1) var(--passed) both; }
 .forward > :last-child { animation: forward 1.1s cubic-bezier(.16, 1, .3, 1) var(--passed) both; }
@@ -152,8 +150,8 @@ button.where span { overflow: hidden; text-overflow: ellipsis; white-space: nowr
 .feed { max-height: 280px; overflow: auto; padding: 12px 14px; background: var(--mist); border-radius: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 15px; line-height: 1.45; }
 .did { display: flex; gap: 12px; } .did .time { flex: 0 0 40px; font-size: 13px; line-height: 22px; }
 .did p { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; } .did code { font-size: 13px; } .stage p { font-weight: 600; }
-@media (prefers-reduced-motion: reduce) { .pick { transition: none; } .word.fresh, .circles > span, .forward > span { animation: none; } .circles > span { translate: calc(var(--at) * var(--reach)); } .forward > span:not(:last-child) { display: none; } .stages .now::after { animation: none; transform: translateX(-50%); } }
-@media (max-width: 480px) { .tools { gap: 0; } .tools .picker > span + svg { display: none; } .tools .picker { padding: 0 8px; } .tools .main { margin-left: 6px; padding: 0 14px; } #pick-agents:has(.coins > * + *) > span:not(.coins) { display: none; } } /* the logos say who builds it */
+@media (prefers-reduced-motion: reduce) { .pick { transition: none; } .word.fresh, .cast > span, .cast .eyes, .forward > span { animation: none; } .forward > span:not(:last-child) { display: none; } .stages .now::after { animation: none; transform: translateX(-50%); } }
+@media (max-width: 480px) { .tools { gap: 0; } .tools .picker > span + svg { display: none; } .tools .picker { padding: 0 8px; } .tools .main { margin-left: 6px; padding: 0 14px; } #pick-agents:has(.faces > * + *) > span:not(.faces) { display: none; } } /* the characters say who builds it */
 .asking { scroll-margin-bottom: 210px; border-top: 1px solid var(--line); padding-top: 14px; }
 .packages { padding: 14px 16px; background: var(--mist); border-radius: 12px; gap: 10px; }
 .tried { list-style: none; padding: 0; gap: 6px; font-size: 14px; }

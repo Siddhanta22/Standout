@@ -62,14 +62,16 @@ const button = (label, onclick, kind = '') => h(`button${kind && `.${kind}`}`, {
 const title = (text) => h('h1', { tabindex: '-1' }, text)
 const working = () => !!state.live && !state.live.error
 const busy = () => working() || !!state.building // only one request is built at a time
-// Each maker's own logo, from its VS Code extension, so you can tell at a glance whose version it is.
-const LOGOS = {
-  claude: '<path fill="#d97757" stroke="none" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/>',
-  codex: '<path fill="currentColor" stroke="none" d="M13.795 23.856q-1.188 0-2.256-.448a6.1 6.1 0 0 1-1.9-1.247 5.8 5.8 0 0 1-1.875.306 5.8 5.8 0 0 1-2.944-.777 6.1 6.1 0 0 1-2.184-2.12q-.807-1.34-.808-2.99 0-.682.19-1.482a6.3 6.3 0 0 1-1.472-2.002 5.76 5.76 0 0 1 .024-4.85q.546-1.177 1.52-2.024a5.5 5.5 0 0 1 2.303-1.2A5.55 5.55 0 0 1 5.485 2.62 6.06 6.06 0 0 1 7.575.925 5.85 5.85 0 0 1 10.21.313q1.187 0 2.255.447a6.1 6.1 0 0 1 1.9 1.248 5.8 5.8 0 0 1 1.875-.306q1.59 0 2.944.776a5.9 5.9 0 0 1 2.16 2.12q.832 1.34.832 2.99 0 .682-.19 1.483a6.2 6.2 0 0 1 1.472 2.024q.522 1.13.522 2.378 0 1.272-.546 2.449a6.1 6.1 0 0 1-1.543 2.048 5.45 5.45 0 0 1-2.28 1.177 5.4 5.4 0 0 1-1.115 2.402 5.8 5.8 0 0 1-2.066 1.695 5.85 5.85 0 0 1-2.635.612M7.93 20.913q1.188 0 2.066-.495l4.463-2.542a.52.52 0 0 0 .238-.448v-2.024L8.95 18.676a.97.97 0 0 1-1.044 0L3.419 16.11a.7.7 0 0 1-.024.165v.282q0 1.201.57 2.213.594.99 1.639 1.554 1.044.59 2.326.589m.238-3.838q.143.07.26.07a.46.46 0 0 0 .238-.07l1.781-1.012-5.722-3.296q-.522-.306-.522-.918v-5.11a4.27 4.27 0 0 0-1.9 1.602 4.13 4.13 0 0 0-.712 2.354q0 1.155.594 2.213.593 1.06 1.543 1.601zm5.627 5.227q1.258 0 2.279-.565a4.25 4.25 0 0 0 1.614-1.554q.594-.99.594-2.213v-5.085q0-.283-.237-.424l-1.805-1.036v6.568q0 .613-.522.919l-4.487 2.566q1.163.825 2.564.824m.902-8.617v-3.202l-2.683-1.507-2.707 1.507v3.202l2.707 1.507zm-6.933-7.51q0-.612.522-.918l4.488-2.567a4.34 4.34 0 0 0-2.564-.824q-1.26 0-2.28.565a4.25 4.25 0 0 0-1.614 1.554q-.57.99-.57 2.213v5.062q0 .283.237.447l1.781 1.036zm12.061 11.253a4.13 4.13 0 0 0 1.876-1.6 4.2 4.2 0 0 0 .712-2.355q0-1.154-.593-2.213-.594-1.06-1.544-1.6l-4.44-2.543q-.142-.095-.26-.071a.46.46 0 0 0-.238.07l-1.78.99 5.745 3.319q.26.141.38.377a.9.9 0 0 1 .142.518zm-4.772-11.96q.522-.33 1.045 0l4.51 2.614v-.424q0-1.13-.57-2.142a4.1 4.1 0 0 0-1.59-1.648q-1.02-.613-2.374-.613-1.187 0-2.066.495L9.545 6.292a.52.52 0 0 0-.238.448v2.025z"/>',
+// Standout's own cast: one little character per agent, so you can tell at a glance whose version it is.
+// These are never the makers' logos, which need their permission: only the colour hints at the maker. Each has its own outline, so colour isn't the only clue.
+const CAST = {
+  claude: ['#d97757', '<circle cx="12" cy="12" r="10.5"/>', 11],
+  codex: ['#fff', '<rect x="2.8" y="2.8" width="18.4" height="18.4" rx="5" stroke="#0d0d0d" stroke-width="1.8"/>', 11, '#0d0d0d'],
+  antigravity: ['#3186ff', '<rect x="3.6" y="3.6" width="16.8" height="16.8" rx="4.2" transform="rotate(45 12 12)"/>', 11.5],
 }
-const PICTURES = { antigravity: '/antigravity.svg' } // its colours run into each other, which a single shape can't show. From its website
-const logo = (n, size = 18) => h('span.logo-of', { 'aria-hidden': 'true' }, PICTURES[n] ? h('img', { src: PICTURES[n], alt: '', width: size, height: size }) : LOGOS[n] ? svg(LOGOS[n], size) : h('b', { style: `font-size:${size * 0.7}px` }, NAMES[n][0]))
-const who = (n, text) => h('span.who', {}, logo(n), text)
+const UNKNOWN = ['#545b74', '<path d="M2 19v-7a10 10 0 0 1 20 0v7a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z"/>', 12]
+const face = (n, size = 18) => { const [colour, body, eyes, look = '#fff'] = CAST[n] ?? UNKNOWN; return h('span.face', { 'aria-hidden': 'true' }, svg(`<g fill="${colour}" stroke="none">${body}</g><g class="eyes" fill="${look}" stroke="none"><ellipse cx="8.7" cy="${eyes}" rx="1.7" ry="2.5"/><ellipse cx="15.3" cy="${eyes}" rx="1.7" ry="2.5"/></g>`, size)) }
+const who = (n, text) => h('span.who', {}, face(n), text)
 const asked = (x) => [!x.added && attachments(sentWith(x)), h('p.asked', { tabindex: '0', 'aria-label': 'Your request' }, x.added ? `Have ${NAMES[x.added]} try it too` : x.request), !x.added && x.asked && [h('p.said', {}, x.asked.question), h('p.asked', {}, x.asked.answer)]]
 const toggle = (list, id) => { ui[list] = ui[list].includes(id) ? ui[list].filter((x) => x !== id) : [...ui[list], id]; draw() }
 
@@ -484,7 +486,7 @@ function composer(first) {
     h('.tools', {},
       h('input', { id: 'files', type: 'file', multiple: true, hidden: true, onchange: (e) => addFiles([...e.target.files]) }),
       h('button.picker.attach', { type: 'button', id: 'add-files', 'aria-label': 'Add files', title: 'Add files', onclick: () => document.getElementById('files').click() }, svg(ICONS.clip, 20)),
-      picker('agents', coins(by), crew(by)),
+      picker('agents', faces(by), crew(by)),
       picker('models', null, by.length > 1 ? LEVELS[state.level] : AGENTS[by[0]].models[state.level].name),
       h('button.main', { type: 'submit', disabled: busy() }, first ? 'Build it' : 'Send')))
 }
@@ -546,23 +548,20 @@ function confirmCancel(live) {
       h(`button${done.length ? '' : '.main'}`, { type: 'button', id: 'keep-building', onclick: keepBuilding }, 'Keep building'), button('Stop it', cancel)))
 }
 
-// The logos circle a small stage, passing in front of each other, and draw closer as the work gets done.
-// Anyone who stopped has left it. Tied to the clock, so a redraw never restarts it.
-const ROUND = 2000 // quick, so the wait doesn't feel slow
+// The cast waits in a row and takes turns to hop. Whoever is done stands still, and whoever stopped has left.
+// Tied to the clock, so a redraw never restarts it.
+const HOP = 1800, BLINK = 5200
 function stage(live, at) {
   const on = live.names.filter((n) => live.judging || !['Stopped', 'Not available'].includes(live.steps[n]))
-  const done = on.reduce((sum, n) => sum + at(n), 0) / (on.length * 5 || 1)
-  return h('.circles', { 'aria-hidden': 'true', style: `--round:${ROUND}ms;--reach:${live.judging ? 9 : Math.round(15 - done * 5)}px` }, on.map((n, i) => {
-    const since = (Date.now() + (i * ROUND) / on.length) % ROUND
-    return h(`span${on.length > 1 ? '' : '.alone'}`, { style: `--at:${on.length > 1 ? (i / (on.length - 1)) * 2 - 1 : 0};animation-delay:-${since}ms,-${since + ROUND / 4}ms` }, logo(n, 18))
-  }))
+  return h('span.cast', { 'aria-hidden': 'true' }, on.map((n, i) => h(`span${!live.judging && at(n) >= 4 ? '.still' : ''}`,
+    { style: `--hop:-${(Date.now() + HOP - i * 220) % HOP}ms;--blink:-${(Date.now() + i * 1700) % BLINK}ms` }, face(n, 22))))
 }
 // The one that was picked steps forward and the others slip behind it, once, when the result arrives.
 let arrived = {}
 function steppingForward(t, name) {
   const passed = Date.now() - arrived.at, rest = Object.keys(t.versions).filter((n) => n !== name && !t.versions[n].failed)
-  if (arrived.id !== t.id || passed > 1500 || !rest.length || !['best', 'near'].includes(t.outcome.kind)) return logo(name)
-  return h('span.forward', { 'aria-hidden': 'true', style: `--passed:-${passed}ms` }, rest.map((n, i) => h('span', { style: `--from:${-18 - i * 10}px` }, logo(n))), h('span', {}, logo(name)))
+  if (arrived.id !== t.id || passed > 1500 || !rest.length || !['best', 'near'].includes(t.outcome.kind)) return face(name)
+  return h('span.forward', { 'aria-hidden': 'true', style: `--passed:-${passed}ms` }, rest.map((n, i) => h('span', { style: `--from:${-18 - i * 10}px` }, face(n))), h('span', {}, face(name)))
 }
 
 function progress(live) {
@@ -734,7 +733,7 @@ const ICONS = {
   mark: '<circle cx="12" cy="12" r="12" fill="#fff" stroke="none"/><path d="m7 12.5 3.4 3.4L17 9" stroke="#1b6b52" stroke-width="2.8"/>',
 }
 // A button that opens a panel under the request box.
-const coins = (names) => h('span.coins', { 'aria-hidden': 'true' }, names.map((n) => logo(n)))
+const faces = (names) => h('span.faces', { 'aria-hidden': 'true' }, names.map((n) => face(n)))
 const picker = (panel, icon, label) => h('button.picker', { type: 'button', 'aria-label': `${{ agents: 'Who builds it', models: 'Model' }[panel]}: ${label}`, 'aria-expanded': String(ui.panel === panel), id: `pick-${panel}`, onclick: () => { ui.panel = ui.panel === panel ? null : panel; draw() } }, icon, h('span', {}, label), svg(ICONS.down, 16))
 
 function top() {
@@ -765,15 +764,15 @@ const panels = {
       else if (names[e.key - 1] && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); changeThis(names[e.key - 1]) }
     } }, h('.row.between', {}, h('h2', {}, 'Which version should change?'), button('Close', closePanel, 'link')),
       h('.levels', { role: 'group', 'aria-label': 'Which version should change?' }, names.map((n, i) => h('button', { type: 'button', id: `which-${i + 1}`, onclick: () => changeThis(n) },
-        h('b', {}, h('span.soft', {}, String(i + 1)), coins([n]), `${NAMES[n]}’s version`), n === suggested && !crashed(t, n) && h('span.small', {}, marked(t.outcome.kind === 'near' ? 'Suggested' : 'Recommended')), crashed(t, n) && h('span.small.soft', {}, 'Needs a fix before it opens')))),
+        h('b', {}, h('span.soft', {}, String(i + 1)), faces([n]), `${NAMES[n]}’s version`), n === suggested && !crashed(t, n) && h('span.small', {}, marked(t.outcome.kind === 'near' ? 'Suggested' : 'Recommended')), crashed(t, n) && h('span.small.soft', {}, 'Needs a fix before it opens')))),
       h('p.small.soft', {}, names.length > 2 ? 'The others stay as they are.' : 'The other version stays as it is.', h('span.wide', {}, ' Press Esc to go back.')))
   },
-  models: () => { const by = state.who, one = by.length === 1 && by[0]; return panel(one ? `${NAMES[one]}’s model` : 'Models', choice('Model', Object.entries(LEVELS).map(([k, name]) => [k, name, one ? AGENTS[one].models[k].use : USES[k], by.map((n) => h('span.model', {}, coins([n]), AGENTS[n].models[k].name))]), state.level, (level) => pick('level', { level }))) },
+  models: () => { const by = state.who, one = by.length === 1 && by[0]; return panel(one ? `${NAMES[one]}’s model` : 'Models', choice('Model', Object.entries(LEVELS).map(([k, name]) => [k, name, one ? AGENTS[one].models[k].use : USES[k], by.map((n) => h('span.model', {}, faces([n]), AGENTS[n].models[k].name))]), state.level, (level) => pick('level', { level }))) },
   // Tick as many as you like. It stays open, so you can tick more than one.
   agents: () => {
     const by = ui.change ? [ui.change.name] : state.who
     return panel('Who builds it', h('.levels', { role: 'group', 'aria-label': 'Who builds it' }, ALL.map((n) => h('button.tickable', { type: 'button', role: 'checkbox', id: `who-${n}`, 'aria-checked': String(by.includes(n)), onclick: () => tickAgent(n, by) },
-      h('b', {}, h('span.box', { 'aria-hidden': 'true' }, by.includes(n) && svg(ICONS.tick, 14)), coins([n]), NAMES[n]), h('span.small.soft', {}, AGENTS[n].models[state.level].name)))),
+      h('b', {}, h('span.box', { 'aria-hidden': 'true' }, by.includes(n) && svg(ICONS.tick, 14)), faces([n]), NAMES[n]), h('span.small.soft', {}, AGENTS[n].models[state.level].name)))),
       h('p.small.soft', {}, by.length > 1 ? 'Each builds its own version, and you get the best one. Every extra agent uses more of your subscriptions.' : `Only ${NAMES[by[0]]} builds it. Tick another to get the best of several versions.`))
   },
 }
