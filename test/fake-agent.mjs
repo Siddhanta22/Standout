@@ -16,6 +16,11 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   const answer = { vague: says('VAGUE'), question: 'What’s the website for?', example: 'my bakery' }
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
   else console.log(JSON.stringify({ structured_output: answer }))
+} else if (prompt.includes('This project needs a Postgres database to run')) {
+  fs.appendFileSync(`${process.env.HOME}/settings-asked`, `${me}\n`)
+  const answer = { settings: [{ name: 'SHOP_DB_PORT', value: '{port}' }, { name: 'PATH', value: '/nowhere' }], databases: [], prepare: 'echo ready > prepared.txt' }
+  if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
+  else console.log(JSON.stringify({ structured_output: answer }))
 } else if (prompt.includes('<project_files>')) {
   const answer = { visible: !says('NOSCREEN'), tries: says('TRY') ? ['Someone sees the page'] : [], setup: '', test: says('OTHERTEST') ? 'grep -q claude made.txt' : says('NOTOOL') ? 'nosuchtool test' : '' }
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
@@ -53,6 +58,7 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   }
   if (says('MATCH')) fs.writeFileSync('made.txt', 'the same for everyone\n')
   else if (says('REBUILD')) fs.writeFileSync('second.txt', fs.existsSync('dist') ? 'leftovers' : 'no leftovers')
+  else if (says(`STYLES-${me}`) || says('STYLES-all')) fs.writeFileSync('style.css', `h1 { color: red } /* ${me} */`)
   else if (says('SECOND')) fs.writeFileSync('second.txt', `second by ${me}\n`)
   else if (!says('NOTHING')) { fs.writeFileSync('made.txt', `<b>by ${me}</b>\n`); fs.writeFileSync('readme.txt', `line one\nedited by ${me}\n`) }
   if (says('SCRIPTS')) fs.writeFileSync('package.json', JSON.stringify({ scripts: { build: 'mkdir -p dist && echo built > dist/out.js' } }))
@@ -66,6 +72,11 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   const db = /YOURDATA-(\d+)/.exec(request)?.[1] // needs something already running on this computer
   if (db && says('SERVER')) fs.writeFileSync('server.js', `const fail = (e) => { console.error(e.message); ${says('STOPS') ? 'process.exit(1)' : ''} }; require('net').connect(${db}, '127.0.0.1').on('error', fail).on('connect', () => console.log('got in'))\n${fs.readFileSync('server.js', 'utf8')}`)
   if (db && says('DBTESTS')) fs.writeFileSync('package.json', JSON.stringify({ scripts: { start: 'node server.js', build: 'node server.js', test: 'node server.js' } }))
+  if (says('POSTGRES')) { // says hello the way Postgres clients do, and only goes on if it's answered
+    const hello = `const s = require('net').connect(process.env.SHOP_DB_PORT || 5432, '127.0.0.1', () => { const b = Buffer.from('user\\0standout\\0database\\0standout\\0\\0'), h = Buffer.alloc(8); h.writeInt32BE(b.length + 8, 0); h.writeInt32BE(196608, 4); s.write(Buffer.concat([h, b])) }).on('error', (e) => { console.error(e.message); process.exitCode = 1; ${says('STOPS') ? 'process.exit(1)' : ''} }).on('data', (d) => { s.destroy(); if (d[0] !== 82 || !require('fs').existsSync('prepared.txt')) { console.error('not set up'); process.exit(1) } console.log('postgres answered') })\n`
+    fs.writeFileSync('test.js', hello); if (says('SERVER')) fs.writeFileSync('server.js', hello + fs.readFileSync('server.js', 'utf8'))
+    fs.writeFileSync('package.json', JSON.stringify({ scripts: { ...(says('SERVER') && { start: 'node server.js' }), test: 'node test.js' } }))
+  }
   if (says('BARESERVER')) fs.rmSync('package.json')
   if (says('BUILDFIRST')) {
     fs.writeFileSync('server.js', `const page = require('fs').readFileSync('dist/index.html'); require('http').createServer((q, s) => s.setHeader('content-type', 'text/html').end(page)).listen(process.env.PORT, 'localhost')`)

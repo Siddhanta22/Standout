@@ -13,14 +13,15 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { AGENTS, NAMES, agentsOf } from './agents.mjs'
-import { DEMO, changedFiles, git, hasKeys, hash, leaveOut, must, snapshot } from './files.mjs'
+import { DEMO, changedFiles, git, hasKeys, hash, leaveOut, must, onlyLooks, snapshot } from './files.mjs'
 import { activity, ending } from './activity.mjs'
 import { answer, antigravity, conversation, tooEarly } from './antigravity.mjs'
 import { after, awake } from './awake.mjs'
 import { contenders, decide } from './outcome.mjs'
 import { askPrompt, askSchema, readAsk } from './asking.mjs'
 import { inFull, lastWord, readNote } from './conversation.mjs'
-import { PORT_TAKEN, canStart, isPage, openCopy } from './open.mjs'
+import { findPostgres, needsPostgres, notSetUp, readSettings, settingsPrompt, settingsSchema, startPostgres } from './database.mjs'
+import { CantOpen, PORT_TAKEN, canStart, isPage, openCopy } from './open.mjs'
 import { FOLDER as FILES, described, toBuild, toCompare, unpackPdfs } from './attached.mjs'
 import { isPicture } from './app/kinds.js'
 import { screenshots } from './screenshots.mjs'
@@ -231,9 +232,9 @@ function build(name, bin, copy, prompt, limit, shots = []) {
 }
 
 // Some projects insist on one port, which the other version may be using right now. So wait a while for it.
-async function openFor(agent, copy) {
+async function openFor(agent, copy, db) {
   for (const until = Date.now() + 120_000; ;) {
-    try { return await openCopy(copy, { internet: online, apart: true, block: Number(process.env.STANDOUT_PORT) || undefined, limit: 60_000, signal: quit[agent].signal }) } catch (e) {
+    try { return await openCopy(copy, { internet: online, apart: true, db, block: Number(process.env.STANDOUT_PORT) || undefined, limit: 60_000, signal: quit[agent].signal }) } catch (e) {
       if (e.message !== PORT_TAKEN || Date.now() > until || stopped.has(agent)) throw e
       tell({ portTaken: true }) // maybe by a version you opened
       await new Promise((r) => setTimeout(r, 2000))
@@ -242,17 +243,53 @@ async function openFor(agent, copy) {
 }
 
 // Starts a version in a spare copy and takes pictures of it. No pictures if it has no page, or can't start.
+const asked = new Map() // what each version calls its settings, asked once and only when it needs a database
+let helpers = {} // the agents that can be asked
+async function databaseFor(agent, copy, said) {
+  if (stopped.has(agent) || !findPostgres()) return null
+  if (!asked.has(agent)) asked.set(agent, (async () => {
+    const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-cache-${process.pid}-`)), prompt = settingsPrompt(copy, said)
+    try {
+      for (const [name, bin] of Object.entries(helpers)) { const answer = await quick(name, bin, prompt, settingsSchema, path.join(dir, name)); if (answer) return readSettings(answer) }
+      return readSettings(null)
+    } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  })())
+  const settings = await asked.get(agent), db = stopped.has(agent) ? null : await startPostgres(settings)
+  return db && Object.assign(db, { prepare: settings.prepare })
+}
+
+// Opens a version for as long as `use` takes. If it turns out to need Postgres, it starts again with an empty one of its own.
+async function withApp(agent, copy, use) {
+  let db = asked.has(agent) ? await databaseFor(agent, copy) : null
+  try {
+    for (;;) {
+      const first = !db
+      let app
+      try {
+        app = await openFor(agent, copy, db)
+        const missesIt = async () => first && needsPostgres(copy, app.said?.() ?? '', true) && (db = await databaseFor(agent, copy, app.said()))
+        if (await missesIt()) continue // often clear as soon as it opens
+        const result = await use(app)
+        if (!await missesIt()) return result
+      } catch (e) {
+        if (db && notSetUp(e.said ?? '')) e.needs = 'a database that is set up'
+        if (!first || !e.said || !needsPostgres(copy, e.said) || !(db = await databaseFor(agent, copy, e.said))) throw e
+      } finally { app?.close() }
+    }
+  } finally { await db?.close() }
+}
+
 async function pictures(copy, outDir, label, demo, agent) {
   if (stopped.has(agent) || (!isPage(copy) && !canStart(copy))) return []
-  let app
   try {
-    app = await openFor(agent, copy)
-    const shots = await screenshots(app.url, outDir, label, { demo, internet: online })
-    return app.needs?.() ? [] : shots // nothing an agent should try to fix
+    return await withApp(agent, copy, async (app) => {
+      const shots = await screenshots(app.url, outDir, label, { demo, internet: online })
+      return app.needs?.() ? [] : shots // nothing an agent should try to fix
+    })
   } catch (e) {
     console.log(`  (no pictures of ${NAMES[agent]}'s version: ${e.message})`)
     return []
-  } finally { app?.close() }
+  }
 }
 
 // ---------- Trying it out ----------
@@ -291,26 +328,27 @@ async function tryOut(name, copy, plan, { bins, project, request, note, demo, ru
   if (!plan.visible || stopped.has(name) || (!isPage(copy) && !canStart(copy))) return none
   const screens = path.join(runDir, 'screens'), dir = path.join(runDir, randomBytes(4).toString('hex')) // no names, because the tester could see them
   const refused = (e) => /couldn’t start/.test(e.message)
-  let app
-  try { app = await openFor(name, copy).catch((e) => (refused(e) ? openFor(name, copy) : Promise.reject(e))) } catch (e) {
-    if (e.needs) return { shots: [], tried: [{ what: 'It opens', worked: 'unsure', saw: `It needs ${e.needs}.` }] }
-    let sure = refused(e) && !hasKeys(project) && !needsSetting(e.message), saw = e.message // it may only miss a key or password that is yours to give
-    if (sure && canStart(original)) await openFor(name, original).then((a) => a.close(), (e) => { if (refused(e)) { sure = false; saw = 'The project didn’t start here before the change either.' } })
-    return { shots: [], tried: [{ what: 'It opens', worked: sure ? 'no' : 'unsure', saw }] }
-  }
-  try {
+  const use = async (app) => {
     const shots = await screenshots(app.url, screens, name, { demo, internet: online })
-    if (!plan.tries.length || stopped.has(name)) return { shots, tried: [] }
+    if (!plan.tries.length || stopped.has(name)) return { shots: app.needs?.() ? [] : shots, tried: [] }
+    if (!asked.has(name) && findPostgres() && needsPostgres(copy, app.said?.() ?? '', true)) return none // it gets one, and then another try
     const used = path.join(screens, `${name}-used.png`)
     fs.mkdirSync(dir, { recursive: true })
     const tried = await tryAll(plan.tries, dir, (numbers, out, second) => {
       const tester = second ? testers.at(-1) : testers[0]
       return sendTester(tester, bins[tester], app, path.join(dir, second ? 'b' : 'a'), tryPrompt(task(request), plan.tries, numbers, note), { out, count: plan.tries.length, picture: used }, name)
     })
-    const needs = app.needs?.() // what didn't work, or looks wrong, may only be missing that
+    const needs = app.needs?.() ?? (notSetUp(app.said?.() ?? '') ? 'a database that is set up' : null) // what didn't work, or looks wrong, may only be missing that
     if (needs) return { shots: [], tried: [{ what: 'It opens', worked: 'yes', saw: '' }, ...tried.map((t) => (t.worked === 'no' ? { ...t, worked: 'unsure', saw: `It needs ${needs}.` } : t))] }
     return { shots: fs.existsSync(used) ? [...shots, used] : shots, tried: [{ what: 'It opens', worked: 'yes', saw: '' }, ...tried] }
-  } finally { app.close() }
+  }
+  try { return await withApp(name, copy, use).catch((e) => (refused(e) && !e.needs ? withApp(name, copy, use) : Promise.reject(e))) } catch (e) {
+    if (e.needs) return { shots: [], tried: [{ what: 'It opens', worked: 'unsure', saw: `It needs ${e.needs}.` }] }
+    if (!(e instanceof CantOpen)) throw e
+    let sure = refused(e) && !hasKeys(project) && !needsSetting(e.message), saw = e.message // it may only miss a key or password that is yours to give
+    if (sure && canStart(original)) await withApp(name, original, () => {}).catch((e) => { if (refused(e)) { sure = false; saw = 'The project didn’t start here before the change either.' } })
+    return { shots: [], tried: [{ what: 'It opens', worked: sure ? 'no' : 'unsure', saw }] }
+  }
 }
 
 // Builds, then shows the agent its own page once so it can fix what looks wrong.
@@ -364,23 +402,38 @@ function scriptsIn(copy) {
 // `how` says how the tests run, for projects without an npm test script.
 let cache = null
 process.on('exit', () => cache && fs.rmSync(cache, { recursive: true, force: true, maxRetries: 3 }))
-async function check(copy, agent, how) {
+async function check(copy, agent, how, tests = true) {
   const scripts = scriptsIn(copy)
   cache ??= fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-cache-${process.pid}-`))
-  const go = (...command) => run(...sandboxed(copy, PRIVATE, command, { localhost: true, internet: online, block: process.env.STANDOUT_PORT, apart: true }), { // it runs code the agents wrote
-    cwd: copy, limit: JUDGE_TIME_LIMIT, agent, extraEnv: caches(cache) })
-  const results = {}
-  if (scripts.build) {
-    const r = await go('npm', 'run', 'build')
-    const needs = !r.ok && keptFrom(r.out + r.err)
-    results.build = r.ok ? 'passed' : needs ? 'unchecked' : 'failed'
-    if (needs) results.buildWhy = `it needs ${needs}`
-    if (!r.ok) results.buildOutput = (r.out + r.err).slice(-1500)
+  let db = null
+  const go = (...command) => run(...sandboxed(copy, PRIVATE, command, { localhost: true, internet: online, block: process.env.STANDOUT_PORT, apart: true, mine: db ? [db.port] : [] }), { // it runs code the agents wrote
+    cwd: copy, limit: JUDGE_TIME_LIMIT, agent, extraEnv: { ...caches(cache), ...db?.env } })
+  // Runs it again with an empty Postgres of its own, if that may be all it was missing.
+  const withDatabase = async (...command) => {
+    const r = await go(...command), said = `${r.out}\n${r.err}`
+    if (r.ok || db || !needsPostgres(copy, said) || !(db = await databaseFor(agent, copy, said))) return r
+    if (db.prepare) await go('sh', '-c', db.prepare)
+    return go(...command)
   }
-  if (scripts.test) return { ...results, ...readTests(await go('npm', 'run', 'test'), true, online) }
-  if (!how.test) return results
-  const ready = !how.setup || (online && (await go('sh', '-c', how.setup)).ok)
-  return { ...results, ...readTests(await go('sh', '-c', how.test), ready, online) }
+  const missingFrom = (r) => (r.ok ? null : keptFrom(r.out + r.err) ?? (db && notSetUp(r.out + r.err) ? 'a database that is set up' : null))
+  const tested = async (command, ready) => {
+    const r = await withDatabase(...command), result = readTests(r, ready, online), needs = missingFrom(r)
+    return result.test === 'failed' && needs ? { ...result, test: 'unchecked', testWhy: `they need ${needs}` } : result
+  }
+  const results = {}
+  try {
+    if (scripts.build) {
+      const r = await withDatabase('npm', 'run', 'build'), needs = missingFrom(r)
+      results.build = r.ok ? 'passed' : needs ? 'unchecked' : 'failed'
+      if (needs) results.buildWhy = `it needs ${needs}`
+      if (!r.ok) results.buildOutput = (r.out + r.err).slice(-1500)
+    }
+    if (!tests) return scripts.test || how.test ? { ...results, test: 'skipped', testWhy: 'only styles, pictures or documents changed' } : results
+    if (scripts.test) return { ...results, ...await tested(['npm', 'run', 'test'], true) }
+    if (!how.test) return results
+    const ready = !how.setup || (online && (await go('sh', '-c', how.setup)).ok)
+    return { ...results, ...await tested(['sh', '-c', how.test], ready) }
+  } finally { await db?.close() }
 }
 
 // In a new project only the finished version knows how its tests run.
@@ -542,6 +595,7 @@ async function main() {
     if (asking) return fs.writeFileSync(path.join(runDir, 'question.json'), JSON.stringify(asking)) // the app shows it, and starts again with the answer
   }
 
+  helpers = bins
   console.log(`${names.map((n) => NAMES[n]).join(' and ')} building this. It can take up to 20 minutes.`)
   const planned = makePlan(names.filter((n) => bins[n]), bins, copies.before, request, runDir).catch(() => readPlan(null)) // meanwhile, so nobody waits for it
   // The same tester for every version, and no agent is always the one. A version from before keeps the tester it had.
@@ -550,9 +604,10 @@ async function main() {
   if (job?.added) testers.sort((a, b) => (a === job.added) - (b === job.added))
   fs.writeFileSync(path.join(runDir, 'begun.json'), JSON.stringify({ before: copies.before, testers })) // from here on it can be resumed
   // In a spare copy, so what the checks leave behind isn't taken for the agent's work.
-  const checkCopy = async (name, plan) => {
+  const looks = {} // the versions that only changed those
+  const checkCopy = async (name, plan, tests = true) => {
     const spare = work(`check-${name}`)
-    try { copyFolder(copies[name], spare); return await check(spare, name, await howTested(copies[name], plan, bins, path.join(runDir, `tests-${name}`))) } finally { tidy(`check-${name}`) }
+    try { copyFolder(copies[name], spare); return await check(spare, name, tests ? await howTested(copies[name], plan, bins, path.join(runDir, `tests-${name}`)) : plan, tests) } finally { tidy(`check-${name}`) }
   }
   let beforeChecks = null
   if (names.length > 1) { // in a copy of its own, so what the checks leave behind never reaches an agent or a judge
@@ -575,8 +630,9 @@ async function main() {
       results[name] = { failed, unavailable: !!failed && !stopped.has(name) && !r.timedOut && UNAVAILABLE.test(failed), diff, note, start, demo, model: `${modelOf(name)}, ${EFFORT}`, minutes, checks: {}, shots: [], files: failed ? 0 : changedFiles(gitDir, copies[name]).length }
       if (!failed) {
         git(gitDir, copies[name], 'commit', '-qm', 'finished', '--allow-empty', '--no-verify')
+        looks[name] = onlyLooks(changedFiles(gitDir, copies[name]).map((f) => f.path))
         step(name, 'Checking that it works')
-        const [checks, tryResult] = await Promise.all([checkCopy(name, await planned), diff ? tryOut(name, copies[name], await planned, { bins, project, request, note, demo, runDir, original: copies.before, testers }) : null])
+        const [checks, tryResult] = await Promise.all([checkCopy(name, await planned, !looks[name]), diff ? tryOut(name, copies[name], await planned, { bins, project, request, note, demo, runDir, original: copies.before, testers }) : null])
         Object.assign(results[name], { checks, ...tryResult })
       }
     } catch (e) { // one agent's trouble must not cost you the others' work
@@ -590,6 +646,9 @@ async function main() {
   }))
   for (const n of names) { const r = results[n]; delete results[n]; results[n] = r } // the same order every time, whoever finished first
   const finished = Object.keys(results).filter((n) => !results[n].failed)
+  // If another version changed more than that, all of them get the tests, so they can be compared.
+  const skipped = finished.filter((n) => results[n].checks.test === 'skipped')
+  if (finished.some((n) => results[n].diff && !looks[n] && results[n].checks.test !== 'skipped')) await Promise.all(skipped.map(async (n) => { try { results[n].checks = await checkCopy(n, await planned); keep(runDir, n, copies[n], results[n]) } catch {} }))
   const before = finished.length > 1 ? await beforeChecks : {}
   const save = (extra) => fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify({ request, project, level, copies, before, results: Object.fromEntries(names.map((n) => [n, results[n]])), outcome: decide(results, extra.verdicts, before), ...extra }, null, 2))
 

@@ -7,12 +7,14 @@ import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { findPostgres } from '../database.mjs'
 import { findBrowser } from '../system.mjs'
 
 const fake = path.join(import.meta.dirname, 'fake-agent.mjs')
 const servers = []
 after(() => servers.forEach((s) => s.kill()))
 
+const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
 async function app(env = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'both-app-')))
   const project = path.join(root, 'project'), runs = path.join(root, 'runs'), home = path.join(root, 'home'), window = path.join(root, 'folder-window')
@@ -548,6 +550,33 @@ test('a version is kept away from your own database, and needing one isn’t hel
     assert.deepEqual([claude.build, claude.buildWhy, claude.test, claude.testWhy], ['unchecked', 'it needs another program that runs on this computer', 'unchecked', 'they need another program that runs on this computer'])
     assert.equal(visits, 0)
   } finally { yours.close() }
+})
+
+for (const [how, stops] of [['shows an error', ''], ['can’t start', 'STOPS']]) test(`a version that ${how} without Postgres gets an empty one of its own`, { skip: !findPostgres() && 'Postgres isn’t installed' }, async () => {
+  const t = await app()
+  await t.build(`SERVER TRY POSTGRES ${stops}`)
+  const { claude, codex } = (await t.state()).versions
+  for (const v of [claude, codex]) assert.deepEqual([v.test, v.tried.map((x) => x.worked), !!v.shot], ['passed', ['yes', 'yes'], true])
+  assert.equal(fs.readFileSync(path.join(t.home, 'settings-asked'), 'utf8').trim().split('\n').length, 2) // once for each version
+  assert.deepEqual(fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('standout-db-')).filter((f) => !alive(+f.split('-')[2])), []) // nothing left behind
+})
+
+test('without Postgres on this computer, a version that needs it says so', async () => {
+  const t = await app({ POSTGRES_BIN: '' })
+  await t.build('SERVER TRY POSTGRES STOPS')
+  const { claude } = (await t.state()).versions
+  assert.deepEqual([claude.test, claude.testWhy, claude.tried[0].worked, claude.tried[0].saw], ['unchecked', 'they need a database', 'unsure', 'It needs a database.'])
+})
+
+test('tests are skipped when every version only changed how things look', async () => {
+  const t = await app()
+  fs.writeFileSync(path.join(t.project, 'package.json'), JSON.stringify({ scripts: { test: 'exit 0' } }))
+  const tested = async () => { const { claude, codex } = (await t.state()).versions; return [claude.test, codex.test] }
+  await t.build('STYLES-all')
+  assert.deepEqual(await tested(), ['skipped', 'skipped'])
+  await t.post('fresh')
+  await t.build('STYLES-claude')
+  assert.deepEqual(await tested(), ['passed', 'passed']) // the other one changed more, so both have to show they still work
 })
 
 test('side by side, both pictures show the same moment', async () => {

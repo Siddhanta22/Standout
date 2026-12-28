@@ -354,7 +354,7 @@ function picture(t, name, first = '') {
 }
 
 function checks(t, name) {
-  const v = t.versions[name], says = (result, why) => ({ passed: 'passed', failed: 'failed', 'no tests': 'found nothing to run', unchecked: `not checked: ${why}` })[result]
+  const v = t.versions[name], says = (result, why) => ({ passed: 'passed', failed: 'failed', 'no tests': 'found nothing to run', unchecked: `not checked: ${why}`, skipped: 'not needed for this change' })[result]
   const text = [v.test && `Tests ${says(v.test, v.testWhy)}.`, v.build && `Build ${says(v.build, v.buildWhy)}.`].filter(Boolean).join(' ')
   return text
 }

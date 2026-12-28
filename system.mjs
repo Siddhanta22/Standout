@@ -130,7 +130,7 @@ export function workFolder(otherwise) {
 // Removes what a run left behind if it was cut off, such as when the computer restarted.
 export function sweep() {
   for (const dir of [...list(SHARED_ROOT), ...list(os.tmpdir())]) {
-    const pid = /^\.?standout-(?:open-|chrome-|cache-)?(\d+)-/.exec(path.basename(dir))?.[1]
+    const pid = /^\.?standout-(?:open-|chrome-|cache-|db-)?(\d+)-/.exec(path.basename(dir))?.[1]
     if (!pid) continue
     try { process.kill(+pid, 0) } catch (e) { if (e.code === 'ESRCH') fs.rmSync(dir, { recursive: true, force: true }) }
   }
@@ -150,8 +150,8 @@ export function inUse() {
 // Runs a command that can only write to one copy and can't read anything else of yours.
 // It has no internet unless you allowed it. `block` is a port on this computer it may never reach, and `noLocal` means none of them.
 // `apart` keeps it away from everything already running on this computer, such as your databases, and from databases elsewhere.
-// What it starts itself still works. `also` are more folders it may write to.
-export function sandboxed(copy, hidden, command, { localhost = false, internet = false, block, also = [], noLocal = false, apart = false, system = SYSTEM } = {}) {
+// What it starts itself still works, and so do the ports in `mine`. `also` are more folders it may write to.
+export function sandboxed(copy, hidden, command, { localhost = false, internet = false, block, also = [], noLocal = false, apart = false, mine = [], system = SYSTEM } = {}) {
   const real = (p) => fs.realpathSync(p)
   const home = real(os.homedir()), tools = toolsIn(home)
   if (system === 'mac') {
@@ -167,7 +167,7 @@ export function sandboxed(copy, hidden, command, { localhost = false, internet =
     ${block ? `(deny network-outbound (remote ip "localhost:${Number(block)}"))` : ''}
     ${apart ? `(deny network-outbound ${DATABASES.map((p) => `(remote ip "*:${p}")`).join(' ')})
     ${localhost ? '(allow network-outbound (remote ip "localhost:*"))' : ''}
-    (deny network-outbound (remote unix-socket) ${[...inUse(), ...(block ? [Number(block)] : [])].map((p) => `(remote ip "localhost:${p}")`).join(' ')})
+    (deny network-outbound (remote unix-socket) ${[...inUse().filter((p) => !mine.includes(p)), ...(block ? [Number(block)] : [])].map((p) => `(remote ip "localhost:${p}")`).join(' ')})
     ${internet ? `(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")) (remote unix-socket (subpath ${q(real(os.tmpdir()))})))` : ''}` : ''}
     ${noLocal ? '(deny network-outbound (remote ip "localhost:*"))' : ''}`, ...command]]
   }
