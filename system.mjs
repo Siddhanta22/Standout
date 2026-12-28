@@ -139,10 +139,19 @@ export function sweep() {
 export const lockedAway = (copy) => [fs.realpathSync(os.homedir()), '/Volumes', ...(SYSTEM === 'mac' ? [...list('/Users').filter((p) => p !== SHARED_ROOT), ...list(SHARED_ROOT)] : [])]
   .filter((p, i, all) => all.indexOf(p) === i && !(p.startsWith(`${SHARED_ROOT}/`) && `${copy}/`.startsWith(`${p}/`)))
 
+// Databases, wherever they are. A password written in the code would open them.
+export const DATABASES = [1433, 1521, 3306, 5432, 5984, 6379, 6380, 6543, 7687, 9042, 26257, 27017, 27018, 27019, 33060]
+// The ports of everything running on this computer right now, also what other users of it started.
+export function inUse() {
+  const r = spawnSync('/usr/sbin/netstat', ['-an', '-p', 'tcp'], { encoding: 'utf8' })
+  return r.status === 0 ? [...new Set([...r.stdout.matchAll(/^tcp\S*\s+\d+\s+\d+\s+\S*\.(\d+)\s.*LISTEN/gm)].map((m) => +m[1]))] : DATABASES
+}
+
 // Runs a command that can only write to one copy and can't read anything else of yours.
 // It has no internet unless you allowed it. `block` is a port on this computer it may never reach, and `noLocal` means none of them.
-// `also` are more folders it may write to.
-export function sandboxed(copy, hidden, command, { localhost = false, internet = false, block, also = [], noLocal = false, system = SYSTEM } = {}) {
+// `apart` keeps it away from everything already running on this computer, such as your databases, and from databases elsewhere.
+// What it starts itself still works. `also` are more folders it may write to.
+export function sandboxed(copy, hidden, command, { localhost = false, internet = false, block, also = [], noLocal = false, apart = false, system = SYSTEM } = {}) {
   const real = (p) => fs.realpathSync(p)
   const home = real(os.homedir()), tools = toolsIn(home)
   if (system === 'mac') {
@@ -156,6 +165,10 @@ export function sandboxed(copy, hidden, command, { localhost = false, internet =
     ${internet ? '' : '(deny network*)'}
     ${localhost && !internet ? '(allow network* (local ip "localhost:*") (remote ip "localhost:*"))' : ''}
     ${block ? `(deny network-outbound (remote ip "localhost:${Number(block)}"))` : ''}
+    ${apart ? `(deny network-outbound ${DATABASES.map((p) => `(remote ip "*:${p}")`).join(' ')})
+    ${localhost ? '(allow network-outbound (remote ip "localhost:*"))' : ''}
+    (deny network-outbound (remote unix-socket) ${[...inUse(), ...(block ? [Number(block)] : [])].map((p) => `(remote ip "localhost:${p}")`).join(' ')})
+    ${internet ? `(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")) (remote unix-socket (subpath ${q(real(os.tmpdir()))})))` : ''}` : ''}
     ${noLocal ? '(deny network-outbound (remote ip "localhost:*"))' : ''}`, ...command]]
   }
   const temp = real(os.tmpdir())

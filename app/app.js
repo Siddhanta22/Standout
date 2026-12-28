@@ -354,8 +354,8 @@ function picture(t, name, first = '') {
 }
 
 function checks(t, name) {
-  const v = t.versions[name], says = { passed: 'passed', failed: 'failed', 'no tests': 'found nothing to run', unchecked: `not checked: ${v.testWhy}` }
-  const text = [v.test && `Tests ${says[v.test]}.`, v.build && `Build ${says[v.build]}.`].filter(Boolean).join(' ')
+  const v = t.versions[name], says = (result, why) => ({ passed: 'passed', failed: 'failed', 'no tests': 'found nothing to run', unchecked: `not checked: ${why}` })[result]
+  const text = [v.test && `Tests ${says(v.test, v.testWhy)}.`, v.build && `Build ${says(v.build, v.buildWhy)}.`].filter(Boolean).join(' ')
   return text
 }
 // What was tried in the browser. Opening is only worth a line when it didn't, or when nothing else was tried.
@@ -370,6 +370,12 @@ const reasons = (list) => list.length > 0 && h('ul', {}, list.map((r) => h('li',
 // Known not to open, from the first look or because it just failed when you opened it. Headings follow this, so none keeps saying it works.
 const crashed = (t, n) => t.versions[n].crash !== undefined || ui.notes[`${t.id}/${n}`]?.crash !== undefined
 const heading = (text) => h('h2.big', {}, text)
+// Only as sure as the checks were.
+function readiness(t, name) {
+  const v = t.versions[name], results = [v.build, v.test, ...(v.tried ?? []).map((x) => x.worked)]
+  if (t.outcome.broken || crashed(t, name)) return 'Not finished yet'
+  return results.some((r) => r === 'unchecked' || r === 'unsure') && !results.some((r) => r === 'passed' || r === 'yes') ? 'Ready for you to check' : 'Ready to use'
+}
 const marked = (text) => h('span.chosen', {}, svg(ICONS.tick, 24), text) // the one green on the page: only ever the result that stands out
 // The agent's own closing words, without Markdown marks.
 const note = (t, name, most = 700) => { const text = t.versions[name].note.replace(/\*\*|`|^#+ /gm, '').trim(); return text && h('p.note', {}, text.length > most ? `${text.slice(0, most)}…` : text) }
@@ -617,8 +623,8 @@ function reply(t, latest) {
       return [versionCard(t, n, !v[n].changed ? 'Nothing to change' : o.broken || crashed(t, n) ? 'Closest, but not finished' : marked(o.judges === 1 ? 'Recommended' : 'Best result'), o.broken && h('p', {}, 'Something you asked for doesn’t work yet. Say what to fix below, and it carries on from here.'), reasons(lost ?? o.reasons), facts(t, n, o.concern), missing, includes,
         v[n].changed ? versionButtons(t, n) : h('p', {}, `${NAMES[n]} says your project already does this, so there is nothing to use.`)), otherResults(t, rest(n), o)]
     },
-    single: () => versionCard(t, o.winner, o.broken || crashed(t, o.winner) ? 'Not finished yet' : 'Ready to use', note(t, o.winner), facts(t, o.winner), includes, versionButtons(t, o.winner), h('div', {}, tryToo(o.winner))),
-    same: () => versionCard(t, o.winner, o.broken || crashed(t, o.winner) ? 'Not finished yet' : 'Ready to use', note(t, o.winner), facts(t, o.winner), missing, includes, versionButtons(t, o.winner)),
+    single: () => versionCard(t, o.winner, readiness(t, o.winner), note(t, o.winner), facts(t, o.winner), includes, versionButtons(t, o.winner), h('div', {}, tryToo(o.winner))),
+    same: () => versionCard(t, o.winner, readiness(t, o.winner), note(t, o.winner), facts(t, o.winner), missing, includes, versionButtons(t, o.winner)),
     near: () => {
       const n = o.winner, shown = Object.keys(o.for), why = (o.for[n] ?? Object.values(o.for)[0]).reasons[0], is = (among) => shown.filter(among)
       const failing = is((x) => o.failing?.includes(x) || crashed(t, x)), working = is((x) => o.working?.includes(x) && !failing.includes(x))
