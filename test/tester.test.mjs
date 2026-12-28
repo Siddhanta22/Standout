@@ -8,7 +8,7 @@ import readline from 'node:readline'
 import { test } from 'node:test'
 import { findBrowser } from '../system.mjs'
 import { readHow, readTests } from '../testing.mjs'
-import { overview, needsSetting, readPlan, tryAll, tryPrompt } from '../trying.mjs'
+import { filesIn, overview, needsSetting, readPlan, tryAll, tryPrompt } from '../trying.mjs'
 
 const PAGE = `<title>Shop</title><h1>Cakes</h1>
 <form onsubmit="event.preventDefault(); if (!confirm('Order it?')) return; out.textContent = 'Ordered by ' + who.value + ' for ' + day.value + ', ' + size.value + (gift.checked ? ', as a gift' : '')">
@@ -112,4 +112,15 @@ test('the tester always sees how to sign in, however long the note is', () => {
 test('an app that only misses a setting isn’t broken', () => {
   for (const said of ['It couldn’t start. Set ADMIN_PASSWORD before starting the guestbook.', 'Error: Missing required environment variable: DATABASE_URL', 'Error: STRIPE_KEY is not defined']) assert.equal(needsSetting(said), true, said)
   for (const said of ['Error: Cannot find module ./views', 'code: ERR_MODULE_NOT_FOUND', 'ReferenceError: port is not defined', 'SQLITE_ERROR: no such table']) assert.equal(needsSetting(said), false, said)
+})
+
+test('a project’s tests are found past its Python packages, whatever that folder is called', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'standout-python-')), put = (f, text = '') => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), text) }
+  put('my_env/pyvenv.cfg'); put('my_env/bin/python'); for (let i = 0; i < 2100; i++) put(`my_env/lib/p${i}.py`)
+  put('tests/test_add.py')
+  assert.deepEqual(filesIn(dir), ['tests/test_add.py'])
+  assert.match(overview(dir), /my_env\/bin\/python/)
+  for (let i = 0; i < 2100; i++) put(`data/big/d${i}.txt`)
+  assert.ok(filesIn(dir).includes('tests/test_add.py')) // nor behind any other huge folder
+  fs.rmSync(dir, { recursive: true })
 })

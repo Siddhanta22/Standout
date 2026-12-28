@@ -13,15 +13,22 @@ export const filesIn = (copy) => walk(copy).filter((f) => !leaveOut(f))
 export function overview(copy) {
   const files = filesIn(copy)
   const telling = files.filter((f) => f.split('/').length <= 2 && TELLING.test(path.basename(f))).slice(0, 8)
+  const python = pythonIn(copy)
   const read = (f) => { try { return fs.readFileSync(path.join(copy, f), 'utf8').slice(0, 3000) } catch { return '' } }
-  return `<project_files>\n${files.slice(0, 300).join('\n') || '(the folder is empty)'}${files.length > 300 ? `\n…and ${files.length - 300} more` : ''}\n</project_files>\n${telling.map((f) => `<file path="${f}">\n${read(f)}\n</file>`).join('\n')}`
+  return `<project_files>\n${files.slice(0, 300).join('\n') || '(the folder is empty)'}${files.length > 300 ? `\n…and ${files.length - 300} more` : ''}\n</project_files>\n${python ? `Its Python packages are already installed. Run Python with "${python}/bin/python".\n` : ''}${telling.map((f) => `<file path="${f}">\n${read(f)}\n</file>`).join('\n')}`
 }
-function walk(root, at = '', found = []) {
-  for (const e of fs.readdirSync(path.join(root, at), { withFileTypes: true })) {
-    if (found.length > 2000) break
+// Installed Python packages, whatever the folder is called.
+const isPython = (dir) => fs.existsSync(path.join(dir, 'pyvenv.cfg')) || fs.existsSync(path.join(dir, 'conda-meta'))
+const pythonIn = (copy) => fs.readdirSync(copy).find((d) => isPython(path.join(copy, d)) && fs.existsSync(path.join(copy, d, 'bin/python')))
+
+// Files near the top come first, so one huge folder can't hide the rest.
+function walk(root) {
+  const found = [], folders = ['']
+  for (const at of folders) for (const e of fs.readdirSync(path.join(root, at), { withFileTypes: true })) {
+    if (found.length > 2000) return found
     if (['node_modules', '.git', '.venv', 'venv', '__pycache__', '.pytest_cache', 'target', 'dist', '.build', 'bin', 'obj', 'vendor'].includes(e.name)) continue
     const f = path.join(at, e.name)
-    if (e.isDirectory()) walk(root, f, found); else if (e.isFile()) found.push(f) // never a link, which could lead out of the version
+    if (e.isDirectory()) { if (!isPython(path.join(root, f))) folders.push(f) } else if (e.isFile()) found.push(f) // never a link, which could lead out of the version
   }
   return found
 }
