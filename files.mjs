@@ -108,7 +108,7 @@ function swap(project, from, files, backup, ready = () => {}) {
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'))
 
-export function useVersion(project, runDir, name, copy, { force = false } = {}) {
+export function useVersion(project, runDir, name, copy, { force = false, check = false } = {}) {
   const start = readJson(path.join(runDir, 'start.json'))
   // Files from earlier requests this version was built on, if those never went into the project.
   const carried = fs.existsSync(path.join(runDir, 'carried.json')) ? readJson(path.join(runDir, 'carried.json')) : {}
@@ -117,7 +117,7 @@ export function useVersion(project, runDir, name, copy, { force = false } = {}) 
   const files = all.filter((f) => !skipped.includes(f))
   const applied = Object.fromEntries(files.map((f) => [f, hash(path.join(copy, f))]))
   const conflicts = files.filter((f) => { const now = hash(path.join(project, f)); return now !== (start[f] ?? null) && now !== applied[f] && !(f in carried && now === carried[f]) })
-  if (conflicts.length && !force) return { conflicts, skipped }
+  if (check || (conflicts.length && !force)) return { conflicts, skipped } // `check` only looks
   const backup = path.join(runDir, `restore-${Date.now()}`)
   const point = path.join(runDir, 'restore.json')
   try {
