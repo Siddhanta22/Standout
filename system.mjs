@@ -65,6 +65,37 @@ export const copyFolder = (from, to) => must('cp', copyArgs(from, to))
 
 // ---------- Programs ----------
 
+// ---------- The agents ----------
+
+// Each agent's own program, and the VS Code extension that brings one along.
+const AGENTS = {
+  claude: { extension: 'anthropic.claude-code-', inside: 'resources/native-binary/claude', signIn: 'auth login' },
+  codex: { extension: 'openai.chatgpt-', inside: `bin/${process.platform === 'darwin' ? 'macos' : 'linux'}-${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}/codex`, signIn: 'login' },
+}
+export function findAgent(name) {
+  const chosen = process.env[`${name.toUpperCase()}_BIN`], { extension, inside } = AGENTS[name]
+  if (chosen) return fs.existsSync(chosen) ? chosen : null
+  const installed = onPath(name, safePath(process.env.PATH))
+  if (installed) return installed
+  const root = path.join(os.homedir(), SYSTEM === 'wsl' ? '.vscode-server/extensions' : '.vscode/extensions')
+  const newest = (fs.existsSync(root) ? fs.readdirSync(root) : [])
+    .filter((d) => d.startsWith(extension) && fs.existsSync(path.join(root, d, inside)))
+    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).pop()
+  return newest ? path.join(root, newest, inside) : null
+}
+// What the terminal runs so you can sign in: the same program Standout uses, which may not be a command you could type.
+export function signInScript(name, bin) {
+  const label = { claude: 'Claude', codex: 'Codex' }[name]
+  return `#!/bin/bash
+rm -f "$0"
+clear
+echo "Signing in to ${label}. Your browser may open."
+echo
+if '${bin.replaceAll("'", "'\\''")}' ${AGENTS[name].signIn}; then echo; echo "Done. Go back to Standout and try again."
+else echo; echo "The sign-in didn't finish. You can close this window and try again from Standout."; fi
+`
+}
+
 export const editor = (folder, system = SYSTEM) => (system === 'mac' ? ['open', ['-a', 'Visual Studio Code', folder]] : ['code', [folder]])
 
 export function findBrowser() {

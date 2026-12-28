@@ -19,7 +19,7 @@ async function app(env = {}) {
   fs.mkdirSync(project); fs.writeFileSync(path.join(project, 'readme.txt'), 'line one\nmine\n'); execFileSync('git', ['init', '-q'], { cwd: project })
   const t = { root, project, home, window, read: (f) => { try { return fs.readFileSync(path.join(project, f), 'utf8') } catch { return null } } }
   t.start = async () => {
-    const child = spawn(process.execPath, [path.join(import.meta.dirname, '../server.mjs')], { env: { ...process.env, PORT: '0', BOTH_RUNS: runs, HOME: home, FOLDER_WINDOW: window, CLAUDE_BIN: fake, CODEX_BIN: fake, ...env }, stdio: ['ignore', 'pipe', 'inherit'] })
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, '../server.mjs')], { env: { ...process.env, PORT: '0', BOTH_RUNS: runs, HOME: home, FOLDER_WINDOW: window, TERMINAL_WINDOW: path.join(root, 'terminal'), CLAUDE_BIN: fake, CODEX_BIN: fake, ...env }, stdio: ['ignore', 'pipe', 'inherit'] })
     servers.push(child); t.child = child
     t.url = await new Promise((ok) => child.stdout.on('data', (d) => { const m = /http:\S+/.exec(d); if (m) ok(m[0]) }))
   }
@@ -37,7 +37,8 @@ async function app(env = {}) {
   t.state = async () => seen(await t.get('/api/state'))
   t.get = async (p) => (await fetch(t.url + p)).json()
   t.until = async (ok) => { for (let i = 0; i < 400; i++) { const s = await t.state(); if (ok(s)) return s; await new Promise((r) => setTimeout(r, 100)) } throw new Error(`stuck: ${JSON.stringify(await t.get('/api/state'))}`) }
-  t.build = async (request) => { assert.equal((await t.post('build', { request })).status, 200); return t.until((s) => !s.live) }
+  // Where Standout would ask which version should change, this answers with the suggested one.
+  t.build = async (request) => { const { choose: c } = await t.state(); assert.equal((await t.post('build', { request, ...(c && { change: { run: c.run, name: c.names[0] } }) })).status, 200); return t.until((s) => !s.live) }
   assert.equal((await t.post('project', { folder: project })).status, 200)
   return t
 }
@@ -212,15 +213,17 @@ test('opening a version early doesn’t keep the port the other one needs', asyn
   const t = await app()
   await t.post('build', { request: 'SERVER TRY FIXEDPORT-39642 LATE-codex' })
   const { live } = await t.until((x) => x.steps?.claude === 'Finished')
-  assert.equal((await t.post('open', { run: live.id, name: 'claude' })).status, 200)
+  const opened = await t.post('open', { run: live.id, name: 'claude' })
+  assert.equal(opened.error, undefined)
+  fs.writeFileSync(path.join(t.home, 'go'), '')
   const s = await t.until((x) => !x.live)
   assert.deepEqual(s.versions.codex.tried.map((x) => x.worked), ['yes', 'yes'])
 })
 
 test('a second Standout doesn’t take a running build for an interrupted one', async () => {
   const t = await app()
-  await t.build('do it')
-  await t.post('build', { request: 'SLOW-claude' })
+  const run = (await t.build('do it')).turns.at(-1).id
+  await t.post('build', { request: 'SLOW-claude', change: { run, name: 'claude' } })
   await t.until((x) => x.steps?.claude === 'Building')
   const first = t.child, url = t.url
   await t.start()
@@ -252,6 +255,81 @@ test('when one agent isn’t available, the other carries on and you are told', 
   await t.post('fresh')
   s = await t.build('OUT-claude') // and now nobody is
   assert.deepEqual([s.outcome.kind, s.outcome.unavailable, s.versions.claude.failed], ['failed', true, 'it isn’t signed in'])
+})
+
+test('an agent that gives no reason is said to have stopped unexpectedly', async () => {
+  const t = await app()
+  await t.post('who', { who: 'claude' })
+  const s = await t.build('QUIET-claude')
+  assert.deepEqual([s.outcome.kind, s.versions.claude.failed], ['failed', 'it stopped unexpectedly'])
+})
+
+test('with more than one version, a change waits until you say which one', async () => {
+  const t = await app()
+  let s = await t.build('do it')
+  const run = s.turns.at(-1).id
+  assert.deepEqual([s.choose, s.from, s.who], [{ run, names: ['claude', 'codex'], suggested: 'claude' }, null, 'all'])
+  assert.equal((await t.post('build', { request: 'make it red' })).status, 400)
+  assert.equal((await t.state()).turns.length, 1) // nothing was sent
+  await t.post('build', { request: 'SECOND', change: { run, name: 'codex' } }) // not the suggested one
+  assert.equal((await t.state()).who, 'codex')
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([Object.keys(s.versions), s.turns[0].continued, s.choose, s.from, s.who], [['codex'], 'codex', null, 'codex', 'codex'])
+  assert.equal((await t.post('build', { request: 'NOTHING' })).status, 200) // and it isn't asked again
+  await t.until((x) => !x.live)
+  await t.post('use', { run: s.turns.at(-1).id, name: 'codex' })
+  assert.deepEqual([t.read('made.txt'), t.read('second.txt')], ['<b>by codex</b>\n', 'second by codex\n'])
+})
+
+test('an agent you picked yourself makes the change, whichever version you choose', async () => {
+  const t = await app()
+  const run = (await t.build('do it')).turns.at(-1).id
+  await t.post('who', { who: 'codex' })
+  await t.post('build', { request: 'SECOND', change: { run, name: 'claude' } })
+  const s = await t.until((x) => !x.live)
+  assert.deepEqual([Object.keys(s.versions), s.turns[0].continued], [['codex'], 'claude'])
+})
+
+test('a fix goes only to the agent whose version doesn’t start, and carries on from that version', async () => {
+  const t = await app()
+  await t.post('who', { who: 'all' })
+  let s = await t.build('SPLIT SERVER CRASH')
+  assert.deepEqual([s.outcome, s.choose], [{ kind: 'unjudged', unopened: true }, { run: s.turns.at(-1).id, names: ['claude', 'codex'], suggested: null }]) // so no version is suggested
+  const name = 'codex', run = s.turns.at(-1).id
+  assert.equal(s.versions.codex.crash, 'Error: no such thing')
+  const r = await t.post('open', { run, name })
+  assert.deepEqual([r.status, r.error, r.crash], [400, 'This version couldn’t start.', 'Error: no such thing'])
+  assert.equal((await t.post('build', { request: 'x', change: { run, name: 'nobody' } })).status, 400)
+  assert.equal((await t.post('build', { request: 'SECOND TELL fix it', change: { run, name, fix: true } })).status, 200)
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([Object.keys(s.versions), s.outcome.kind, s.turns[0].continued, s.who], [[name], 'single', name, name]) // and later changes stay with it
+  await t.post('build', { request: `SLOW-${name}`, change: { run: s.turns.at(-1).id, name } })
+  s = await t.until((x) => x.live?.steps?.[name] === 'Building')
+  assert.deepEqual(s.live.change, { run: s.turns.at(-1).id, name }) // so cancelling can put it back as it was
+  await t.post('cancel')
+  await t.post('use', { name })
+  assert.deepEqual([t.read('made.txt'), t.read('second.txt')], [`<b>by ${name}</b>\n`, `second by ${name}\n`])
+})
+
+test('a fix that changes nothing still leaves you on the version you were fixing', async () => {
+  const t = await app()
+  let s = await t.build('SPLIT SERVER CRASH')
+  const name = 'codex'
+  await t.post('build', { request: 'NOTHING', change: { run: s.turns.at(-1).id, name } })
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([s.outcome.kind, s.from], ['nochange', name])
+})
+
+test('a signed-out agent can be signed in from the terminal', async () => {
+  const t = await app(), opened = path.join(t.root, 'opened')
+  fs.writeFileSync(path.join(t.root, 'terminal'), `#!/bin/sh\nfor f; do :; done\ncp "$f" '${opened}'\n`, { mode: 0o755 }) // stands in for Terminal, and keeps what it was asked to run
+  assert.equal((await t.post('signin', { name: 'claude' })).status, 200)
+  assert.match(fs.readFileSync(opened, 'utf8'), new RegExp(`'${fake}' auth login`))
+  assert.equal((await t.post('signin', { name: 'codex' })).status, 200)
+  assert.match(fs.readFileSync(opened, 'utf8'), new RegExp(`'${fake}' login`))
+  assert.equal((await t.post('signin', { name: 'nobody' })).status, 400)
+  fs.rmSync(path.join(t.root, 'terminal'))
+  assert.equal((await t.post('signin', { name: 'claude' })).status, 400)
 })
 
 test('when the one agent you picked isn’t available, another can take the request', async () => {
@@ -299,7 +377,7 @@ test('a comparison that was interrupted is picked up again, or replaced by what 
   s = await t.until((x) => !x.live)
   assert.deepEqual([s.outcome.kind, s.turns.length], ['best', 1])
   assert.equal(fs.readFileSync(path.join(t.home, 'builds'), 'utf8').trim().split('\n').length, 2)
-  await t.post('build', { request: 'PAUSE-claude' })
+  await t.post('build', { request: 'PAUSE-claude', change: { run: s.choose.run, name: 'claude' } })
   await t.until((x) => x.steps?.claude === 'Building')
   t.child.kill('SIGKILL'); await t.start()
   await t.until((x) => x.paused)
@@ -399,7 +477,7 @@ test('a version with its own server opens in a spare copy, and says why when it 
   await t.build('SERVER CRASH')
   const broken = await t.post('open', { name: 'claude' })
   assert.equal(broken.status, 400)
-  assert.match(broken.error, /couldn’t start\. Error: no such thing/)
+  assert.deepEqual([broken.error, broken.crash], ['This version couldn’t start.', 'Error: no such thing'])
 })
 
 test('what you asked for is tried in every version, and a failure only counts twice', async () => {
@@ -593,10 +671,10 @@ test('a follow-up goes to the agent you chose, which is told what came before', 
   assert.deepEqual(Object.keys((await t.build('third')).versions), ['claude', 'codex'])
 })
 
-test('a follow-up before Use this continues from the recommended version, and brings both in', async () => {
+test('a follow-up before Use this continues from the version you chose, and brings both in', async () => {
   const t = await app()
   const one = await t.build('first')
-  assert.deepEqual([one.from, one.who], ['claude', 'claude'])
+  assert.equal(one.choose.suggested, 'claude')
   const two = await t.build('SECOND')
   assert.deepEqual([t.read('made.txt'), two.includes, two.turns[0].continued], [null, true, 'claude'])
   assert.deepEqual((await t.code('claude')).map((f) => f.path), ['second.txt'])
@@ -652,7 +730,7 @@ test('a version can’t be used without the earlier one it was built on', async 
 test('a follow-up goes on from the suggested version', async () => {
   const t = await app()
   const { outcome, choose } = await t.build('SPLIT')
-  assert.equal(choose, false)
+  assert.equal(choose.suggested, outcome.winner)
   await t.build('SECOND')
   const { turns } = await (await fetch(`${t.url}/api/state`)).json()
   assert.equal(turns[0].continued, outcome.winner)
