@@ -1,7 +1,8 @@
 import { LARGEST, MOST, check, isPicture } from './kinds.js'
 const NAMES = { claude: 'Claude', codex: 'Codex' }
+const EVERYONE = new Intl.ListFormat('en').format(Object.values(NAMES)) // says exactly who builds it
 // Keep in step with LEVELS in both.mjs, which decides what actually runs.
-const LEVELS = { best: 'Best', fast: 'Fast' }
+const LEVELS = { best: 'Most capable', fast: 'Faster' }
 // From each maker's own guidance; Sol's is from a search summary of an OpenAI page, not the page itself.
 const USES = { best: { all: 'Complex tasks', claude: 'Complex coding and large refactors', codex: 'Complex coding' }, fast: { all: 'Everyday tasks', claude: 'Bug fixes and well-defined changes', codex: 'Everyday coding' } }
 const MODELS = { best: { claude: 'Opus 5.6', codex: 'GPT-6.3 Astra' }, fast: { claude: 'Sonnet 5.6', codex: 'GPT-6.2 Sol' } }
@@ -459,22 +460,26 @@ showIdeas()
 
 // ---------- Screens ----------
 
+// Where the work goes. It sits outside the box, because it isn't part of what you ask.
+function folder() {
+  const project = state.project?.split('/').pop()
+  return h('button.picker.place', { type: 'button', 'aria-label': project ? `Project: ${project}. Change project` : 'Choose a project', onclick: chooseProject }, svg(ICONS.folder), h('span', {}, project ?? 'Choose a project'), svg(ICONS.down, 16))
+}
 // The box you type in: large on the start page, at the bottom of a conversation.
 function composer(first) {
-  const project = state.project?.split('/').pop(), by = ui.change?.name ?? state.who, all = by === 'all'
+  const by = ui.change?.name ?? state.who, all = by === 'all'
   return h('form.card.stack.composer', { onsubmit: (e) => { e.preventDefault(); send() } },
     h(`label${first ? '' : '.hidden'}`, { for: 'ask' }, first ? 'What should we build?' : state.paused?.question ? state.paused.question.question : 'Ask for a change'),
     attachments(attached, (p) => h('button', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => write(draft, attached.filter((x) => x !== p)) }, svg(ICONS.cross, 14))),
     h('textarea', { id: 'ask', placeholder: first ? hint : !state.paused?.question ? 'Ask for a change' : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (ui.change && !draft.trim()) { ui.change = null; draw() } },
       onpaste: (e) => { const files = [...e.clipboardData.files]; if (files.length && !e.clipboardData.getData('text/plain')) { e.preventDefault(); addFiles(files) } }, // copied text can bring a picture of itself along
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!e.repeat) send() } } }),
-    h('.row.between', {}, h('.row', {},
-      first && h('button.picker', { type: 'button', 'aria-label': project ? `Project: ${project}. Change project` : 'Choose a project', onclick: chooseProject }, svg(ICONS.folder), h('span', {}, project ?? 'Choose a project')),
-      picker('agents', coins(all ? Object.keys(NAMES) : [by]), all ? 'All agents' : NAMES[by]),
-      picker('models', svg(ICONS.dial), all ? [LEVELS[state.level], h('span.wide', {}, ' models')] : MODELS[state.level][by]),
+    h('.tools', {},
       h('input', { id: 'files', type: 'file', multiple: true, hidden: true, onchange: (e) => addFiles([...e.target.files]) }),
-      h('button.picker.attach', { type: 'button', id: 'add-files', 'aria-label': 'Add files', title: 'Add files', onclick: () => document.getElementById('files').click() }, svg(ICONS.clip))),
-    h('button.main', { type: 'submit', disabled: busy() }, first ? 'Build it' : 'Send')))
+      h('button.picker.attach', { type: 'button', id: 'add-files', 'aria-label': 'Add files', title: 'Add files', onclick: () => document.getElementById('files').click() }, svg(ICONS.clip, 20)),
+      picker('agents', coins(all ? Object.keys(NAMES) : [by]), all ? EVERYONE : NAMES[by]),
+      picker('models', null, all ? LEVELS[state.level] : MODELS[state.level][by]),
+      h('button.main', { type: 'submit', disabled: busy() }, first ? 'Build it' : 'Send')))
 }
 
 // Running times tick on their own, without redrawing the page.
@@ -638,8 +643,9 @@ function turn(t, latest) {
 const elsewhere = () => state.building && !state.live && h('p.small', {}, `“${state.building.request.slice(0, 50)}${state.building.request.length > 50 ? '…' : ''}” is still building. You can send this when it’s done. `, button('Go to it', () => reopen(state.building.chat), 'link'))
 
 const screens = {
-  home: () => h('.home', {}, h('.hero', {}, title('Describe it once. Get the best result.'), field()), composer(true), ui.panel && panels[ui.panel]?.(), elsewhere(),
-    state.who === 'all' && h('p.small.soft', {}, 'Each agent builds its own version, and you get the best one.'),
+  home: () => h('.home', {}, h('.hero', {}, title('Describe it once. Get the best result.'), field()), composer(true),
+    h('.under', {}, folder(), state.who === 'all' && h('p.small.soft', {}, `${EVERYONE} each build it, and you get the best one.`)),
+    ui.panel && panels[ui.panel]?.(), elsewhere(),
     state.last && h('.row.between', {}, h('p.small.soft.last', {}, `${NAMES[state.last.name]}’s version is in ${state.last.project}: “${state.last.request.slice(0, 90)}${state.last.request.length > 90 ? '…' : ''}”`), button('Undo it', () => undo(state.last.id)))),
 
   chat() {
@@ -685,7 +691,6 @@ const ICONS = {
   clip: '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7l-8.500 8.500a1.700 1.700 0 0 1-2.400-2.400L14.500 7"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
-  dial: '<path d="M4 8h9M19 8h1M4 16h1M11 16h9"/><circle cx="16" cy="8" r="2.5"/><circle cx="8" cy="16" r="2.5"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5.5 5 12.5 0 18M12 3c-5 5.5-5 12.5 0 18"/>',
   list: '<path d="M4 6h16M4 12h16M4 18h10"/>',
   bin: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
@@ -698,7 +703,7 @@ const ICONS = {
 }
 // A button that opens a panel under the request box.
 const coins = (names) => h('span.coins', { 'aria-hidden': 'true' }, names.map((n) => logo(n)))
-const picker = (panel, icon, label) => h('button.picker', { type: 'button', 'aria-expanded': String(ui.panel === panel), id: `pick-${panel}`, onclick: () => { ui.panel = ui.panel === panel ? null : panel; draw() } }, icon, h('span', {}, label), svg(ICONS.down))
+const picker = (panel, icon, label) => h('button.picker', { type: 'button', 'aria-label': `${{ agents: 'Who builds it', models: 'Model' }[panel]}: ${label}`, 'aria-expanded': String(ui.panel === panel), id: `pick-${panel}`, onclick: () => { ui.panel = ui.panel === panel ? null : panel; draw() } }, icon, h('span', {}, label), svg(ICONS.down, 16))
 
 function top() {
   return [h('.row', {}, chatList().length > 0 && h('button.icon', { type: 'button', id: 'list', title: 'Conversations', 'aria-expanded': String(listShown()), 'aria-controls': 'side', onclick: toggleList }, svg(ICONS.list), h('span', {}, 'Conversations')), h('.logo', {}, svg(ICONS.mark, 26), 'Standout')),
@@ -732,7 +737,7 @@ const panels = {
       h('p.small.soft', {}, 'The other version stays as it is.', h('span.wide', {}, ' Press Esc to go back.')))
   },
   models: () => panel(state.who === 'all' ? 'Models' : `${NAMES[state.who]}’s model`, choice('Model', Object.entries(LEVELS).map(([k, name]) => [k, name, USES[k][state.who], (state.who === 'all' ? Object.keys(NAMES) : [state.who]).map((n) => h('span.model', {}, coins([n]), MODELS[k][n]))]), state.level, (level) => pick('level', { level }))),
-  agents: () => panel('Who builds it', choice('Who builds it', [['all', [coins(Object.keys(NAMES)), 'All agents'], 'Each builds it, you get the best one'], ['claude', [coins(['claude']), 'Claude'], 'Only Claude builds it'], ['codex', [coins(['codex']), 'Codex'], 'Only Codex builds it']], ui.change?.name ?? state.who, (who) => { ui.change = null; pick('who', { who }) })),
+  agents: () => panel('Who builds it', choice('Who builds it', [['all', [coins(Object.keys(NAMES)), EVERYONE], 'Each builds it, you get the best one'], ['claude', [coins(['claude']), 'Claude'], 'Only Claude builds it'], ['codex', [coins(['codex']), 'Codex'], 'Only Codex builds it']], ui.change?.name ?? state.who, (who) => { ui.change = null; pick('who', { who }) })),
 }
 
 // ---------- Drawing ----------
