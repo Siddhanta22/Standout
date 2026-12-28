@@ -10,7 +10,7 @@ It runs on your own computer, in your browser. This is an early prototype.
 
 1. Choose a project folder and describe what you want. You can add up to 5 files, such as pictures, PDFs, text, CSV or code. If your first request in an empty folder is very vague, Standout asks one short question, which you can skip.
 2. Each agent builds it in its own copy of your project, including changes you haven't committed.
-3. Each finished version is started in a spare copy and tried in a hidden browser: what you asked for is done with made-up details, the same list for every version. Your project's own tests run too, in whatever language it uses. While this happens, a version can't reach your databases or anything else already running on your computer. If it needs one, you see "not checked" instead of a failure.
+3. Each finished version is started in a spare copy and tried in a hidden browser: what you asked for is done with made-up details, the same list for every version. Your project's own tests run too, in whatever language it uses. While this happens, a version can't reach your databases or anything else already running on your computer. If it needs Postgres and you have it installed, it gets an empty database of its own, deleted right after. If it needs anything else, you see "not checked" instead of a failure.
 4. A version that fails something another one does can't win. The agents then judge what's left, without being told who made which.
 5. The version most judges choose is the **Best result**. If there's a tie, one is marked **Suggested** and you can look at the others too.
 6. Open a version to try it, see what changed, in words and in code, then choose **Use this** to put it in your project. You then see what's needed to get started, such as the command that runs it.
@@ -61,6 +61,7 @@ Conversations and finished versions are saved in `runs/`, which Git ignores.
 ## What it can't do yet
 
 - Open or try out Python and other projects that don't start with `npm start`, `npm run dev` or a `server.js`. Plain web pages work, and tests run in any language.
+- Give a version an empty database other than Postgres, such as MySQL or MongoDB.
 - Fix a version that failed a check. You see what doesn't work, and can ask for the fix.
 - Run more than one build at a time.
 - Run on Windows or Linux with any promise. Some groundwork is there, but it hasn't been tried on a real computer.
@@ -89,6 +90,7 @@ npm test
 | `browser.mjs` | The hidden browser that checks finished versions |
 | `screenshots.mjs` | Takes pictures of running versions |
 | `trying.mjs`, `tester.mjs` | Work out what to try, and try it in the hidden browser |
+| `database.mjs` | Starts an empty Postgres for a version that needs one, and deletes it after |
 | `testing.mjs` | Runs a project’s own tests, in any language |
 | `awake.mjs` | Time limits that don't count while the computer sleeps |
 | `system.mjs` | Sandboxing, and what differs between systems |

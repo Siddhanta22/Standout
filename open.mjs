@@ -7,6 +7,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { freePort } from './ports.mjs'
 import { cleanEnv, copyArgs, sandboxed } from './system.mjs'
 import { keptFrom } from './testing.mjs'
 
@@ -48,8 +49,6 @@ const lastWords = (out) => {
   return (lines.find((l) => /\berror\b.*\w+|not found|cannot find/i.test(l)) ?? lines.at(-1) ?? '').slice(0, 240)
 }
 
-const freePort = () => new Promise((ok, no) => { const s = net.createServer().once('error', no).listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)) }) })
-
 function answers(port, url) {
   return new Promise((ok) => {
     const req = http.get({ host: 'localhost', port, path: url, headers: { accept: 'text/html' }, timeout: 20_000 }, (res) => { res.resume(); ok({ html: /html/.test(res.headers['content-type'] ?? '') }) })
@@ -87,21 +86,21 @@ async function doorway(port, internet) {
 }
 
 // `crash` is what a version said when it stopped by itself, for the agent that has to fix it.
-export class CantOpen extends Error { constructor(message, crash, needs) { super(message); this.crash = crash; this.needs = needs } }
+export class CantOpen extends Error { constructor(message, crash, needs, said = '') { super(message); this.crash = crash; this.needs = needs; this.said = said } }
 export const PORT_TAKEN = 'Something else is using the port it needs.'
 
 // These build as they go. Anything else with a build script has to be built before it starts.
 const BUILDS_ITSELF = /react-scripts|\bvite\b(?! preview)|webpack|parcel|nodemon|--watch|\b(ng|vue-cli-service|snowpack) serve|\b(next|astro|nuxt|remix|expo) (dev|start --dev)|gatsby develop/
 
-// Gives back the address and a way to stop it. `block` is Standout's own port, which a version has no business with. `apart` keeps it from your databases while it's being tried.
-export async function startVersion(copy, { internet = false, hidden = [], block, apart = false, limit = 120_000, signal } = {}) {
+// Gives back the address and a way to stop it. `block` is Standout's own port, which a version has no business with. `apart` keeps it from your databases while it's being tried, and `db` is one of its own.
+export async function startVersion(copy, { internet = false, hidden = [], block, apart = false, db, limit = 120_000, signal } = {}) {
   const dir = path.join(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-open-${process.pid}-`)), 'project')
   let child, server, out = '', over = false
   const stop = () => { try { process.kill(-child.pid, 'SIGKILL') } catch {} }
   const close = () => { over = true; if (child) stop(); server?.close(); server?.closeAllConnections(); fs.rmSync(path.dirname(dir), { recursive: true, force: true, maxRetries: 3 }) }
   signal?.addEventListener('abort', close)
   const start = (command, extra = {}) => {
-    child = spawn(...sandboxed(dir, hidden, command, { localhost: true, internet, block, apart }), { cwd: dir, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...cleanEnv(), npm_config_cache: path.join(os.tmpdir(), 'standout-npm'), ...extra } })
+    child = spawn(...sandboxed(dir, hidden, command, { localhost: true, internet, block, apart, mine: db ? [db.port] : [] }), { cwd: dir, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...cleanEnv(), npm_config_cache: path.join(os.tmpdir(), 'standout-npm'), ...db?.env, ...extra } })
     child.over = new Promise((ok) => child.on('error', () => ok(1)).on('close', (code) => ok(code ?? 1)))
     for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (d) => (out = (out + d).slice(-20_000)))
   }
@@ -115,6 +114,12 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
       const code = await Promise.race([child.over, wait(300_000).then(() => 'late')])
       if (code !== 0) throw new CantOpen(code === 'late' ? 'Installing its packages took too long.' : `Its packages couldn’t be installed. ${lastWords(out) ?? ''}`)
       out = ''
+    }
+    if (db?.prepare) { // its tables
+      start(['sh', '-c', db.prepare])
+      await Promise.race([child.over, wait(120_000)]) // if it fails, the version will say what is missing
+      stop(); out = ''
+      if (over) throw new CantOpen('It was closed.')
     }
     const { build, start: begins } = readJson(path.join(dir, 'package.json'))?.scripts ?? {}
     if (build && scriptOf(dir) === 'start' && !BUILDS_ITSELF.test(begins)) {
@@ -139,11 +144,11 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
         if (found && (found.html || Date.now() - first > 5000)) {
           server = await doorway(p, internet)
           if (over) break
-          return { url: `http://127.0.0.1:${server.address().port}${url}`, dir, close, over: child.over, needs: () => (apart ? keptFrom(out) : null) }
+          return { url: `http://127.0.0.1:${server.address().port}${url}`, dir, close, over: child.over, needs: () => (apart ? keptFrom(out) : null), said: () => out }
         }
       }
       if (ended !== null && /EADDRINUSE|address already in use|port \S+ is (already )?(in use|taken|busy|being used)/i.test(out)) throw new CantOpen(PORT_TAKEN)
-      if (ended !== null) throw new CantOpen(`It couldn’t start. ${lastWords(out)}`.trim(), lastWords(out), apart ? keptFrom(out) : null)
+      if (ended !== null) throw new CantOpen(`It couldn’t start. ${lastWords(out)}`.trim(), lastWords(out), apart ? keptFrom(out) : null, out)
       if (Date.now() > until) throw new CantOpen('It took too long to start.')
       await wait(300)
     }
