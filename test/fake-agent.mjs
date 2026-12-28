@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Stands in for both agents in the tests. The words in the request decide what it does.
+// Stands in for every agent in the tests. The words in the request decide what it does.
 import fs from 'node:fs'
 import { execFileSync } from 'node:child_process'
-const args = process.argv.slice(2), me = args[0] === 'exec' ? 'codex' : 'claude'
+const args = process.argv.slice(2), me = args[0] === 'exec' ? 'codex' : process.argv[1].endsWith('extra-agent.mjs') ? 'extra' : 'claude'
 const prompt = fs.readFileSync(0, 'utf8'), request = /<request>([\s\S]*?)<\/request>/.exec(prompt)?.[1] ?? '', says = (word) => request.includes(word)
 const page = args[args.indexOf('--mcp-config') + 1]?.startsWith?.('{"mcpServers') ? JSON.parse(args[args.indexOf('--mcp-config') + 1]).mcpServers.page.args : JSON.parse(args.find((a) => a.startsWith('mcp_servers.page.args='))?.slice(22) ?? 'null')
 if (page) { // the tester: it asks the running version whose it is, and the request says what it should find
-  const job = JSON.parse(page[1]), whose = /by (claude|codex)/.exec(await (await fetch(job.url)).text())?.[1]
+  const job = JSON.parse(page[1]), whose = /by (claude|codex|extra)/.exec(await (await fetch(job.url)).text())?.[1]
   const worked = says(`FAILS-${whose}`) || (says(`FLAKY-${whose}`) && me === 'claude') ? 'no' : 'yes'
   fs.writeFileSync(job.picture, 'after trying it')
   fs.writeFileSync(job.out, JSON.stringify(Object.fromEntries([...prompt.matchAll(/^(\d)\. /gm)].map((m) => [m[1], { worked, saw: `${me} saw it` }]))))
@@ -24,9 +24,11 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   if (says('PAUSE-judges') && !fs.existsSync(`${process.env.HOME}/paused-${me}`)) { fs.writeFileSync(`${process.env.HOME}/paused-${me}`, ''); await new Promise((r) => setTimeout(r, 60_000)) }
   if (says('SLOW-judges')) await new Promise((r) => setTimeout(r, 60_000))
   if (says('LOOK')) fs.appendFileSync(`${process.env.HOME}/looked`, `${me} compared with ${fs.existsSync('both-files') ? fs.readdirSync('both-files') : 'none'}\n`)
-  const a = prompt.slice(prompt.indexOf('<version_A>'), prompt.indexOf('</version_A>'))
-  const wanted = says('SPLIT') && me === 'codex' ? 'by codex' : 'by claude'
-  const answer = { winner: a.includes(wanted) ? 'A' : 'B', reasons: [`${me} judge says so`], concern: '', difference: 'It is shorter.' }
+  const versions = [...prompt.matchAll(/<version_([A-Z])>([\s\S]*?)<\/version_\1>/g)].map(([, letter, text]) => ({ letter, whose: /by (claude|codex|extra)/.exec(text)?.[1] }))
+  if (says('COUNT')) fs.appendFileSync(`${process.env.HOME}/judged`, `${me}: ${versions.map((v) => v.whose)}\n`)
+  const wanted = says('SPLIT') ? me : says('OUTVOTED') ? (me === 'claude' ? 'claude' : 'extra') : 'claude'
+  const answer = { winner: (versions.find((v) => v.whose === wanted) ?? versions.at(-1)).letter, reasons: [`${me} judge says so`], concern: '',
+    ...(versions.length > 2 ? { differences: Object.fromEntries(versions.map((v) => [v.letter, `It is like ${v.whose}.`])) } : { difference: 'It is shorter.' }) }
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
   else console.log(JSON.stringify({ structured_output: answer }))
 } else {

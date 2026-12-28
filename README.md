@@ -11,13 +11,13 @@ It runs on your own computer, in your browser. This is an early prototype.
 1. Choose a project folder and describe what you want. You can add up to 5 files, such as pictures, PDFs, text, CSV or code. If your first request in an empty folder is very vague, Standout asks one short question, which you can skip.
 2. Each agent builds it in its own copy of your project, including changes you haven't committed.
 3. Each finished version is started in a spare copy and tried in a hidden browser: what you asked for is done with made-up details, the same list for every version. Your project's own tests run too, in whatever language it uses.
-4. A version that fails something the other one does can't win. Otherwise Claude and Codex each judge the results without being told who made which.
-5. If the judges agree, you see the **Best result**. If they don't, you see both side by side with one marked **Suggested**.
+4. A version that fails something another one does can't win. The agents then judge what's left, without being told who made which.
+5. The version most judges choose is the **Best result**. If there's a tie, one is marked **Suggested** and you can look at the others too.
 6. Open a version to try it, read its code changes, then choose **Use this** to put it in your project. You then see what's needed to get started, such as the command that runs it.
 
 You don't have to wait for every agent: a finished version can be opened or used while the others still build. If one agent isn't available, the others carry on. If a build is cut off, such as by a restart, it waits for you to press **Resume**, and what was finished is kept.
 
-You can also pick a single agent, and ask for changes in the same conversation.
+You can also choose which agents build, or just one, and ask for changes in the same conversation.
 
 ## Run it
 
@@ -77,6 +77,7 @@ npm test
 | --- | --- |
 | `server.mjs` | The local app and everything its buttons do |
 | `app/` | The page you see |
+| `agents.mjs` | Every agent Standout can use, with its models |
 | `both.mjs` | Runs the agents and the judges |
 | `asking.mjs` | Decides whether a first request is too vague, and what to ask |
 | `attached.mjs`, `app/kinds.js` | Check the files added to a request, and get them to every agent |
@@ -93,4 +94,4 @@ npm test
 | `system.mjs` | Sandboxing, and what differs between systems |
 | `design/gen.py` | Generates the design boards |
 
-The models are listed in `LEVELS`, near the top of `both.mjs`.
+The agents and their models are listed in `agents.mjs`. To add an agent, list it there and say how its program is run in `RUNS_AS` in `both.mjs`.

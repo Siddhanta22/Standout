@@ -268,13 +268,13 @@ test('with more than one version, a change waits until you say which one', async
   const t = await app()
   let s = await t.build('do it')
   const run = s.turns.at(-1).id
-  assert.deepEqual([s.choose, s.from, s.who], [{ run, names: ['claude', 'codex'], suggested: 'claude' }, null, 'all'])
+  assert.deepEqual([s.choose, s.from, s.who], [{ run, names: ['claude', 'codex'], suggested: 'claude' }, null, ['claude', 'codex']])
   assert.equal((await t.post('build', { request: 'make it red' })).status, 400)
   assert.equal((await t.state()).turns.length, 1) // nothing was sent
   await t.post('build', { request: 'SECOND', change: { run, name: 'codex' } }) // not the suggested one
-  assert.equal((await t.state()).who, 'codex')
+  assert.deepEqual((await t.state()).who, ['codex'])
   s = await t.until((x) => !x.live)
-  assert.deepEqual([Object.keys(s.versions), s.turns[0].continued, s.choose, s.from, s.who], [['codex'], 'codex', null, 'codex', 'codex'])
+  assert.deepEqual([Object.keys(s.versions), s.turns[0].continued, s.choose, s.from, s.who], [['codex'], 'codex', null, 'codex', ['codex']])
   assert.equal((await t.post('build', { request: 'NOTHING' })).status, 200) // and it isn't asked again
   await t.until((x) => !x.live)
   await t.post('use', { run: s.turns.at(-1).id, name: 'codex' })
@@ -302,7 +302,7 @@ test('a fix goes only to the agent whose version doesn’t start, and carries on
   assert.equal((await t.post('build', { request: 'x', change: { run, name: 'nobody' } })).status, 400)
   assert.equal((await t.post('build', { request: 'SECOND TELL fix it', change: { run, name, fix: true } })).status, 200)
   s = await t.until((x) => !x.live)
-  assert.deepEqual([Object.keys(s.versions), s.outcome.kind, s.turns[0].continued, s.who], [[name], 'single', name, name]) // and later changes stay with it
+  assert.deepEqual([Object.keys(s.versions), s.outcome.kind, s.turns[0].continued, s.who], [[name], 'single', name, [name]]) // and later changes stay with it
   await t.post('build', { request: `SLOW-${name}`, change: { run: s.turns.at(-1).id, name } })
   s = await t.until((x) => x.live?.steps?.[name] === 'Building')
   assert.deepEqual(s.live.change, { run: s.turns.at(-1).id, name }) // so cancelling can put it back as it was
@@ -340,7 +340,7 @@ test('when the one agent you picked isn’t available, another can take the requ
   assert.equal((await t.post('build', { request: 'x', who: 'nobody' })).status, 400)
   await t.post('build', { request: 'OUT-codex TELL', who: 'claude' })
   s = await t.until((x) => !x.live)
-  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.who], ['single', 'claude', 'claude'])
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.who], ['single', 'claude', ['claude']])
   assert.doesNotMatch((await t.code('claude', 'told.txt')).lines.map((l) => l[2]).join(' '), /earlier_requests/) // the failed try isn't history
 })
 
@@ -652,7 +652,7 @@ test('earlier conversations can be reopened, and Undo never removes the wrong on
 test('a follow-up goes to the agent you chose, which is told what came before', async () => {
   const t = await app()
   await t.build('first idea')
-  assert.equal((await t.post('use', { name: 'codex' })).state.who, 'codex')
+  assert.deepEqual((await t.post('use', { name: 'codex' })).state.who, ['codex'])
   const s = await t.build('SECOND TELL')
   assert.deepEqual([s.turns.length, s.outcome.kind, Object.keys(s.versions)], [2, 'single', ['codex']])
   assert.equal(t.read('second.txt'), null)
@@ -667,7 +667,7 @@ test('a follow-up goes to the agent you chose, which is told what came before', 
   await t.post('undo')
   assert.deepEqual([t.read('second.txt'), t.read('made.txt')], [null, '<b>by codex</b>\n'])
   // Your own pick wins over the suggestion.
-  assert.equal((await t.post('who', { who: 'all' })).state.who, 'all')
+  assert.deepEqual((await t.post('who', { who: 'all' })).state.who, ['claude', 'codex'])
   assert.deepEqual(Object.keys((await t.build('third')).versions), ['claude', 'codex'])
 })
 
@@ -899,4 +899,70 @@ test('nobody is asked anything when there is enough to go on', async () => {
   assert.equal((await t3.build('a snake game')).outcome.kind, 'best') // checked, and clear enough
   const t4 = await empty()
   assert.equal((await t4.build('VAGUE ASKSTUCK')).outcome.kind, 'best') // no answer from the agent never holds you up
+})
+
+// With a pretend third agent, which only these tests know.
+const three = async () => {
+  const link = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'both-extra-')), 'extra-agent.mjs')
+  fs.symlinkSync(fake, link)
+  const t = await app({ EXTRA_BIN: link })
+  assert.deepEqual((await t.state()).who, ['claude', 'codex']) // a new agent doesn't join by itself
+  await t.post('who', { who: ['extra', 'codex', 'claude'] })
+  assert.deepEqual((await t.state()).who, ['claude', 'codex', 'extra'])
+  return t
+}
+
+test('three agents: most votes win, and every judge starts with another version', async () => {
+  const t = await three()
+  const s = await t.build('OUTVOTED COUNT')
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.outcome.judges, s.outcome.reasons], ['best', 'extra', 3, ['codex judge says so']])
+  assert.deepEqual([s.outcome.differences.claude, s.outcome.differences.codex], ['It is like claude.', 'It is like codex.'])
+  const seen = fs.readFileSync(path.join(t.home, 'judged'), 'utf8').trim().split('\n').map((l) => l.split(': ')[1].split(','))
+  assert.deepEqual([seen.length, new Set(seen.map((x) => x[0])).size, new Set(seen.map((x) => x.at(-1))).size], [3, 3, 3])
+  await t.post('use', { name: 'codex' }) // any of them can still be used
+  assert.equal(t.read('made.txt'), '<b>by codex</b>\n')
+  await t.build('SECOND')
+  assert.match(JSON.stringify((await t.state()).turns.at(-1).versions), /codex/)
+})
+
+test('three agents: when each judge prefers another, it is a close call and a change asks which', async () => {
+  const t = await three()
+  const s = await t.build('SPLIT')
+  assert.deepEqual([s.outcome.kind, Object.keys(s.outcome.for).sort(), s.choose.names.length], ['near', ['claude', 'codex', 'extra'], 3])
+  assert.equal((await t.post('build', { request: 'SECOND' })).status, 400)
+  await t.post('build', { request: 'SECOND', change: { run: s.choose.run, name: 'extra' } })
+  const next = await t.until((x) => !x.live)
+  assert.deepEqual([Object.keys(next.versions), next.who], [['extra'], ['extra']])
+})
+
+test('three agents: one that fails something is out, and the rest are judged', async () => {
+  const t = await three()
+  const s = await t.build('PAGE TRY COUNT FAILS-claude')
+  assert.deepEqual([s.outcome.kind, s.outcome.winner === 'claude', s.outcome.judges], ['best', false, 3])
+  for (const l of fs.readFileSync(path.join(t.home, 'judged'), 'utf8').trim().split('\n')) assert.doesNotMatch(l.split(': ')[1], /claude/)
+  assert.deepEqual((await t.post('fresh')).state.who, ['claude', 'codex', 'extra']) // the group is remembered
+  const two = await t.build('PAGE TRY FAILS-claude FAILS-codex')
+  assert.deepEqual([two.outcome.winner, two.outcome.judges, two.outcome.lost[0].in], ['extra', 0, ['claude', 'codex']])
+})
+
+test('three agents: one or two that don’t finish don’t stop the rest, and one can join later', async () => {
+  const t = await three()
+  let s = await t.build('BREAK-codex')
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.outcome.judges, s.versions.codex.unavailable], ['best', 'claude', 2, true])
+  await t.post('who', { who: 'codex' })
+  assert.deepEqual((await t.post('fresh')).state.who, ['claude', 'codex', 'extra']) // one agent is only for now
+  await t.post('who', { who: ['claude', 'extra'] })
+  s = await t.build('ONCE-extra')
+  assert.deepEqual([s.outcome.kind, Object.keys(s.versions)], ['only', ['claude', 'extra']])
+  fs.writeFileSync(path.join(t.home, 'again'), '')
+  assert.equal((await t.post('also', { name: 'claude' })).status, 409) // it already has a version
+  assert.equal((await t.post('also', { name: 'extra' })).status, 200)
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([s.added, s.outcome.kind, s.outcome.judges], ['extra', 'best', 2])
+})
+
+test('only known agents can be chosen, and never none', async () => {
+  const t = await three()
+  for (const who of [[], ['nobody'], ['claude', 'nobody'], null, 7]) assert.equal((await t.post('who', { who })).status, 400)
+  assert.deepEqual((await t.state()).who, ['claude', 'codex', 'extra'])
 })

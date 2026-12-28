@@ -47,8 +47,7 @@ export function remember(all, from) {
     const lines = [`${i + 1}. They asked${t.files?.length ? ` (with ${t.files.join(', ')})` : ''}: ${cut(inFull(t), 1500)}`]
     if (kept) {
       lines.push(`   They kept this result: ${brief(t.results[kept].note, 600)}`)
-      const passed = finished(t).find((n) => n !== kept)
-      if (passed) lines.push(`   They passed over another version: ${brief(t.outcome.winner === kept && t.outcome.difference ? t.outcome.difference : t.results[passed].note, 300)}`)
+      for (const n of finished(t).filter((x) => x !== kept)) lines.push(`   They passed over another version: ${brief((t.outcome.winner === kept && (t.outcome.differences?.[n] ?? t.outcome.difference)) || t.results[n].note, 300)}`)
     } else if (t.undone) lines.push('   They tried a version of this and took it out again.')
     else if (t.outcome.kind === 'failed') lines.push('   This was not finished.')
     else if (!finished(t).length) lines.push(`   Nothing was changed. The answer was: ${brief(Object.values(t.results).find((v) => !v.failed)?.note, 600)}`)
