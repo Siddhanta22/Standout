@@ -17,6 +17,7 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
 } else if (args.includes('--output-schema') || args.includes('--json-schema')) {
   if (says('PAUSE-judges') && !fs.existsSync(`${process.env.HOME}/paused-${me}`)) { fs.writeFileSync(`${process.env.HOME}/paused-${me}`, ''); await new Promise((r) => setTimeout(r, 60_000)) }
   if (says('SLOW-judges')) await new Promise((r) => setTimeout(r, 60_000))
+  if (says('LOOK')) fs.appendFileSync(`${process.env.HOME}/looked`, `${me} compared with ${fs.existsSync('both-files') ? fs.readdirSync('both-files') : 'none'}\n`)
   const a = prompt.slice(prompt.indexOf('<version_A>'), prompt.indexOf('</version_A>'))
   const wanted = says('SPLIT') && me === 'codex' ? 'by codex' : 'by claude'
   const answer = { winner: a.includes(wanted) ? 'A' : 'B', reasons: [`${me} judge says so`], concern: '', difference: 'It is shorter.' }
@@ -34,6 +35,7 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   if (says(`SLOW-${me}`)) await new Promise((r) => setTimeout(r, 60_000))
   if (says(`BREAK-${me}`) || (says(`ONCE-${me}`) && !fs.existsSync(`${process.env.HOME}/again`))) { console.error('usage limit reached'); process.exit(1) }
   if (says('NOTES')) console.log(JSON.stringify(me === 'claude' ? { type: 'result', result: 'Made it.\n\nTo get started:\n- Run npm start with your Claude key' } : { type: 'item.completed', item: { type: 'agent_message', text: 'Made it.\n\nTo get started:\n- Run npm start with your Claude key' } }))
+  if (says('LOOK')) { fs.appendFileSync(`${process.env.HOME}/looked`, `${me} built with ${fs.existsSync('both-files') ? fs.readdirSync('both-files') : 'none'}, ${args.filter((a) => a.includes('both-files')).length} attached\n`); if (says('KEEP')) fs.copyFileSync('both-files/like this.png', 'logo.png') }
   if (says('TELL')) fs.writeFileSync('told.txt', prompt)
   if (says('REBUILD')) fs.writeFileSync('second.txt', fs.existsSync('dist') ? 'leftovers' : 'no leftovers')
   else if (says('SECOND')) fs.writeFileSync('second.txt', `second by ${me}\n`)

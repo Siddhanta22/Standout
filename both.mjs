@@ -18,6 +18,8 @@ import { after, awake } from './awake.mjs'
 import { decide, noneOpen, settled } from './outcome.mjs'
 import { readNote } from './conversation.mjs'
 import { PORT_TAKEN, canStart, isPage, openCopy } from './open.mjs'
+import { FOLDER as FILES, described, toBuild, toCompare, unpackPdfs } from './attached.mjs'
+import { isPicture } from './app/kinds.js'
 import { screenshots } from './screenshots.mjs'
 import { caches, looksTested, readHow, readTests, testsPrompt, testsSchema } from './testing.mjs'
 import { filesIn, needsSetting, overview, planPrompt, planSchema, readPlan, tryAll, tryPrompt } from './trying.mjs'
@@ -116,7 +118,15 @@ function changes(gitDir, copy) {
 
 // ---------- 3. Building ----------
 
-const task = (request) => `${job?.memory ? `${job.memory}\n\n` : ''}<request>\n${request}\n</request>`
+const sent = job?.files ?? [], sentTo = appRun && path.join(appRun, 'files') // what came with the request
+const task = (request, about = described) => `${job?.memory ? `${job.memory}\n\n` : ''}<request>\n${request}\n</request>${sent.length ? `\n\n${about(sent, sentTo)}` : ''}`
+// Puts them where an agent or a judge may read them. Returns the pictures among them, which some agents have to be handed.
+function putFiles(copy) {
+  if (!sent.length) return []
+  const dir = path.join(copy, FILES)
+  copyFolder(sentTo, dir)
+  return fs.readdirSync(dir).filter(isPicture).map((f) => path.join(dir, f))
+}
 
 // Shown to the person after Use this, so they aren't left guessing.
 const GET_STARTED = `
@@ -124,7 +134,7 @@ If the person has to do or know something before they can use the result, end yo
 
 const buildPrompt = (request, rules) => `Complete this request in the project in the current folder.
 
-${task(request)}
+${task(request, toBuild)}
 ${rules ? `\n<project_rules>\n${rules}\n</project_rules>\n` : ''}
 Work without asking questions; make sensible choices. Only change files in this folder. ${online ? 'You can use the internet to look things up and to install packages with npm. Never send anything from this project anywhere.' : 'There is no internet access, so use what is already installed.'} Don't start long-running servers. If you make a new web app that needs a server, let \`npm start\` start it, on the port in the PORT environment variable and without any other settings (if it needs a password, it makes one on first start and saves it in a file that Git ignores), unless the request or the project calls for something other than Node. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing.
 
@@ -133,7 +143,7 @@ ${GET_STARTED}`
 
 const reviewPrompt = (request, shots) => `You just built this in the current folder:
 
-${task(request)}
+${task(request, toBuild)}
 
 Here is how it looks when someone first opens it, on a desktop and on a phone: ${shots.map((f) => path.basename(f)).join(', ')} in the ${path.basename(path.dirname(shots[0]))} folder. Look at both images. Fix anything that looks broken, cramped, unclear or unpolished, and leave alone what already works. Run the tests again if you change anything. Same rules as before: only change files in this folder, ${online ? 'never send anything from this project anywhere' : 'no internet'}, don't mention yourself or any AI tool.
 ${GET_STARTED}`
@@ -262,7 +272,8 @@ async function buildAndReview(name, bin, copy, gitDir, request, rules, log, plan
   const deadline = awake() + TIME_LIMIT
   const demoFile = path.join(copy, DEMO)
   const readDemo = () => (fs.existsSync(demoFile) ? fs.readFileSync(demoFile, 'utf8') : '')
-  const first = await build(name, bin, copy, buildPrompt(request, rules), TIME_LIMIT)
+  const seen = putFiles(copy)
+  const first = await build(name, bin, copy, buildPrompt(request, rules), TIME_LIMIT, seen)
   log(first)
   if (!first.ok) return { r: first, said: '' }
   let said = closing(first), demo = readDemo()
@@ -272,7 +283,7 @@ async function buildAndReview(name, bin, copy, gitDir, request, rules, log, plan
   const shots = await pictures(copy, shotDir, 'page', demo, name)
   if (shots.length && changes(gitDir, copy)) {
     git(gitDir, copy, 'commit', '-qm', 'first version', '--no-verify')
-    const second = await build(name, bin, copy, reviewPrompt(request, shots), Math.max(deadline - awake(), 1), shots)
+    const second = await build(name, bin, copy, reviewPrompt(request, shots), Math.max(deadline - awake(), 1), [...seen, ...shots])
     log(second)
     if (second.ok) { said += `\n\nAfter seeing screenshots: ${closing(second)}`; demo = readDemo() || demo }
     else { git(gitDir, copy, 'reset', '-q', '--hard'); git(gitDir, copy, 'clean', '-qfd') } // keep the working first version
@@ -351,7 +362,7 @@ const judgePrompt = (request, rules, a, b, before, shots) => {
   const show = (letter, r) => `<version_${letter}>\nChecks: ${describe(r.checks, before)}\n${r.checks.buildOutput ?? ''}\n${r.checks.testOutput ?? ''}\n${tryouts(r.tried)}Developer's note: ${r.note}\nChanges:\n${r.diff || '(none)'}\n</version_${letter}>`
   return `Two developers completed the same request separately. Decide which version is better for the person who asked.
 
-${task(request)}
+${task(request, toCompare)}
 ${rules ? `<project_rules>\n${rules}\n</project_rules>\n` : ''}
 ${show('A', a)}
 
@@ -449,6 +460,7 @@ async function main() {
   fs.mkdirSync(runDir, { recursive: true })
   console.log(`Claude: ${LEVELS[level].claude}, Codex: ${LEVELS[level].codex}, both at ${EFFORT} thinking`)
   console.log('Copying your project...')
+  if (sent.length) unpackPdfs(sent, sentTo)
   const copies = {}
   const results = {}
   sweep()
@@ -500,6 +512,7 @@ async function main() {
     const log = (r) => fs.appendFileSync(path.join(runDir, `${name}.log`), `${r.out}\n${r.err}\n`)
     try {
       const { r, said, demo } = await buildAndReview(name, bins[name], copies[name], gitDir, request, rules, log, planned)
+      if (sent.length) fs.rmSync(path.join(copies[name], FILES), { recursive: true, force: true })
       const diff = changes(gitDir, copies[name]), note = blind(said), { start } = readNote(said)
       const failed = stopped.has(name) ? 'you stopped it' : r.ok ? null : whyFailed(r)
       const minutes = ((awake() - started) / 60_000).toFixed(1)
@@ -569,7 +582,7 @@ async function main() {
         fs.copyFileSync(f, to)
         return to
       }))
-      const v = await judge(name, bins[name], judgePrompt(request, rules, results[a], results[b], before, shots), path.join(runDir, `judge-${name}`), original, shots)
+      const v = await judge(name, bins[name], judgePrompt(request, rules, results[a], results[b], before, shots), path.join(runDir, `judge-${name}`), original, [...putFiles(original), ...shots])
       verdicts[name] = v.error ? v : { ...v, winner: v.winner === 'A' ? a : b }
     }))
     if (stopped.has('judges')) for (const n in verdicts) verdicts[n] = { error: 'you skipped it', skipped: true } // you'd rather choose yourself

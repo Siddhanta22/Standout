@@ -1,3 +1,4 @@
+import { LARGEST, MOST, check, isPicture } from './kinds.js'
 const NAMES = { claude: 'Claude', codex: 'Codex' }
 // Keep in step with LEVELS in both.mjs, which decides what actually runs.
 const LEVELS = { best: 'Best', fast: 'Fast' }
@@ -37,6 +38,7 @@ const other = (n) => (n === 'claude' ? 'codex' : 'claude')
 
 let state = null
 let draft = ''
+let attached = [] // files waiting to go with it: { name, src, data } new ones, or { name, src, run, file } from an earlier request
 let ui = { panel: null, watch: [], open: [], others: [], code: null, warn: null, listOpen: false, listClosed: false, deleting: null, cancelling: false, opening: [], notes: {}, installing: null, using: null, stopping: false, busy: false, change: null } // what's open on this page
 
 // ---------- Small helpers ----------
@@ -49,6 +51,7 @@ function h(tag, props = {}, ...children) {
     if (v === null || v === undefined) continue
     if (k.startsWith('on')) el.addEventListener(k.slice(2), v)
     else if (k === 'value') el.value = v
+    else if (k === 'style') el.style.cssText = v // as an attribute, the page's own rules would block it
     else if (k in el && typeof v !== 'string') el[k] = v
     else el.setAttribute(k, v)
   }
@@ -66,7 +69,7 @@ const LOGOS = {
 }
 const logo = (n, size = 18) => h('span.logo-of', { 'aria-hidden': 'true' }, svg(LOGOS[n], size))
 const who = (n, text) => h('span.who', {}, logo(n), text)
-const asked = (x) => h('p.asked', { tabindex: '0', 'aria-label': 'Your request' }, x.added ? `Have ${NAMES[x.added]} try it too` : x.request)
+const asked = (x) => [!x.added && attachments(sentWith(x)), h('p.asked', { tabindex: '0', 'aria-label': 'Your request' }, x.added ? `Have ${NAMES[x.added]} try it too` : x.request)]
 const toggle = (list, id) => { ui[list] = ui[list].includes(id) ? ui[list].filter((x) => x !== id) : [...ui[list], id]; draw() }
 
 let acted = 0 // counts clicks, so an older status reply can't undo a newer screen
@@ -119,7 +122,38 @@ async function act(what, data = {}) {
 
 const reset = () => Object.assign(ui, { panel: null, watch: [], open: [], others: [], code: null, warn: null, cancelling: false, using: null, change: null })
 const focusAsk = () => document.getElementById('ask')?.focus()
-function write(text) { draft = text; drawn = ''; draw(); focusAsk() }
+function write(text, files = attached) { draft = text; attached = files; drawn = ''; draw(); focusAsk() }
+
+// ---------- Files ----------
+
+const sentWith = (x) => (x.files ?? []).map((file) => ({ name: file, src: `/api/file/${x.id}/${encodeURIComponent(file)}`, run: x.id, file }))
+const toSend = (list) => list.map(({ name, data, run, file }) => (run ? { run, file } : { name, data }))
+const readFile = (f, how) => new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ok(null); r[how](f) })
+async function addFiles(files) {
+  const chat = state.chat, added = []
+  let problem
+  for (const f of files) {
+    const bytes = f.size > LARGEST ? { length: f.size } : await readFile(f, 'readAsArrayBuffer') // a folder can't be read
+    const answer = bytes === null ? { problem: `${f.name} couldn’t be read. Folders can’t be added.` } : bytes.length > LARGEST ? { problem: 'Each file can be up to 10 MB.' } : check(f.name, new Uint8Array(bytes))
+    if (answer.problem) { problem ??= answer.problem; continue }
+    const type = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf' }[answer.kind] ?? 'text/plain;charset=utf-8' // so opening one shows it, and never runs it
+    added.push({ name: f.name, picture: type.startsWith('image/'), src: URL.createObjectURL(new Blob([bytes], { type })), data: (await readFile(f, 'readAsDataURL')).split(',')[1] ?? '' })
+  }
+  if (state.chat !== chat) return // you've moved to another conversation meanwhile
+  if (attached.length + added.length > MOST) problem = `You can add up to ${MOST} files.`
+  write(draft, [...attached, ...added].slice(0, MOST))
+  if (problem) say(problem)
+}
+const attachments = (list, extra) => list.length > 0 && h('.thumbs', {}, list.map((p) => {
+  const picture = p.picture ?? isPicture(p.name)
+  return h(`.thumb${picture ? '' : '.file'}`, {}, h('a', { href: p.src, target: '_blank', rel: 'noopener', title: p.name, 'aria-label': `Open ${p.name}` }, picture ? h('img', { src: p.src, alt: '' }) : [svg(ICONS.file), h('span', {}, p.name)]), extra?.(p))
+}))
+// Dropping one anywhere on the page adds it. Without this, the browser would leave the page to show it.
+const carries = (e) => [...e.dataTransfer?.types ?? []].includes('Files')
+const canAdd = () => !!document.getElementById('ask')
+addEventListener('dragover', (e) => { if (!carries(e)) return; e.preventDefault(); document.body.classList.toggle('dropping', canAdd()) })
+addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dropping') })
+addEventListener('drop', (e) => { document.body.classList.remove('dropping'); if (!carries(e)) return; e.preventDefault(); if (canAdd()) addFiles([...e.dataTransfer.files]) })
 
 // Asked once for each project, before its first build. What you were doing carries on after you answer.
 let next = null
@@ -136,15 +170,15 @@ async function setInternet(allow) {
 }
 
 async function send() {
-  const text = draft
+  const text = draft, files = attached
   if (!text.trim()) { say('Type what you want first.'); return focusAsk() }
   if (busy()) return say(working() ? 'Wait for this one to finish, or cancel it.' : 'Another conversation is still building. Wait for it, or cancel it there.')
   if (state.choose && !ui.change) return askWhich()
   askToNotify()
   if (!state.project && !await chooseProject()) return
   if (!askedInternet(send)) return
-  draft = ''
-  if (await act('build', { request: text, change: ui.change ?? undefined })) { reset(); write(draft) } else { if (!ui.change?.fix) ui.change = null; write(text) }
+  draft = ''; attached = []
+  if (await act('build', { request: text, files: toSend(files), change: ui.change ?? undefined })) { reset(); write(draft) } else { if (!ui.change?.fix) ui.change = null; write(text, files) }
 }
 // With more than one version, only you know which one you mean. Nothing is sent until you say.
 function askWhich() {
@@ -152,9 +186,9 @@ function askWhich() {
   document.getElementById('which-1')?.focus()
 }
 function changeThis(name) { ui.panel = null; ui.change = { run: state.choose.run, name }; send() }
-async function again(request, who, change) { if (busy()) return; if (state.choose && !change) { write(request); return setTimeout(askWhich) } askToNotify(); if (!askedInternet(() => again(request, who, change))) return; if (await act('build', { request, who, change: change ?? undefined })) { reset(); draw() } }
+async function again(request, who, change, files = []) { if (busy()) return; if (state.choose && !change) { write(request, files); return setTimeout(askWhich) } askToNotify(); if (!askedInternet(() => again(request, who, change, files))) return; if (await act('build', { request, who, files: toSend(files), change: change ?? undefined })) { reset(); draw() } }
 async function resume(run) { if (busy()) return say('Another conversation is still building. Wait for it, or cancel it there.'); askToNotify(); if (await act('resume', { run })) { reset(); draw() } }
-async function cancel() { ui.cancelling = false; const { added, request, change } = state.live; if (!await act('cancel')) return; if (!draft && !added && change?.fix) ui.change = change; write(draft || (added ? '' : request)) }
+async function cancel() { ui.cancelling = false; const { added, request, change } = state.live, back = sentWith(state.live), typed = draft || attached.length; if (!await act('cancel')) return; if (!typed && !added && change?.fix) ui.change = change; if (typed || added) write(draft); else write(request, back) }
 // In the first minute there's little to lose, so it stops at once.
 function askCancel() {
   if (Date.now() - Math.min(...Object.values(state.live.started)) < 60_000) return cancel()
@@ -169,15 +203,15 @@ const changes = {} // which version each of those drafts is for, if you've said
 const drafts = {} // what you typed in each conversation but haven't sent
 async function go(what, id) {
   const from = state.chat ?? 'new'
-  drafts[from] = draft; changes[from] = ui.change
+  drafts[from] = [draft, attached]; changes[from] = ui.change
   const r = await act(what, { id })
   if (!r) return
   reset()
   ui.listOpen = false; ui.deleting = null
-  const to = state.chat ?? 'new', text = drafts[to] ?? ''
+  const to = state.chat ?? 'new', [text, files] = drafts[to] ?? ['', []]
   ui.change = changes[to] ?? null
   delete drafts[to]; delete changes[to]
-  write(text)
+  write(text, files)
 }
 const fresh = () => go('fresh')
 const reopen = (id) => go('reopen', id)
@@ -419,12 +453,16 @@ function composer(first) {
   const project = state.project?.split('/').pop(), by = ui.change?.name ?? state.who, all = by === 'all'
   return h('form.card.stack.composer', { onsubmit: (e) => { e.preventDefault(); send() } },
     h(`label${first ? '' : '.hidden'}`, { for: 'ask' }, first ? 'What should we build?' : 'Ask for a change'),
+    attachments(attached, (p) => h('button', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => write(draft, attached.filter((x) => x !== p)) }, svg(ICONS.cross, 14))),
     h('textarea', { id: 'ask', placeholder: first ? hint : 'Ask for a change', value: draft, oninput: (e) => { draft = e.target.value; if (ui.change && !draft.trim()) { ui.change = null; draw() } },
+      onpaste: (e) => { const files = [...e.clipboardData.files]; if (files.length && !e.clipboardData.getData('text/plain')) { e.preventDefault(); addFiles(files) } }, // copied text can bring a picture of itself along
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!e.repeat) send() } } }),
     h('.row.between', {}, h('.row', {},
       first && h('button.picker', { type: 'button', 'aria-label': project ? `Project: ${project}. Change project` : 'Choose a project', onclick: chooseProject }, svg(ICONS.folder), h('span', {}, project ?? 'Choose a project')),
       picker('agents', coins(all ? Object.keys(NAMES) : [by]), all ? 'All agents' : NAMES[by]),
-      picker('models', svg(ICONS.dial), all ? [LEVELS[state.level], h('span.wide', {}, ' models')] : MODELS[state.level][by])),
+      picker('models', svg(ICONS.dial), all ? [LEVELS[state.level], h('span.wide', {}, ' models')] : MODELS[state.level][by]),
+      h('input', { id: 'files', type: 'file', multiple: true, hidden: true, onchange: (e) => addFiles([...e.target.files]) }),
+      h('button.picker.attach', { type: 'button', id: 'add-files', 'aria-label': 'Add files', title: 'Add files', onclick: () => document.getElementById('files').click() }, svg(ICONS.clip))),
     h('button.main', { type: 'submit', disabled: busy() }, first ? 'Build it' : 'Send')))
 }
 
@@ -507,7 +545,7 @@ function progress(live) {
 // What the agents answered.
 function reply(t, latest) {
   const o = t.outcome, v = t.versions, names = Object.keys(v)
-  const rerun = latest && !busy() && h('.row', {}, button('Run it again', () => again(t.request)), button('Edit the request', () => write(t.request), 'link'))
+  const rerun = latest && !busy() && h('.row', {}, button('Run it again', () => again(t.request, undefined, undefined, sentWith(t))), button('Edit the request', () => write(t.request, sentWith(t)), 'link'))
   const includes = t.includes && h('p.small.soft', {}, 'Use this also brings in the version it was built on.')
   const tryToo = (n) => latest && !busy() && button(`Have ${NAMES[other(n)]} try it too`, () => { askToNotify(); act('also', { run: t.id }) }, 'link')
   // Side by side, with the suggested one first. Without pictures of both, the words carry it.
@@ -553,8 +591,8 @@ function reply(t, latest) {
       const say = (text) => h('p', {}, `${text[0].toUpperCase()}${text.slice(1)}.`)
       return h('.card.stack', {}, heading(stopped ? 'You stopped this one' : names.length > 1 ? (o.unavailable ? 'No agent is available' : 'No agent finished') : o.unavailable ? `${NAMES[names[0]]} isn’t available` : `${NAMES[names[0]]} didn’t finish`),
         !stopped && (same && ![SIGNED_OUT, ...NO_REASON].includes(v[whys[0]].failed) ? say(v[whys[0]].failed) : whys.map((n) => (v[n].failed === SIGNED_OUT ? signedOut(n) : NO_REASON.includes(v[n].failed) ? h('p', {}, `${NAMES[n]} stopped unexpectedly. You can try again.`) : say(names.length > 1 ? `${NAMES[n]}: ${v[n].failed}` : v[n].failed)))),
-        stopped || names.length > 1 ? rerun : latest && !busy() && h('.row', {}, button(`Use ${NAMES[other(names[0])]} instead`, () => again(t.request, other(names[0])), 'main'),
-          button(`Try ${NAMES[names[0]]} again`, () => again(t.request, names[0])), button('Edit the request', () => write(t.request), 'link')))
+        stopped || names.length > 1 ? rerun : latest && !busy() && h('.row', {}, button(`Use ${NAMES[other(names[0])]} instead`, () => again(t.request, other(names[0]), undefined, sentWith(t)), 'main'),
+          button(`Try ${NAMES[names[0]]} again`, () => again(t.request, names[0], undefined, sentWith(t))), button('Edit the request', () => write(t.request, sentWith(t)), 'link')))
     },
   }
   return kinds[o.kind]()
@@ -566,7 +604,7 @@ function interrupted(p) {
   const text = !left.length ? 'Every version was finished. Only picking the best one is left.' : p.kept.length ? `${list(p.kept)}’s version was finished and is kept. ${list(left)} starts again.` : 'Nothing was finished yet, so it starts again from the beginning.'
   if (p.lost) return h('.card.stack', {}, heading('This build was interrupted'), h('p', {}, 'It builds on a version you took out. Use that one again to resume this, or just ask for something new.'))
   return h('.card.stack', {}, heading('This build was interrupted'), h('p', {}, text),
-    h('.row', {}, h('button.main', { type: 'button', disabled: busy(), onclick: () => resume(p.id) }, 'Resume'), button('Edit the request', () => write(p.request), 'link')))
+    h('.row', {}, h('button.main', { type: 'button', disabled: busy(), onclick: () => resume(p.id) }, 'Resume'), button('Edit the request', () => write(p.request, sentWith(p)), 'link')))
 }
 
 // Earlier turns fold into one line, so the newest answer stays easy to find.
@@ -598,7 +636,7 @@ const screens = {
       paused && h('section.turn', { id: 't-paused' }, asked(paused), interrupted(paused)),
       live && h('section.turn', { id: 't-live' }, asked(live), parts.filter((p) => typeof p !== 'function'),
         live.error && h('.card.stack', {}, heading('It couldn’t start'), h('p', {}, live.error),
-          h('.row', {}, button('Try again', () => again(live.request, undefined, live.change), 'main'), button('Edit the request', () => write(live.request))))),
+          h('.row', {}, button('Try again', () => again(live.request, undefined, live.change, sentWith(live)), 'main'), button('Edit the request', () => write(live.request, sentWith(live)))))),
       h('.dock', {}, ui.panel && panels[ui.panel]?.(), elsewhere(),
         ui.change ? h('p.small.soft', {}, `${NAMES[ui.change.name]} will ${ui.change.fix ? 'fix' : 'change'} its own version.`) : state.from && !live && !paused && h('p.small.soft', {}, `Your next change goes to ${NAMES[state.from]}’s version.`), composer(false)),
       ...parts.filter((p) => typeof p === 'function')]
@@ -630,6 +668,8 @@ const screens = {
 
 const svg = (body, size = 18) => new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`, 'image/svg+xml').documentElement
 const ICONS = {
+  clip: '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7l-8.500 8.500a1.700 1.700 0 0 1-2.400-2.400L14.500 7"/>',
+  file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   dial: '<path d="M4 8h9M19 8h1M4 16h1M11 16h9"/><circle cx="16" cy="8" r="2.5"/><circle cx="8" cy="16" r="2.5"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5.5 5 12.5 0 18M12 3c-5 5.5-5 12.5 0 18"/>',
@@ -692,7 +732,7 @@ function draw() {
   if (ui.code && !known(ui.code.run)) ui.code = null // moved on, maybe in another tab
   if (ui.warn && !known(ui.warn.run)) ui.warn = null
   const name = ui.warn ? 'warn' : ui.code ? 'code' : state.screen
-  const now = JSON.stringify([name, state, ui])
+  const now = JSON.stringify([name, state, ui, attached.map((p) => p.src)])
   if (now === drawn) return
   drawn = now
   const main = document.getElementById('main')

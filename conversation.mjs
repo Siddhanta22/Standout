@@ -41,7 +41,7 @@ export function remember(all, from) {
   const recent = turns.slice(-12)
   const items = recent.map((t, i) => {
     const kept = keptIn(t)
-    const lines = [`${i + 1}. They asked: ${cut(t.request, 1500)}`]
+    const lines = [`${i + 1}. They asked${t.files?.length ? ` (with ${t.files.join(', ')})` : ''}: ${cut(t.request, 1500)}`]
     if (kept) {
       lines.push(`   They kept this result: ${brief(t.results[kept].note, 600)}`)
       const passed = finished(t).find((n) => n !== kept)
