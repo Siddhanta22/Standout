@@ -8,6 +8,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
+import { ALL, agentsOf, forPage } from './agents.mjs'
 import { base, lostBase, remember, readNote } from './conversation.mjs'
 import { decide } from './outcome.mjs'
 import { alongside, changedFiles, fileDiff, hasKeys, undo, useVersion } from './files.mjs'
@@ -22,7 +23,6 @@ const HERE = import.meta.dirname
 const RUNS = process.env.BOTH_RUNS || path.join(HERE, 'runs')
 const SETTINGS = path.join(RUNS, 'settings.json')
 const PORT = Number(process.env.PORT ?? 4100)
-const AGENTS = ['claude', 'codex']
 
 const readJson = (file, other) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return other } }
 fs.mkdirSync(RUNS, { recursive: true })
@@ -37,7 +37,6 @@ let live = null // { child, id, request, names, steps, judging, error } while th
 // Folder names start with the time, down to the millisecond (older ones only to the second).
 const startedAt = (id) => id.replace(/T(\d\d)-(\d\d)-(\d\d)(?:-(\d{3})(?=-))?.*/, (_, h, m, s, ms = '000') => `T${h}:${m}:${s}.${ms}Z`)
 const dirOf = (id) => path.join(RUNS, id)
-const agentsOf = (who) => (who === 'all' ? AGENTS : [who])
 
 // What the page needs to know about one version.
 // What a version said when it couldn't start, for the agent that has to fix it.
@@ -55,7 +54,7 @@ function readRun(id) {
     if (r.outcome.kind === 'close') r.outcome = decide(r.results, r.verdicts, r.before) // saved before every result had a suggestion
     if (r.outcome.kind === 'failed' && Object.values(r.results).every((v) => v.failed === 'you stopped it')) r.outcome.stopped = true
     if (r.outcome.kind === 'failed' && Object.values(r.results).every((v) => v.unavailable)) r.outcome.unavailable = true
-    cache.set(id, { id, chat: turn.chat ?? id, who: turn.who ?? 'all', from: turn.from ?? null, on: turn.on ?? [], added: turn.added ?? null, also: turn.also ?? null, files: turn.files ?? [], asked: turn.asked ?? null,
+    cache.set(id, { id, chat: turn.chat ?? id, who: agentsOf(turn.who), from: turn.from ?? null, on: turn.on ?? [], added: turn.added ?? null, also: turn.also ?? null, files: turn.files ?? [], asked: turn.asked ?? null,
       request: r.request, project: r.project, copies: r.copies, outcome: r.outcome.winner && !r.results[r.outcome.winner].diff ? { ...r.outcome, unchanged: true } : r.outcome, results, at: startedAt(id) })
   }
   const used = readJson(path.join(dirOf(id), 'restore.json'))?.name ?? null, choice = readJson(path.join(dirOf(id), 'choice.json'))
@@ -75,12 +74,12 @@ function early(name) {
 }
 function finished(id, name) {
   if (live && live.id === id) {
-    const v = AGENTS.includes(name) ? early(name) : null
+    const v = ALL.includes(name) ? early(name) : null
     if (!v) throw new Problem('That version isn’t finished yet.', 404)
     return { t: { id, project: live.project, copies: { [name]: v.copy }, results: { [name]: brief(v.result) }, used: null }, copy: v.copy, gitDir: path.join(dirOf(id), `${name}.git`) }
   }
   const t = findRun(id)
-  if (!AGENTS.includes(name) || !t.results[name] || t.results[name].failed) throw new Problem('That version isn’t available.', 404)
+  if (!ALL.includes(name) || !t.results[name] || t.results[name].failed) throw new Problem('That version isn’t available.', 404)
   return { t, copy: t.copies[name], gitDir: path.join(dirOf(id), `${name}.git`) }
 }
 // Whether a build's own process is there, maybe started by a second Standout. After a restart its number can belong to something else.
@@ -116,14 +115,24 @@ const idle = (project) => {
 // ---------- Building ----------
 
 // Who gets the next request: your own pick, or else the agent whose version you're going on with.
-function nextAgent(turns) {
-  const last = turns.at(-1), { from, choose } = base(turns)
-  return settings.who ?? (last ? last.used ?? (choose ? 'all' : from?.name) ?? last.who : 'all')
+const usual = () => { const list = settings.group ? agentsOf(settings.group) : []; return list.length ? list : agentsOf() } // the last group you built with, or left ticked
+const picked = () => { const list = settings.who ? agentsOf(settings.who) : []; return list.length ? list : null }
+// Ends your pick. A group is remembered for new conversations; a single agent isn't.
+const unpick = () => ({ who: null, ...(picked()?.length > 1 && { group: picked() }) })
+function nextAgents(turns) {
+  const last = turns.at(-1), { from, choose } = base(turns), one = last?.used ?? (choose ? null : from?.name)
+  return picked() ?? (one ? [one] : last?.who ?? usual())
+}
+// The agents you ticked, as they're saved. 'all' still means the usual ones.
+function choice(who) {
+  const list = [who].flat()
+  if (!list.length || !list.every((n) => n === 'all' || ALL.includes(n))) throw new Problem('Unknown agent.')
+  return who === 'all' ? agentsOf() : agentsOf(list)
 }
 
 // The version you chose to change.
 function chosen(turns, { run, name }) {
-  const t = turns.find((x) => x.id === run), open = t && (t === turns.at(-1) || base(turns).choose?.run === run), v = open && AGENTS.includes(name) ? t.results[name] : null
+  const t = turns.find((x) => x.id === run), open = t && (t === turns.at(-1) || base(turns).choose?.run === run), v = open && ALL.includes(name) ? t.results[name] : null
   if (!v || v.failed || !v.diff || lostBase(t, turns) || (t.used && t.used !== name)) throw new Problem('That version can’t be changed any more.')
   return t.used ? {} : { from: { run, name } } // once it's used, your project is that version
 }
@@ -132,7 +141,7 @@ function chosen(turns, { run, name }) {
 // With `fix` it always goes back to its own agent.
 function build(request, who, change, files = []) {
   idle()
-  if (who !== undefined && !['all', ...AGENTS].includes(who)) throw new Problem('Unknown agent.')
+  const only = who === undefined ? null : choice(who)
   if (typeof request !== 'string' || !request.trim()) throw new Problem('Type what you want first.')
   const turns = turnsOf(settings.chat)
   const cut = pausedIn(settings.chat, turns), project = turns.at(-1)?.project ?? cut?.job.project ?? settings.project
@@ -140,10 +149,12 @@ function build(request, who, change, files = []) {
   const { from, choose } = change ? chosen(turns, change) : base(turns)
   if (choose) throw new Problem('Choose which version should change first.')
   const seen = filesFrom(files)
-  if (who) save({ who })
-  start({ request: request.trim(), project, change, files: seen, mayAsk: !turns.length && !seen.length && mightBeVague(request), who: !change ? nextAgent(turns) : !change.fix && AGENTS.includes(settings.who) ? settings.who : change.name, from, memory: remember(turns.filter((t) => !t.outcome.stopped && !t.outcome.unavailable), from),
+  if (only) save({ who: only })
+  const mine = picked()
+  if (mine?.length > 1) save({ group: mine }) // ticking down to one agent later won't lose it
+  start({ request: request.trim(), project, change, files: seen, mayAsk: !turns.length && !seen.length && mightBeVague(request), who: !change ? nextAgents(turns) : !change.fix && mine?.length === 1 ? mine : [change.name], from, memory: remember(turns.filter((t) => !t.outcome.stopped && !t.outcome.unavailable), from),
     on: from ? turns.find((t) => t.id === from.run).on : turns.filter((t) => t.used).map((t) => t.id) })
-  if (change && settings.who === 'all') save({ who: null }) // you're on one version now, so later changes stay with it
+  if (change && mine?.length > 1) save(unpick()) // you're on one version now, so later changes stay with it
   if (cut) fs.writeFileSync(path.join(dirOf(cut.id), 'turn.json'), JSON.stringify({ ...cut.job, replaced: true })) // you moved on from it
 }
 
@@ -159,13 +170,13 @@ const filesFrom = (list) => {
 }
 const sameAs = (run, names = []) => filesFrom(names.map((file) => ({ run, file })))
 
-// The other agent does the same request from the same starting point, then both are judged.
-function also(id) {
+// Another agent does the same request from the same starting point, then all of them are judged.
+function also(id, name) {
   idle()
-  const t = findRun(id), turns = turnsOf(t.chat), done = AGENTS.filter((n) => t.results[n]?.diff && !t.results[n].failed)
-  if (t.chat !== settings.chat || turns.at(-1).id !== id || t.used || done.length !== 1) throw new Problem('That isn’t possible for this request any more.', 409)
+  const t = findRun(id), turns = turnsOf(t.chat), done = ALL.filter((n) => t.results[n]?.diff && !t.results[n].failed), added = name ?? ALL.find((n) => !done.includes(n))
+  if (t.chat !== settings.chat || turns.at(-1).id !== id || t.used || !done.length || !['single', 'only'].includes(t.outcome.kind) || !ALL.includes(added) || done.includes(added)) throw new Problem('That isn’t possible for this request any more.', 409)
   const old = readJson(path.join(dirOf(id), 'turn.json'), {})
-  start({ request: t.request, asked: t.asked, project: t.project, files: sameAs(id, t.files), who: 'all', from: t.from, also: id, added: AGENTS.find((n) => n !== done[0]), memory: old.memory ?? '', on: t.on, internet: !!old.internet })
+  start({ request: t.request, asked: t.asked, project: t.project, files: sameAs(id, t.files), who: agentsOf([...done, added]), from: t.from, also: id, added, memory: old.memory ?? '', on: t.on, internet: !!old.internet })
 }
 
 // Goes on with a build that was cut off: what was finished is kept, and the rest starts again from the same files.
@@ -187,7 +198,7 @@ function answer(id, text, files = []) {
   if (!cut?.question || cut.id !== id) throw new Problem('That question isn’t waiting for an answer any more.', 409)
   if (typeof text !== 'string') throw new Problem('Type your answer, or choose Just build it.')
   const { request, project, memory, on } = cut.job, said = text.trim()
-  start({ request, asked: said ? { question: cut.question.question, answer: said } : null, project, files: filesFrom(files), who: nextAgent([]), memory, on })
+  start({ request, asked: said ? { question: cut.question.question, answer: said } : null, project, files: filesFrom(files), who: nextAgents([]), memory, on })
   fs.writeFileSync(path.join(dirOf(id), 'turn.json'), JSON.stringify({ ...cut.job, replaced: true }))
 }
 
@@ -247,7 +258,7 @@ function waitForEnd(res) {
   res.on('close', () => waiting.delete(res))
 }
 
-// Ends the build with what's already finished: the other agents stop, and so do the judges.
+// Ends the build with what's already finished: the rest stop, and so do the judges.
 function finishNow() {
   if (!live?.child?.connected || !Object.values(live.steps).includes('Finished')) throw new Problem('Nothing is finished yet.', 409)
   for (const n of live.names) if (live.steps[n] !== 'Finished') live.child.send({ stop: n })
@@ -286,7 +297,7 @@ async function use(id, name, force) {
   if (lostBase(t, turnsOf(t.chat))) throw new Problem('This version builds on an earlier one that you’ve since undone. Use that one first.', 409)
   const done = useVersion(t.project, dirOf(id), name, copy, { force })
   if (done.conflicts.length) return done
-  save({ applied: [...(settings.applied ?? []).filter((dir) => dir !== dirOf(id)), dirOf(id)], who: null })
+  save({ applied: [...(settings.applied ?? []).filter((dir) => dir !== dirOf(id)), dirOf(id)], ...unpick() })
   // Kept on this computer only, to learn how often the recommendation is the one you use.
   fs.writeFileSync(path.join(dirOf(id), 'choice.json'), JSON.stringify({ used: name, recommended: t.outcome.winner ?? null, outcome: t.outcome.kind, skipped: done.skipped, at: new Date().toISOString() }))
   return done
@@ -336,7 +347,7 @@ function listChats(runs) {
 // A build carries on while you look at something else.
 function leave(chat) {
   if (!live?.child) live = null
-  save({ chat, who: null })
+  save({ chat, ...unpick() })
 }
 function reopen(id) {
   if (!turnsOf(id).length && live?.chat !== id && !pausedIn(id)) throw new Problem('That conversation isn’t available any more.', 404)
@@ -352,7 +363,7 @@ function deleteChat(id) {
   if (mine.some(stillRuns)) throw new Problem('This conversation is still building. Cancel it first.', 409)
   if (live?.chat === id) live = null
   for (const [key, p] of previews) if (mine.includes(p.run)) closePreview(key)
-  save({ applied: (settings.applied ?? []).filter((dir) => !mine.includes(path.basename(dir))), ...(settings.chat === id && { chat: null, who: null }) })
+  save({ applied: (settings.applied ?? []).filter((dir) => !mine.includes(path.basename(dir))), ...(settings.chat === id && { chat: null, ...unpick() }) })
   for (const run of mine) { fs.rmSync(dirOf(run), { recursive: true, force: true }); cache.delete(run) }
 }
 
@@ -368,7 +379,7 @@ function state() {
   const runs = allRuns(), turns = runs.filter((t) => t.chat === settings.chat), here = live?.chat === settings.chat ? live : null
   const paused = here ? null : pausedIn(settings.chat, turns)
   const project = turns.at(-1)?.project ?? here?.project ?? paused?.job.project ?? settings.project
-  const common = { project, internet: project ? allowed(project) : null, level: settings.level, who: settings.who ?? (here?.change ? here.change.name : nextAgent(turns)), chat: settings.chat, chats: listChats(runs), building: live?.child ? { chat: live.chat, request: live.request } : null }
+  const common = { project, internet: project ? allowed(project) : null, level: settings.level, who: picked() ?? (here?.change ? [here.change.name] : nextAgents(turns)), chat: settings.chat, chats: listChats(runs), building: live?.child ? { chat: live.chat, request: live.request } : null }
   if (!turns.length && !here && !paused) {
     const last = applied().at(-1)
     return { ...common, chat: null, screen: 'home', last: last ? { id: last.id, request: last.request, name: last.used, project: path.basename(last.project) } : null }
@@ -435,7 +446,7 @@ async function openVersion(id, name) {
   }
   try { return { url: (await previews.get(copy).ready).url, keys: canStart(copy) && hasKeys(t.project) } } catch (e) {
     if (!(e instanceof CantOpen)) throw e
-    if (e.message === PORT_TAKEN && live?.id === id) throw new Problem('The other version is being checked right now. Open this one again in a moment.', 409) // both need the same port
+    if (e.message === PORT_TAKEN && live?.id === id) throw new Problem('Another version is being checked right now. Open this one again in a moment.', 409) // they need the same port
     if (e.crash === undefined) throw new Problem(e.message)
     if (needsSetting(e.crash)) throw new Problem(`This version needs a setting from you before it can start: ${e.crash}`) // nothing an agent could fix
     throw Object.assign(new Problem('This version couldn’t start.'), { crash: e.crash })
@@ -470,7 +481,7 @@ const openEditor = (id, name) => new Promise((resolve, reject) => {
 
 // Opens Terminal with the agent's own sign-in running. You sign in there yourself; Standout never sees it.
 const signIn = (name) => new Promise((resolve, reject) => {
-  if (!AGENTS.includes(name)) throw new Problem('Unknown agent.')
+  if (!ALL.includes(name)) throw new Problem('Unknown agent.')
   const bin = findAgent(name)
   if (!bin) throw new Problem('It isn’t installed on this computer.')
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'standout-')), 'sign-in.command')
@@ -491,12 +502,12 @@ const actions = {
     if (!project || typeof allow !== 'boolean') throw new Problem('Choose a project first.')
     save({ internet: { ...settings.internet, [project]: allow } })
   },
-  who: ({ who }) => { if (!['all', ...AGENTS].includes(who)) throw new Problem('Unknown agent.'); save({ who }) },
+  who: ({ who }) => save({ who: choice(who) }),
   build: ({ request, who, change, files }) => build(request, who, change, files),
   resume: ({ run }) => resume(run),
-  also: ({ run }) => also(run),
+  also: ({ run, name }) => also(run, name),
   answer: ({ run, text, files }) => answer(run, text, files),
-  stop: ({ name }) => { if (AGENTS.includes(name) && live?.child?.connected) live.child.send({ stop: name }) },
+  stop: ({ name }) => { if (ALL.includes(name) && live?.child?.connected) live.child.send({ stop: name }) },
   finish: finishNow,
   cancel,
   fresh: () => leave(null),
@@ -551,6 +562,7 @@ const server = http.createServer(async (req, res) => {
       if (!files.some((f) => f.path === file)) throw new Problem('Not found.', 404)
       return send(200, fileDiff(gitDir, copy, file))
     }
+    if (url.pathname === '/agents.js') return send(200, forPage(), TYPES['.js'])
     const page = { '/': 'index.html', '/app.js': 'app.js', '/kinds.js': 'kinds.js', '/style.css': 'style.css' }[url.pathname]
     if (!page) throw new Problem('Not found.', 404)
     send(200, fs.readFileSync(path.join(HERE, 'app', page)), `${TYPES[path.extname(page)]}; charset=utf-8`)

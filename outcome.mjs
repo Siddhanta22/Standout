@@ -9,24 +9,33 @@ function checked(r, before) {
 }
 const failures = (r, before) => Object.entries(checked(r, before)).filter(([, t]) => t.worked === 'no').map(([what]) => what)
 
-// Working comes first: if only one version fails something the other one does, the other one wins, whatever the judges would like better.
+// What each version fails that another one does. Changing nothing never breaks anything, and proves nothing about the others.
+function behind(results, before) {
+  const all = Object.fromEntries(Object.keys(results).filter((n) => !results[n].failed && results[n].diff).map((n) => [n, checked(results[n], before)]))
+  return Object.fromEntries(Object.entries(all).map(([n, mine]) => [n, Object.keys(mine).filter((what) => mine[what].worked === 'no' && Object.values(all).some((x) => x[what]?.worked === 'yes'))]))
+}
+// Working comes first: a version that fails something another one does can't win, whatever the judges would like better.
+// If that's true of all of them, they're all still in it.
+export function contenders(results, before) {
+  const lost = behind(results, before), finished = Object.keys(results).filter((n) => !results[n].failed), left = finished.filter((n) => !lost[n]?.length)
+  return left.length ? left : finished
+}
+// Only one left, so there is nothing to judge. `lost` is what works in it and not in the others.
 export function settled(results, before) {
-  const names = Object.keys(results)
-  if (names.length !== 2 || names.some((n) => results[n].failed || !results[n].diff)) return null // changing nothing never breaks anything
-  const lost = Object.fromEntries(names.map((n, i) => {
-    const mine = checked(results[n], before), theirs = checked(results[names[1 - i]], before)
-    return [n, Object.keys(mine).filter((what) => mine[what].worked === 'no' && theirs[what]?.worked === 'yes').map((what) => ({ what, saw: mine[what].saw }))]
-  }))
-  const loser = names.filter((n) => lost[n].length)
-  if (loser.length !== 1) return null // neither, or each fails something: that needs judging
-  return { winner: names.find((n) => n !== loser[0]), lost: lost[loser[0]].slice(0, 3) }
+  const finished = Object.keys(results).filter((n) => !results[n].failed), left = contenders(results, before)
+  if (finished.length < 2 || left.length !== 1) return null
+  const [winner] = left, works = checked(results[winner], before), found = {}
+  for (const [n, list] of Object.entries(behind(results, before))) {
+    for (const what of list) if (works[what]?.worked === 'yes') (found[what] ??= { what, saw: checked(results[n], before)[what].saw, in: [] }).in.push(n)
+  }
+  return { winner, lost: Object.values(found).slice(0, 3) }
 }
 
 // When no version opens, suggesting one would only mislead, so there is nothing to judge either.
 const opens = (r) => r.tried?.find((t) => t.what === 'It opens')?.worked
 export const noneOpen = (results) => { const all = Object.values(results).filter((r) => !r.failed && r.diff); return all.length > 1 && all.every((r) => opens(r) === 'no') }
 
-// Turns the two results and the two judges' answers into the one thing the user sees.
+// Turns the results and the judges' answers into the one thing the user sees.
 export function decide(results, verdicts = {}, before = {}) {
   const o = pick(results, verdicts, before), broken = o.winner ? failures(results[o.winner], before) : []
   return broken.length ? { ...o, broken } : o
@@ -40,20 +49,19 @@ function pick(results, verdicts, before) {
   if (noneOpen(results)) return { kind: 'unjudged', unopened: true }
   const sure = settled(results, before)
   if (sure) return { kind: 'best', winner: sure.winner, judges: 0, lost: sure.lost, reasons: [], concern: '', difference: '' }
-  const short = (v) => ({ reasons: v.reasons.slice(0, 3), concern: v.concern, difference: v.difference ?? '' })
+  const short = (v) => ({ reasons: v.reasons.slice(0, 3), concern: v.concern, difference: v.difference ?? '', ...(v.differences && { differences: v.differences }) })
   const answered = Object.keys(verdicts).filter((n) => !verdicts[n].error)
   if (answered.length === 0) return Object.values(verdicts).some((v) => v.skipped) ? { kind: 'unjudged', skipped: true } : { kind: 'unjudged' }
-  const { claude, codex } = verdicts
-  if (answered.length === 2 && claude.winner !== codex.winner) {
-    // Both have something going for them, so suggest the one with less that doesn't work, then the smaller change.
-    const [winner] = finished.filter((n) => results[n].diff).toSorted((a, b) => failures(results[a], before).length - failures(results[b], before).length || results[a].diff.length - results[b].diff.length)
-    // Close doesn't mean both are good. `working` is only what was seen to work, with nothing failing.
+  const votes = Object.groupBy(answered, (n) => verdicts[n].winner), most = Math.max(...Object.values(votes).map((x) => x.length)), leaders = Object.keys(votes).filter((n) => votes[n].length === most)
+  // The reasons come from a rival's judge if one agrees, rather than from the winner's own.
+  const voice = (n) => short(verdicts[votes[n].find((judge) => judge !== n) ?? votes[n][0]])
+  if (leaders.length > 1) {
+    // Each has something going for it, so suggest the one with less that doesn't work, then the smaller change.
+    const [winner] = (leaders.some((n) => results[n].diff) ? leaders : finished).filter((n) => results[n].diff).toSorted((a, b) => failures(results[a], before).length - failures(results[b], before).length || results[a].diff.length - results[b].diff.length)
+    // Close doesn't mean all are good. `working` is only what was seen to work, with nothing failing.
     const failing = finished.filter((n) => failures(results[n], before).length)
     const working = finished.filter((n) => results[n].diff && !failing.includes(n) && Object.values(checked(results[n], before)).some((t) => t.worked === 'yes'))
-    return { kind: 'near', winner, working, failing, for: { [claude.winner]: short(claude), [codex.winner]: short(codex) } }
+    return { kind: 'near', winner, working, failing, for: Object.fromEntries(leaders.map((n) => [n, voice(n)])) }
   }
-  const winner = verdicts[answered[0]].winner
-  // When both agree, the reasons come from the rival's judge.
-  const voice = answered.length === 1 ? answered[0] : winner === 'claude' ? 'codex' : 'claude'
-  return { kind: 'best', winner, judges: answered.length, ...short(verdicts[voice]) }
+  return { kind: 'best', winner: leaders[0], judges: answered.length, ...voice(leaders[0]) }
 }

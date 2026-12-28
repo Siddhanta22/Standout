@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { described } from '../attached.mjs'
-import { decide, noneOpen, settled } from '../outcome.mjs'
+import { contenders, decide, noneOpen, settled } from '../outcome.mjs'
 const ok = { failed: null, diff: 'x' }, bad = { failed: 'why', diff: '' }, same = { failed: null, diff: '' }
 const v = (winner, reasons = ['r']) => ({ winner, reasons, concern: 'c', difference: 'd' })
 const kind = (...a) => decide(...a).kind
@@ -57,7 +57,7 @@ const tried = (...list) => ({ ...ok, checks: {}, tried: list.map(([what, worked]
 test('a version that fails something the other one does can’t win, whatever the judges say', () => {
   const r = { claude: tried(['order', 'no']), codex: tried(['order', 'yes']) }
   const o = decide(r, { claude: v('claude'), codex: v('claude') })
-  assert.deepEqual([o.kind, o.winner, o.judges, o.lost, o.broken], ['best', 'codex', 0, [{ what: 'order', saw: 'saw order' }], undefined])
+  assert.deepEqual([o.kind, o.winner, o.judges, o.lost, o.broken], ['best', 'codex', 0, [{ what: 'order', saw: 'saw order', in: ['claude'] }], undefined])
 })
 test('something that couldn’t be checked is not a failure', () => {
   assert.equal(settled({ claude: tried(['order', 'no']), codex: tried(['order', 'unsure']) }), null)
@@ -88,4 +88,21 @@ test('someone without tools reads the words of a file, and is told about the pic
   const text = described(['spec.md', 'a.png'], dir)
   assert.match(text, /<file_with_request name="spec\.md">\nSell cakes\n/)
   assert.match(text, /a picture that you can’t see/)
+})
+
+test('with three, most votes win, and a tie is close', () => {
+  const r = { claude: ok, codex: ok, extra: { ...ok, diff: 'much longer' } }
+  const won = decide(r, { claude: v('claude'), codex: v('extra', ['rival']), extra: v('extra', ['own']) })
+  assert.deepEqual([won.kind, won.winner, won.judges, won.reasons], ['best', 'extra', 3, ['rival']])
+  const tie = decide(r, { claude: v('codex'), codex: v('claude'), extra: { error: 'e' } })
+  assert.deepEqual([tie.kind, Object.keys(tie.for).sort(), ['claude', 'codex'].includes(tie.winner)], ['near', ['claude', 'codex'], true])
+  assert.equal(decide({ claude: bad, codex: bad, extra: ok }).kind, 'only')
+})
+test('with three, the ones that fail something another does are out, unless that is all of them', () => {
+  const yes = tried(['a', 'yes'], ['b', 'yes']), no = tried(['a', 'no'], ['b', 'yes'])
+  assert.deepEqual(contenders({ claude: no, codex: yes, extra: yes }), ['codex', 'extra'])
+  assert.equal(settled({ claude: no, codex: yes, extra: yes }), null)
+  assert.deepEqual(settled({ claude: no, codex: no, extra: yes }), { winner: 'extra', lost: [{ what: 'a', saw: 'saw a', in: ['claude', 'codex'] }] })
+  assert.equal(contenders({ claude: no, codex: tried(['a', 'yes'], ['b', 'no']), extra: tried(['a', 'no'], ['b', 'no']) }).length, 3)
+  assert.deepEqual(contenders({ claude: no, codex: same, extra: yes }), ['codex', 'extra']) // changing nothing breaks nothing
 })

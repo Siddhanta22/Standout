@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { AGENTS } from './agents.mjs'
 import { must } from './files.mjs'
 
 const wsl = process.platform === 'linux' && (!!process.env.WSL_DISTRO_NAME || /microsoft/i.test(os.release()))
@@ -67,16 +68,13 @@ export const copyFolder = (from, to) => must('cp', copyArgs(from, to))
 
 // ---------- The agents ----------
 
-// Each agent's own program, and the VS Code extension that brings one along.
-const AGENTS = {
-  claude: { extension: 'anthropic.claude-code-', inside: 'resources/native-binary/claude', signIn: 'auth login' },
-  codex: { extension: 'openai.chatgpt-', inside: `bin/${process.platform === 'darwin' ? 'macos' : 'linux'}-${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}/codex`, signIn: 'login' },
-}
+// Its own command if you have one, or else the program its VS Code extension brings along.
 export function findAgent(name) {
   const chosen = process.env[`${name.toUpperCase()}_BIN`], { extension, inside } = AGENTS[name]
   if (chosen) return fs.existsSync(chosen) ? chosen : null
   const installed = onPath(name, safePath(process.env.PATH))
   if (installed) return installed
+  if (!extension) return null
   const root = path.join(os.homedir(), SYSTEM === 'wsl' ? '.vscode-server/extensions' : '.vscode/extensions')
   const newest = (fs.existsSync(root) ? fs.readdirSync(root) : [])
     .filter((d) => d.startsWith(extension) && fs.existsSync(path.join(root, d, inside)))
@@ -85,7 +83,7 @@ export function findAgent(name) {
 }
 // What the terminal runs so you can sign in: the same program Standout uses, which may not be a command you could type.
 export function signInScript(name, bin) {
-  const label = { claude: 'Claude', codex: 'Codex' }[name]
+  const label = AGENTS[name].name
   return `#!/bin/bash
 rm -f "$0"
 clear
