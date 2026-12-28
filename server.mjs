@@ -14,6 +14,7 @@ import { alongside, changedFiles, fileDiff, hasKeys, undo, useVersion } from './
 import { CantOpen, PORT_TAKEN, TYPES, canStart, installer, isPage, newPackages, openCopy } from './open.mjs'
 import { needsSetting } from './trying.mjs'
 import { BODY_LIMIT, readFiles, saveFiles } from './attached.mjs'
+import { mightBeVague } from './asking.mjs'
 import { isPicture } from './app/kinds.js'
 import { editor, findAgent, folderWindows, fromWindow, holdsHome, missing, signInScript, tooWide } from './system.mjs'
 
@@ -54,7 +55,7 @@ function readRun(id) {
     if (r.outcome.kind === 'close') r.outcome = decide(r.results, r.verdicts, r.before) // saved before every result had a suggestion
     if (r.outcome.kind === 'failed' && Object.values(r.results).every((v) => v.failed === 'you stopped it')) r.outcome.stopped = true
     if (r.outcome.kind === 'failed' && Object.values(r.results).every((v) => v.unavailable)) r.outcome.unavailable = true
-    cache.set(id, { id, chat: turn.chat ?? id, who: turn.who ?? 'all', from: turn.from ?? null, on: turn.on ?? [], added: turn.added ?? null, also: turn.also ?? null, files: turn.files ?? [],
+    cache.set(id, { id, chat: turn.chat ?? id, who: turn.who ?? 'all', from: turn.from ?? null, on: turn.on ?? [], added: turn.added ?? null, also: turn.also ?? null, files: turn.files ?? [], asked: turn.asked ?? null,
       request: r.request, project: r.project, copies: r.copies, outcome: r.outcome.winner && !r.results[r.outcome.winner].diff ? { ...r.outcome, unchanged: true } : r.outcome, results, at: startedAt(id) })
   }
   const used = readJson(path.join(dirOf(id), 'restore.json'))?.name ?? null, choice = readJson(path.join(dirOf(id), 'choice.json'))
@@ -90,6 +91,8 @@ function stillRuns(id) {
   return spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout.includes(id)
 }
 // The newest build of a conversation, if it was cut off before it had an answer. Asking for something else takes its place.
+// What Standout asked back before building, if the request was too vague.
+const questionOf = (id) => readJson(path.join(dirOf(id), 'question.json'), null)
 function pausedIn(chat, turns = turnsOf(chat)) {
   if (!chat || live?.chat === chat) return null
   for (const id of fs.readdirSync(RUNS).filter((x) => /^\d{4}-/.test(x)).sort().reverse()) {
@@ -98,7 +101,7 @@ function pausedIn(chat, turns = turnsOf(chat)) {
     if (job.chat !== chat || job.cancelled || job.replaced || !job.resumes || cache.has(id)) continue
     if (stillRuns(id)) return null
     const names = agentsOf(job.who)
-    return { id, chat, job, names, kept: names.filter((n) => readJson(path.join(dirOf(id), `ready-${n}.json`), null)), lost: lostBase({ on: job.on ?? [] }, turns) }
+    return { id, chat, job, names, question: questionOf(id), kept: names.filter((n) => readJson(path.join(dirOf(id), `ready-${n}.json`), null)), lost: lostBase({ on: job.on ?? [] }, turns) }
   }
   return null
 }
@@ -138,7 +141,7 @@ function build(request, who, change, files = []) {
   if (choose) throw new Problem('Choose which version should change first.')
   const seen = filesFrom(files)
   if (who) save({ who })
-  start({ request: request.trim(), project, change, files: seen, who: !change ? nextAgent(turns) : !change.fix && AGENTS.includes(settings.who) ? settings.who : change.name, from, memory: remember(turns.filter((t) => !t.outcome.stopped && !t.outcome.unavailable), from),
+  start({ request: request.trim(), project, change, files: seen, mayAsk: !turns.length && !seen.length && mightBeVague(request), who: !change ? nextAgent(turns) : !change.fix && AGENTS.includes(settings.who) ? settings.who : change.name, from, memory: remember(turns.filter((t) => !t.outcome.stopped && !t.outcome.unavailable), from),
     on: from ? turns.find((t) => t.id === from.run).on : turns.filter((t) => t.used).map((t) => t.id) })
   if (change && settings.who === 'all') save({ who: null }) // you're on one version now, so later changes stay with it
   if (cut) fs.writeFileSync(path.join(dirOf(cut.id), 'turn.json'), JSON.stringify({ ...cut.job, replaced: true })) // you moved on from it
@@ -162,7 +165,7 @@ function also(id) {
   const t = findRun(id), turns = turnsOf(t.chat), done = AGENTS.filter((n) => t.results[n]?.diff && !t.results[n].failed)
   if (t.chat !== settings.chat || turns.at(-1).id !== id || t.used || done.length !== 1) throw new Problem('That isn’t possible for this request any more.', 409)
   const old = readJson(path.join(dirOf(id), 'turn.json'), {})
-  start({ request: t.request, project: t.project, files: sameAs(id, t.files), who: 'all', from: t.from, also: id, added: AGENTS.find((n) => n !== done[0]), memory: old.memory ?? '', on: t.on, internet: !!old.internet })
+  start({ request: t.request, asked: t.asked, project: t.project, files: sameAs(id, t.files), who: 'all', from: t.from, also: id, added: AGENTS.find((n) => n !== done[0]), memory: old.memory ?? '', on: t.on, internet: !!old.internet })
 }
 
 // Goes on with a build that was cut off: what was finished is kept, and the rest starts again from the same files.
@@ -170,10 +173,22 @@ function resume(id) {
   idle()
   const cut = pausedIn(settings.chat)
   if (!cut || cut.id !== id) throw new Problem('That build can’t be resumed any more.', 409)
+  if (cut.question) return answer(id, '')
   if (cut.lost) throw new Problem('This builds on a version you’ve since undone. Use that one again first.', 409)
   const { job } = cut, begun = fs.existsSync(path.join(dirOf(id), 'begun.json'))
-  start({ request: job.request, project: job.project, files: sameAs(id, job.files), change: job.change, who: job.who, from: job.from, also: job.also, added: job.added, memory: job.memory, on: job.on, level: job.level,
+  start({ request: job.request, asked: job.asked, project: job.project, files: sameAs(id, job.files), change: job.change, who: job.who, from: job.from, also: job.also, added: job.added, memory: job.memory, on: job.on, level: job.level,
     internet: !!job.internet && allowed(job.project) !== false, resume: begun ? id : job.resume ?? null, done: begun ? cut.kept : [] })
+}
+
+// Builds the request with your answer, or as it was if you'd rather not say more.
+function answer(id, text, files = []) {
+  idle()
+  const cut = pausedIn(settings.chat)
+  if (!cut?.question || cut.id !== id) throw new Problem('That question isn’t waiting for an answer any more.', 409)
+  if (typeof text !== 'string') throw new Problem('Type your answer, or choose Just build it.')
+  const { request, project, memory, on } = cut.job, said = text.trim()
+  start({ request, asked: said ? { question: cut.question.question, answer: said } : null, project, files: filesFrom(files), who: nextAgent([]), memory, on })
+  fs.writeFileSync(path.join(dirOf(id), 'turn.json'), JSON.stringify({ ...cut.job, replaced: true }))
 }
 
 function start({ from, also: other, done, files = [], ...job }) {
@@ -188,7 +203,7 @@ function start({ from, also: other, done, files = [], ...job }) {
   const child = fork(path.join(HERE, 'both.mjs'), ['--run', dirOf(id)], { silent: true, env: { ...process.env, BOTH_RUNS: RUNS, STANDOUT_PORT: String(server.address().port) } })
   fs.writeFileSync(path.join(dirOf(id), 'pid.json'), String(child.pid))
   const names = agentsOf(job.who), kept = done ?? (job.added ? names.filter((n) => n !== job.added) : [])
-  const run = live = { child, id, chat: settings.chat, project: job.project, request: job.request, files: saved, added: job.added ?? null, change: job.change ?? null, names, judging: false, error: null,
+  const run = live = { child, id, chat: settings.chat, project: job.project, request: job.request, files: saved, asked: job.asked ?? null, added: job.added ?? null, change: job.change ?? null, names, judging: false, error: null,
     steps: Object.fromEntries(names.map((n) => [n, kept.includes(n) ? 'Finished' : 'Copying your project'])), whys: {}, ready: {}, closed: {} }
   run.over = new Promise((ok) => child.on('close', ok))
   // When each agent started and ended, and what it has done so far, for the page.
@@ -213,10 +228,11 @@ function start({ from, also: other, done, files = [], ...job }) {
     if (live !== run) return // cancelled
     live = null
     // Cut off after it had begun: it waits for Resume. Before that, there is something to tell you.
-    if (!readRun(id) && !fs.existsSync(path.join(dirOf(id), 'begun.json'))) {
+    const question = questionOf(id)?.question
+    if (!question && !readRun(id) && !fs.existsSync(path.join(dirOf(id), 'begun.json'))) {
       live = run; run.child = null; run.error = problem.trim() || 'It stopped unexpectedly. You can try again.'
-    } else if (!readRun(id)) console.error(problem.trim())
-    ended({ id, chat: run.chat, request: run.request, outcome: readRun(id)?.outcome ?? null })
+    } else if (!question && !readRun(id)) console.error(problem.trim())
+    ended({ id, chat: run.chat, request: run.request, question, outcome: readRun(id)?.outcome ?? null })
   })
 }
 
@@ -307,7 +323,7 @@ function listChats(runs) {
     if (!p) continue
     let item = chats.find((c) => c.id === chat)
     if (!item) chats.push(item = { id: chat, request: p.job.request, count: 0, project: path.basename(p.job.project), kind: 'failed', winner: null, used: null, building: false })
-    Object.assign(item, { count: item.count + 1, at: startedAt(p.id), paused: true })
+    Object.assign(item, { count: item.count + 1, at: startedAt(p.id), paused: true, question: !!p.question })
   }
   if (live) {
     let chat = chats.find((c) => c.id === live.chat)
@@ -344,7 +360,7 @@ function deleteChat(id) {
 const version = (id, n, copy, { diff, shot, note, ...v }) => ({ ...v, note: readNote(note).said, start: v.start ?? readNote(note).start, changed: diff, shot: shot ? `/api/shot/${id}/${n}` : null, page: !v.failed && (isPage(copy) || canStart(copy)) })
 function show(t, turns, undoable) {
   const versions = Object.fromEntries(Object.entries(t.results).map(([n, v]) => [n, version(t.id, n, t.copies[n], v)]))
-  return { id: t.id, request: t.request, files: t.files, added: t.added, versions, outcome: t.outcome, used: t.used, undone: t.undone, skipped: t.skipped,
+  return { id: t.id, request: t.request, files: t.files, asked: t.asked, added: t.added, versions, outcome: t.outcome, used: t.used, undone: t.undone, skipped: t.skipped,
     canUndo: !!t.used && canUndo(t, undoable), needs: t.used && canUndo(t, undoable) ? needs(t) : [], continued: turns.find((x) => x.from?.run === t.id)?.from.name ?? null, compared: turns.find((x) => x.also === t.id)?.added ?? null, includes: !!t.from, lost: !t.used && lostBase(t, turns) }
 }
 
@@ -359,8 +375,8 @@ function state() {
   }
   const undoable = applied(), { from, choose } = base(turns)
   return { ...common, screen: 'chat', from: from?.name ?? null, choose: choose ?? null, turns: turns.map((t) => show(t, turns, undoable)),
-    paused: paused && { id: paused.id, request: paused.job.request, files: paused.job.files ?? [], added: paused.job.added ?? null, names: paused.names, kept: paused.kept, lost: paused.lost },
-    live: here && { id: here.id, versions: Object.fromEntries(here.names.filter(early).map((n) => [n, version(here.id, n, here.ready[n].copy, brief(here.ready[n].result))])), whys: here.whys, closed: here.closed, request: here.request, files: here.files, change: here.change, added: here.added, names: here.names, steps: here.steps, judging: here.judging, error: here.error, started: here.started, ended: here.ended, judgingSince: here.judgingSince } }
+    paused: paused && { id: paused.id, request: paused.job.request, files: paused.job.files ?? [], asked: paused.job.asked ?? null, question: paused.question, added: paused.job.added ?? null, names: paused.names, kept: paused.kept, lost: paused.lost },
+    live: here && { id: here.id, versions: Object.fromEntries(here.names.filter(early).map((n) => [n, version(here.id, n, here.ready[n].copy, brief(here.ready[n].result))])), whys: here.whys, closed: here.closed, request: here.request, files: here.files, asked: here.asked, change: here.change, added: here.added, names: here.names, steps: here.steps, judging: here.judging, error: here.error, started: here.started, ended: here.ended, judgingSince: here.judgingSince } }
 }
 
 // ---------- Projects ----------
@@ -479,6 +495,7 @@ const actions = {
   build: ({ request, who, change, files }) => build(request, who, change, files),
   resume: ({ run }) => resume(run),
   also: ({ run }) => also(run),
+  answer: ({ run, text, files }) => answer(run, text, files),
   stop: ({ name }) => { if (AGENTS.includes(name) && live?.child?.connected) live.child.send({ stop: name }) },
   finish: finishNow,
   cancel,
@@ -512,7 +529,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST') {
       if (req.headers.origin !== url.origin || !req.headers['content-type']?.startsWith('application/json')) throw new Problem('Not allowed.', 403)
       if (api !== 'api' || !Object.hasOwn(actions, what)) throw new Problem('Not found.', 404)
-      const reply = await actions[what](await readBody(req, what === 'build' ? BODY_LIMIT : 1_000_000))
+      const reply = await actions[what](await readBody(req, ['build', 'answer'].includes(what) ? BODY_LIMIT : 1_000_000))
       return send(200, { ...reply, state: state() })
     }
     if (url.pathname === '/api/state') return send(200, state())

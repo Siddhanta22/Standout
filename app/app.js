@@ -69,7 +69,7 @@ const LOGOS = {
 }
 const logo = (n, size = 18) => h('span.logo-of', { 'aria-hidden': 'true' }, svg(LOGOS[n], size))
 const who = (n, text) => h('span.who', {}, logo(n), text)
-const asked = (x) => [!x.added && attachments(sentWith(x)), h('p.asked', { tabindex: '0', 'aria-label': 'Your request' }, x.added ? `Have ${NAMES[x.added]} try it too` : x.request)]
+const asked = (x) => [!x.added && attachments(sentWith(x)), h('p.asked', { tabindex: '0', 'aria-label': 'Your request' }, x.added ? `Have ${NAMES[x.added]} try it too` : x.request), !x.added && x.asked && [h('p.said', {}, x.asked.question), h('p.asked', {}, x.asked.answer)]]
 const toggle = (list, id) => { ui[list] = ui[list].includes(id) ? ui[list].filter((x) => x !== id) : [...ui[list], id]; draw() }
 
 let acted = 0 // counts clicks, so an older status reply can't undo a newer screen
@@ -127,6 +127,7 @@ function write(text, files = attached) { draft = text; attached = files; drawn =
 // ---------- Files ----------
 
 const sentWith = (x) => (x.files ?? []).map((file) => ({ name: file, src: `/api/file/${x.id}/${encodeURIComponent(file)}`, run: x.id, file }))
+const inFull = (x) => (x.asked ? `${x.request}\n\n${x.asked.answer}` : x.request) // to send or edit it again without being asked again
 const toSend = (list) => list.map(({ name, data, run, file }) => (run ? { run, file } : { name, data }))
 const readFile = (f, how) => new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ok(null); r[how](f) })
 async function addFiles(files) {
@@ -170,6 +171,7 @@ async function setInternet(allow) {
 }
 
 async function send() {
+  if (state.paused?.question) return sendAnswer()
   const text = draft, files = attached
   if (!text.trim()) { say('Type what you want first.'); return focusAsk() }
   if (busy()) return say(working() ? 'Wait for this one to finish, or cancel it.' : 'Another conversation is still building. Wait for it, or cancel it there.')
@@ -180,6 +182,15 @@ async function send() {
   draft = ''; attached = []
   if (await act('build', { request: text, files: toSend(files), change: ui.change ?? undefined })) { reset(); write(draft) } else { if (!ui.change?.fix) ui.change = null; write(text, files) }
 }
+// Standout asked something back. What you type next answers it, and nothing at all means: just build it.
+async function sendAnswer(skip) {
+  const text = draft, files = attached
+  if (!skip && !text.trim() && !files.length) { say('Type your answer, or choose Just build it.'); return focusAsk() }
+  if (busy()) return say('Another conversation is still building. Wait for it, or cancel it there.')
+  askToNotify()
+  draft = ''; attached = []
+  if (await act('answer', { run: state.paused.id, text: skip ? '' : text, files: skip ? [] : toSend(files) })) { reset(); write(draft) } else write(text, files)
+}
 // With more than one version, only you know which one you mean. Nothing is sent until you say.
 function askWhich() {
   ui.panel = 'which'; draw()
@@ -188,7 +199,7 @@ function askWhich() {
 function changeThis(name) { ui.panel = null; ui.change = { run: state.choose.run, name }; send() }
 async function again(request, who, change, files = []) { if (busy()) return; if (state.choose && !change) { write(request, files); return setTimeout(askWhich) } askToNotify(); if (!askedInternet(() => again(request, who, change, files))) return; if (await act('build', { request, who, files: toSend(files), change: change ?? undefined })) { reset(); draw() } }
 async function resume(run) { if (busy()) return say('Another conversation is still building. Wait for it, or cancel it there.'); askToNotify(); if (await act('resume', { run })) { reset(); draw() } }
-async function cancel() { ui.cancelling = false; const { added, request, change } = state.live, back = sentWith(state.live), typed = draft || attached.length; if (!await act('cancel')) return; if (!typed && !added && change?.fix) ui.change = change; if (typed || added) write(draft); else write(request, back) }
+async function cancel() { ui.cancelling = false; const { added, change } = state.live, request = inFull(state.live), back = sentWith(state.live), typed = draft || attached.length; if (!await act('cancel')) return; if (!typed && !added && change?.fix) ui.change = change; if (typed || added) write(draft); else write(request, back) }
 // In the first minute there's little to lose, so it stops at once.
 function askCancel() {
   if (Date.now() - Math.min(...Object.values(state.live.started)) < 60_000) return cancel()
@@ -402,7 +413,7 @@ addEventListener('click', (e) => {
 
 function side() {
   const when = (at) => new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-  const about = (x) => (x.building ? 'Building…' : x.paused ? 'Interrupted' : x.used ? `${NAMES[x.used]}’s version is in your project` : OUTCOMES[x.kind](x))
+  const about = (x) => (x.building ? 'Building…' : x.question ? 'Waiting for your answer' : x.paused ? 'Interrupted' : x.used ? `${NAMES[x.used]}’s version is in your project` : OUTCOMES[x.kind](x))
   return [h('.row.between', {}, h('h2', {}, 'Conversations'), h('button.link.narrow-only', { type: 'button', id: 'close-list', onclick: toggleList }, 'Close')),
     h('ul.chats', {}, chatList().map((x) => h(`li${x.id === state.chat ? '.current' : ''}`, {}, ui.deleting === x.id
       ? h('.confirm', { role: 'group', 'aria-label': 'Delete this conversation?' }, h('p', {}, h('b', {}, 'Delete this conversation?')),
@@ -452,9 +463,9 @@ showIdeas()
 function composer(first) {
   const project = state.project?.split('/').pop(), by = ui.change?.name ?? state.who, all = by === 'all'
   return h('form.card.stack.composer', { onsubmit: (e) => { e.preventDefault(); send() } },
-    h(`label${first ? '' : '.hidden'}`, { for: 'ask' }, first ? 'What should we build?' : 'Ask for a change'),
+    h(`label${first ? '' : '.hidden'}`, { for: 'ask' }, first ? 'What should we build?' : state.paused?.question ? state.paused.question.question : 'Ask for a change'),
     attachments(attached, (p) => h('button', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => write(draft, attached.filter((x) => x !== p)) }, svg(ICONS.cross, 14))),
-    h('textarea', { id: 'ask', placeholder: first ? hint : 'Ask for a change', value: draft, oninput: (e) => { draft = e.target.value; if (ui.change && !draft.trim()) { ui.change = null; draw() } },
+    h('textarea', { id: 'ask', placeholder: first ? hint : !state.paused?.question ? 'Ask for a change' : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (ui.change && !draft.trim()) { ui.change = null; draw() } },
       onpaste: (e) => { const files = [...e.clipboardData.files]; if (files.length && !e.clipboardData.getData('text/plain')) { e.preventDefault(); addFiles(files) } }, // copied text can bring a picture of itself along
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!e.repeat) send() } } }),
     h('.row.between', {}, h('.row', {},
@@ -475,10 +486,10 @@ setInterval(() => document.querySelectorAll('.time:not([data-to])').forEach((x) 
 
 const away = () => document.hidden || !document.hasFocus()
 const askToNotify = () => { if (window.Notification?.permission === 'default') Promise.resolve(Notification.requestPermission()).catch(() => {}) }
-function notify({ id, chat, request, outcome }) {
+function notify({ id, chat, request, question: asks, outcome }) {
   if (!away() || window.Notification?.permission !== 'granted') return
   try {
-    const n = new Notification(outcome ? OUTCOMES[outcome.kind](outcome) : 'The build couldn’t finish', { body: request.slice(0, 120), tag: id }) // the tag keeps two open tabs from telling you twice
+    const n = new Notification(asks ? 'One question before building' : outcome ? OUTCOMES[outcome.kind](outcome) : 'The build couldn’t finish', { body: asks ?? request.slice(0, 120), tag: id }) // the tag keeps two open tabs from telling you twice
     n.onclick = () => { window.focus(); n.close(); go('reopen', chat) }
   } catch {} // some phones only allow this from an installed app
 }
@@ -545,7 +556,7 @@ function progress(live) {
 // What the agents answered.
 function reply(t, latest) {
   const o = t.outcome, v = t.versions, names = Object.keys(v)
-  const rerun = latest && !busy() && h('.row', {}, button('Run it again', () => again(t.request, undefined, undefined, sentWith(t))), button('Edit the request', () => write(t.request, sentWith(t)), 'link'))
+  const rerun = latest && !busy() && h('.row', {}, button('Run it again', () => again(inFull(t), undefined, undefined, sentWith(t))), button('Edit the request', () => write(inFull(t), sentWith(t)), 'link'))
   const includes = t.includes && h('p.small.soft', {}, 'Use this also brings in the version it was built on.')
   const tryToo = (n) => latest && !busy() && button(`Have ${NAMES[other(n)]} try it too`, () => { askToNotify(); act('also', { run: t.id }) }, 'link')
   // Side by side, with the suggested one first. Without pictures of both, the words carry it.
@@ -591,12 +602,15 @@ function reply(t, latest) {
       const say = (text) => h('p', {}, `${text[0].toUpperCase()}${text.slice(1)}.`)
       return h('.card.stack', {}, heading(stopped ? 'You stopped this one' : names.length > 1 ? (o.unavailable ? 'No agent is available' : 'No agent finished') : o.unavailable ? `${NAMES[names[0]]} isn’t available` : `${NAMES[names[0]]} didn’t finish`),
         !stopped && (same && ![SIGNED_OUT, ...NO_REASON].includes(v[whys[0]].failed) ? say(v[whys[0]].failed) : whys.map((n) => (v[n].failed === SIGNED_OUT ? signedOut(n) : NO_REASON.includes(v[n].failed) ? h('p', {}, `${NAMES[n]} stopped unexpectedly. You can try again.`) : say(names.length > 1 ? `${NAMES[n]}: ${v[n].failed}` : v[n].failed)))),
-        stopped || names.length > 1 ? rerun : latest && !busy() && h('.row', {}, button(`Use ${NAMES[other(names[0])]} instead`, () => again(t.request, other(names[0]), undefined, sentWith(t)), 'main'),
-          button(`Try ${NAMES[names[0]]} again`, () => again(t.request, names[0], undefined, sentWith(t))), button('Edit the request', () => write(t.request, sentWith(t)), 'link')))
+        stopped || names.length > 1 ? rerun : latest && !busy() && h('.row', {}, button(`Use ${NAMES[other(names[0])]} instead`, () => again(inFull(t), other(names[0]), undefined, sentWith(t)), 'main'),
+          button(`Try ${NAMES[names[0]]} again`, () => again(inFull(t), names[0], undefined, sentWith(t))), button('Edit the request', () => write(inFull(t), sentWith(t)), 'link')))
     },
   }
   return kinds[o.kind]()
 }
+
+const question = ({ question: q }) => h('.card.stack', {}, heading(q.question), h('p.soft', {}, 'Answer below, or leave it to the agents.'),
+  h('div', {}, h('button', { type: 'button', id: 'just-build', disabled: busy(), onclick: () => sendAnswer(true) }, 'Just build it')))
 
 // A build that was cut off, such as when the computer restarted. It only goes on when you say so.
 function interrupted(p) {
@@ -604,7 +618,7 @@ function interrupted(p) {
   const text = !left.length ? 'Every version was finished. Only picking the best one is left.' : p.kept.length ? `${list(p.kept)}’s version was finished and is kept. ${list(left)} starts again.` : 'Nothing was finished yet, so it starts again from the beginning.'
   if (p.lost) return h('.card.stack', {}, heading('This build was interrupted'), h('p', {}, 'It builds on a version you took out. Use that one again to resume this, or just ask for something new.'))
   return h('.card.stack', {}, heading('This build was interrupted'), h('p', {}, text),
-    h('.row', {}, h('button.main', { type: 'button', disabled: busy(), onclick: () => resume(p.id) }, 'Resume'), button('Edit the request', () => write(p.request, sentWith(p)), 'link')))
+    h('.row', {}, h('button.main', { type: 'button', disabled: busy(), onclick: () => resume(p.id) }, 'Resume'), button('Edit the request', () => write(inFull(p), sentWith(p)), 'link')))
 }
 
 // Earlier turns fold into one line, so the newest answer stays easy to find.
@@ -633,10 +647,10 @@ const screens = {
     // An attempt you stopped, or that no agent could take, isn't history: whatever you send next takes its place.
     const turns = state.turns.filter((t, i) => !(t.outcome.stopped || t.outcome.unavailable) || (!live && !paused && i === state.turns.length - 1))
     return [h('h1.hidden', {}, 'Conversation'), turns.map((t, i) => turn(t, !live && !paused && i === turns.length - 1)),
-      paused && h('section.turn', { id: 't-paused' }, asked(paused), interrupted(paused)),
+      paused && h('section.turn', { id: 't-paused' }, asked(paused), (paused.question ? question : interrupted)(paused)),
       live && h('section.turn', { id: 't-live' }, asked(live), parts.filter((p) => typeof p !== 'function'),
         live.error && h('.card.stack', {}, heading('It couldn’t start'), h('p', {}, live.error),
-          h('.row', {}, button('Try again', () => again(live.request, undefined, live.change, sentWith(live)), 'main'), button('Edit the request', () => write(live.request, sentWith(live)))))),
+          h('.row', {}, button('Try again', () => again(inFull(live), undefined, live.change, sentWith(live)), 'main'), button('Edit the request', () => write(inFull(live), sentWith(live)))))),
       h('.dock', {}, ui.panel && panels[ui.panel]?.(), elsewhere(),
         ui.change ? h('p.small.soft', {}, `${NAMES[ui.change.name]} will ${ui.change.fix ? 'fix' : 'change'} its own version.`) : state.from && !live && !paused && h('p.small.soft', {}, `Your next change goes to ${NAMES[state.from]}’s version.`), composer(false)),
       ...parts.filter((p) => typeof p === 'function')]
@@ -755,7 +769,7 @@ function draw() {
   if (typed && document.getElementById('folder')) document.getElementById('folder').value = typed
   if (scroll) document.querySelector('.files')?.scrollTo(0, scroll)
   const newest = state.live ? 'live' : state.paused ? 'paused' : state.turns?.at(-1)?.id
-  document.title = working() ? 'Building… · Standout' : !state.paused && state.turns?.length && !state.turns.at(-1).used ? 'Result ready · Standout' : 'Standout'
+  document.title = state.paused?.question ? 'One question · Standout' : working() ? 'Building… · Standout' : !state.paused && state.turns?.length && !state.turns.at(-1).used ? 'Result ready · Standout' : 'Standout'
   if (name !== lastScreen && lastScreen) {
     scrollTo(0, name === 'chat' ? chatScroll : 0)
     ;(document.getElementById('ask') ?? main.querySelector('h1'))?.focus({ preventScroll: true })
@@ -766,7 +780,7 @@ function draw() {
   }
   if (name === 'chat' && newest !== lastTurn) {
     document.getElementById(`t-${newest}`)?.scrollIntoView({ block: 'start' })
-    if (lastTurn === 'live') document.getElementById('quiet').textContent = 'The answer is ready.'
+    if (lastTurn === 'live') document.getElementById('quiet').textContent = state.paused?.question ? state.paused.question.question : 'The answer is ready.'
   }
   if (name === 'chat' || name === 'home') lastTurn = newest
   lastScreen = name

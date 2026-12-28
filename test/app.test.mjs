@@ -848,3 +848,55 @@ test('an interrupted build still has its files', async () => {
   await t.until((x) => !x.live)
   assert.match(fs.readFileSync(path.join(t.home, 'looked'), 'utf8'), /claude built with like this\.png/)
 })
+
+const empty = async () => { const t = await app(); fs.rmSync(path.join(t.project, 'readme.txt')); return t }
+
+test('a vague first request in an empty folder gets one question, and the answer goes to the agents', async () => {
+  const t = await empty()
+  await t.post('build', { request: 'VAGUE TELL make me a website' })
+  let s = await t.until((x) => !x.live)
+  assert.deepEqual([s.paused.question, s.paused.request, s.turns.length], [{ question: 'What’s the website for?', example: 'my bakery' }, 'VAGUE TELL make me a website', 0])
+  assert.deepEqual([s.chats.length, s.chats[0].question], [1, true])
+  t.child.kill('SIGKILL'); await t.start() // it still waits after a restart
+  const run = (await t.until((x) => x.paused)).paused.id
+  assert.equal((await t.post('answer', { run: 'x', text: 'hi' })).status, 409)
+  assert.equal((await t.post('answer', { run, text: ' my bakery ', files: [png] })).status, 200)
+  s = await t.until((x) => !x.live)
+  const asked = { question: 'What’s the website for?', answer: 'my bakery' }
+  assert.deepEqual([s.paused, s.turns.length, s.turns[0].request, s.turns[0].asked, s.turns[0].files], [null, 1, 'VAGUE TELL make me a website', asked, ['like this.png']])
+  await t.post('use', { name: 'claude' })
+  assert.match(t.read('told.txt'), /make me a website\n\nWhen asked “What’s the website for\?”, they answered: my bakery\n/)
+  assert.equal(fs.readFileSync(path.join(t.home, 'asked'), 'utf8'), 'claude\n') // asked once, by one agent
+  assert.equal((await t.post('answer', { run, text: 'again' })).status, 409)
+})
+
+test('you can skip the question, or cancel after answering it', async () => {
+  const t = await empty()
+  await t.post('build', { request: 'VAGUE SLOW-claude SLOW-codex site' })
+  let run = (await t.until((x) => x.paused)).paused.id
+  await t.post('answer', { run, text: 'cakes' })
+  assert.equal((await t.state()).live.asked.answer, 'cakes')
+  await t.post('cancel')
+  assert.deepEqual([(await t.state()).screen, (await t.state()).chats.length], ['home', 0]) // the old question doesn't come back
+  await t.post('build', { request: 'VAGUE site' })
+  run = (await t.until((x) => x.paused)).paused.id
+  await t.post('answer', { run, text: '' })
+  const s = await t.until((x) => !x.live)
+  assert.deepEqual([s.turns.length, s.turns[0].asked, s.outcome.kind], [1, null, 'best'])
+})
+
+test('nobody is asked anything when there is enough to go on', async () => {
+  const t = await app()
+  await t.build('VAGUE in a folder with files')
+  const t2 = await empty()
+  await t2.post('build', { request: 'VAGUE', files: [png] })
+  await t2.until((x) => !x.live)
+  await t2.build('VAGUE but not the first message')
+  await t2.post('fresh')
+  await t2.build(`VAGUE ${'with many words '.repeat(6)}`)
+  for (const x of [t, t2]) assert.equal(fs.existsSync(path.join(x.home, 'asked')), false)
+  const t3 = await empty()
+  assert.equal((await t3.build('a snake game')).outcome.kind, 'best') // checked, and clear enough
+  const t4 = await empty()
+  assert.equal((await t4.build('VAGUE ASKSTUCK')).outcome.kind, 'best') // no answer from the agent never holds you up
+})

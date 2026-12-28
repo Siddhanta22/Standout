@@ -10,6 +10,12 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   const worked = says(`FAILS-${whose}`) || (says(`FLAKY-${whose}`) && me === 'claude') ? 'no' : 'yes'
   fs.writeFileSync(job.picture, 'after trying it')
   fs.writeFileSync(job.out, JSON.stringify(Object.fromEntries([...prompt.matchAll(/^(\d)\. /gm)].map((m) => [m[1], { worked, saw: `${me} saw it` }]))))
+} else if (prompt.includes('too vague to build')) {
+  if (says('ASKSTUCK')) process.exit(1)
+  fs.appendFileSync(`${process.env.HOME}/asked`, `${me}\n`)
+  const answer = { vague: says('VAGUE'), question: 'What’s the website for?', example: 'my bakery' }
+  if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
+  else console.log(JSON.stringify({ structured_output: answer }))
 } else if (prompt.includes('<project_files>')) {
   const answer = { visible: !says('NOSCREEN'), tries: says('TRY') ? ['Someone sees the page'] : [], setup: '', test: says('OTHERTEST') ? 'grep -q claude made.txt' : says('NOTOOL') ? 'nosuchtool test' : '' }
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))

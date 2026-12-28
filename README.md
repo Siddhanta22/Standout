@@ -8,7 +8,7 @@ It runs on your own computer, in your browser. This is an early prototype.
 
 ## How it works
 
-1. Choose a project folder and describe what you want. You can add up to 5 files, such as pictures, PDFs, text, CSV or code.
+1. Choose a project folder and describe what you want. You can add up to 5 files, such as pictures, PDFs, text, CSV or code. If your first request in an empty folder is very vague, Standout asks one short question, which you can skip.
 2. Each agent builds it in its own copy of your project, including changes you haven't committed.
 3. Each finished version is started in a spare copy and tried in a hidden browser: what you asked for is done with made-up details, the same list for every version. Your project's own tests run too, in whatever language it uses.
 4. A version that fails something the other one does can't win. Otherwise Claude and Codex each judge the results without being told who made which.
@@ -78,6 +78,7 @@ npm test
 | `server.mjs` | The local app and everything its buttons do |
 | `app/` | The page you see |
 | `both.mjs` | Runs the agents and the judges |
+| `asking.mjs` | Decides whether a first request is too vague, and what to ask |
 | `attached.mjs`, `app/kinds.js` | Check the files added to a request, and get them to every agent |
 | `outcome.mjs` | Turns the checks and the judges' answers into one recommendation |
 | `conversation.mjs` | What agents are told about earlier requests |

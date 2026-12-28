@@ -66,6 +66,7 @@ input { min-height: 44px; border: 1px solid var(--edge); border-radius: 10px; pa
 .thumb button { position: absolute; top: -8px; right: -8px; width: 26px; height: 26px; min-height: 0; padding: 0; display: grid; place-items: center; border-radius: 50%; background: var(--ink); border: 2px solid #fff; color: #fff; }
 .thumb button::before { content: ''; position: absolute; inset: -9px; }
 .dropping .composer { outline: 3px dashed var(--chosen); outline-offset: 2px; }
+.said { max-width: 560px; font-weight: 600; }
 .logo-of { display: inline-flex; flex: none; }
 .coins { display: inline-flex; flex: none; gap: 6px; }
 .who { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }

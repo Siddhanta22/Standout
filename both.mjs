@@ -16,7 +16,8 @@ import { DEMO, changedFiles, git, hasKeys, hash, leaveOut, must, snapshot } from
 import { activity, ending } from './activity.mjs'
 import { after, awake } from './awake.mjs'
 import { decide, noneOpen, settled } from './outcome.mjs'
-import { readNote } from './conversation.mjs'
+import { askPrompt, askSchema, readAsk } from './asking.mjs'
+import { inFull, readNote } from './conversation.mjs'
 import { PORT_TAKEN, canStart, isPage, openCopy } from './open.mjs'
 import { FOLDER as FILES, described, toBuild, toCompare, unpackPdfs } from './attached.mjs'
 import { isPicture } from './app/kinds.js'
@@ -119,7 +120,7 @@ function changes(gitDir, copy) {
 // ---------- 3. Building ----------
 
 const sent = job?.files ?? [], sentTo = appRun && path.join(appRun, 'files') // what came with the request
-const task = (request, about = described) => `${job?.memory ? `${job.memory}\n\n` : ''}<request>\n${request}\n</request>${sent.length ? `\n\n${about(sent, sentTo)}` : ''}`
+const task = (request, about = described) => `${job?.memory ? `${job.memory}\n\n` : ''}<request>\n${inFull({ request, asked: job?.asked })}\n</request>${sent.length ? `\n\n${about(sent, sentTo)}` : ''}`
 // Puts them where an agent or a judge may read them. Returns the pictures among them, which some agents have to be handed.
 function putFiles(copy) {
   if (!sent.length) return []
@@ -208,14 +209,14 @@ async function pictures(copy, outDir, label, demo, agent) {
 // ---------- Trying it out ----------
 
 // One quick question to one of your agents, with no tools. Null if it doesn't answer.
-async function quick(name, bin, prompt, schema, dir) {
+async function quick(name, bin, prompt, schema, dir, limit = 60_000) {
   fs.mkdirSync(dir, { recursive: true })
   const schemaFile = path.join(dir, 'schema.json'), answerFile = path.join(dir, 'answer.json')
   fs.writeFileSync(schemaFile, JSON.stringify(schema))
   const model = ['--model', LEVELS.fast[name], '--effort', 'low']
   const args = name === 'claude' ? [...claudeArgs, '--output-format', 'json', ...model, '--tools', '', '--json-schema', JSON.stringify(schema)]
     : [...codexArgs, ...model, '--web-search', 'disabled', ...codexLimits(fs.realpathSync(dir), fs.realpathSync(dir), false), '--output-schema', schemaFile, '-o', answerFile, '-']
-  const r = await run(bin, args, { cwd: dir, input: prompt, limit: 60_000 })
+  const r = await run(bin, args, { cwd: dir, input: prompt, limit })
   try { return name === 'claude' ? JSON.parse(r.out).structured_output ?? null : JSON.parse(fs.readFileSync(answerFile, 'utf8')) } catch { return null }
 }
 
@@ -485,6 +486,11 @@ async function main() {
       step(name, 'Not available', results[name].failed)
     }
     else { copies[name] = work(name); copyFolder(copies.before, copies[name]); snapshot(path.join(runDir, `${name}.git`), copies[name]) } // the exact same start for both
+  }
+
+  if (job?.mayAsk && !filesIn(copies.before).length) {
+    const name = names.find((n) => bins[n]), asking = name && readAsk(await quick(name, bins[name], askPrompt(request), askSchema, path.join(runDir, 'asking'), 20_000).catch(() => null))
+    if (asking) return fs.writeFileSync(path.join(runDir, 'question.json'), JSON.stringify(asking)) // the app shows it, and starts again with the answer
   }
 
   console.log('Claude and Codex are both building this. It can take up to 20 minutes.')
