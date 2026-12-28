@@ -32,7 +32,7 @@ const LEVELS = {
 }
 const EFFORT = 'medium'
 const appRun = process.argv[2] === '--run' ? process.argv[3] : null
-const job = appRun && JSON.parse(fs.readFileSync(path.join(appRun, 'turn.json'), 'utf8')) // { project, request, level, who, memory, from, also }
+const job = appRun && JSON.parse(fs.readFileSync(path.join(appRun, 'turn.json'), 'utf8')) // { project, request, level, who, memory, from, also, resume }
 const earlierRun = (id) => path.join(path.dirname(appRun), id)
 const online = !!job?.internet // your answer for this project
 const level = job?.level ?? (process.argv.includes('--fast') ? 'fast' : 'best')
@@ -55,7 +55,7 @@ for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(130))
 
 // Only used when the app started this script.
 const tell = (message) => { if (process.connected) process.send(message) }
-const step = (name, text) => tell({ agent: name, step: text })
+const step = (name, text, why) => tell({ agent: name, step: text, why })
 process.on('disconnect', () => process.exit(130)) // the app closed
 const quit = { claude: new AbortController(), codex: new AbortController() } // closes the app an agent's version is running in
 process.on('exit', () => Object.values(quit).forEach((q) => q.abort()))
@@ -91,15 +91,15 @@ function run(cmd, args, { cwd, input = '', limit = TIME_LIMIT, extraEnv = {}, ag
 }
 
 function findAgent(name, extension, inside) {
-  if (process.env[`${name.toUpperCase()}_BIN`]) return process.env[`${name.toUpperCase()}_BIN`]
+  const chosen = process.env[`${name.toUpperCase()}_BIN`]
+  if (chosen) return fs.existsSync(chosen) ? chosen : null
   const installed = onPath(name, env.PATH)
   if (installed) return installed
   const root = path.join(HOME, SYSTEM === 'wsl' ? '.vscode-server/extensions' : '.vscode/extensions') // the VS Code extensions bundle both agents
   const newest = (fs.existsSync(root) ? fs.readdirSync(root) : [])
     .filter((d) => d.startsWith(extension) && fs.existsSync(path.join(root, d, inside)))
     .sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).pop()
-  if (!newest) throw new Error(`${NAMES[name]} isn't installed.`)
-  return path.join(root, newest, inside)
+  return newest ? path.join(root, newest, inside) : null
 }
 
 // ---------- 2. Copying the project ----------
@@ -222,7 +222,7 @@ async function quick(name, bin, prompt, schema, dir) {
 
 // What to try, decided once from the request alone and the same for every version.
 async function makePlan(names, bins, copy, request, runDir) {
-  const file = path.join(runDir, 'plan.json'), old = job?.also && path.join(earlierRun(job.also), 'plan.json')
+  const file = path.join(runDir, 'plan.json'), earlier = job?.resume ?? job?.also, old = earlier && path.join(earlierRun(earlier), 'plan.json')
   if (old && fs.existsSync(old)) fs.copyFileSync(old, file)
   else {
     let answer = null
@@ -299,8 +299,12 @@ const blind = (text) => text.replace(/\b(claude|codex)\b(?!\.md)/gi, 'the develo
 
 function whyFailed(r) {
   if (r.timedOut) return 'it took too long'
-  return (ending(r.out).problem || r.err.trim().split('\n').slice(-3).join(' ') || 'stopped without saying why').slice(0, 400)
+  const why = (ending(r.out).problem || r.err.trim().split('\n').slice(-3).join(' ') || 'stopped without saying why').slice(0, 400)
+  return SIGNED_OUT.test(why) ? 'it isn’t signed in' : why
 }
+// Reasons that say something about the agent's account or service, not about the request.
+const SIGNED_OUT = /not logged in|run \/login|(log|sign) ?in again|invalid api key|\bunauthorized\b|\b401\b|authentication(_error| failed| required)/i
+const UNAVAILABLE = /isn’t (installed|signed in)|(usage|rate|session|weekly) limit|hit your limit|quota|credit balance|out of credits|\b(429|503|529)\b|overloaded|service unavailable|at capacity/i
 
 // ---------- 4. Checking ----------
 
@@ -402,6 +406,12 @@ const optional = (from, to) => { if (fs.existsSync(from)) fs.cpSync(from, to, { 
 // Fills the copy every agent starts from: the project as it is now, a version that isn't in the project yet,
 // or exactly what an earlier request started from.
 function startingPoint(project, runDir, dest) {
+  if (job?.resume) {
+    const earlier = earlierRun(job.resume)
+    copyFolder(readJson(earlier, 'begun.json').before, dest)
+    for (const f of ['start.json', 'carried.json']) optional(path.join(earlier, f), path.join(runDir, f))
+    return
+  }
   const id = job?.also ?? job?.from?.run
   if (!id) return fs.writeFileSync(path.join(runDir, 'start.json'), JSON.stringify(copyProject(project, dest)))
   const earlier = earlierRun(id), { copies } = readJson(earlier, 'result.json')
@@ -414,17 +424,27 @@ function startingPoint(project, runDir, dest) {
   fs.writeFileSync(path.join(runDir, 'carried.json'), JSON.stringify(Object.fromEntries(files.map((f) => [f, hash(path.join(dest, f))]))))
 }
 
-// When a second agent tries the same request, the first one's finished version is kept as it is.
+// A finished version is written down right away, so it can be used early and outlives an interruption.
+const keep = (runDir, name, copy, result) => fs.writeFileSync(path.join(runDir, `ready-${name}.json`), JSON.stringify({ copy, result }))
+function keptIn(earlier, name) {
+  try { return readJson(earlier, `ready-${name}.json`) } catch {}
+  try { const { copies, results } = readJson(earlier, 'result.json'); return { copy: copies[name], result: results[name] } } catch { return null } // saved before versions were written down
+}
+
+// When a second agent tries the same request, or an interrupted build goes on, what was finished is kept as it is.
 function reuse(name, runDir, dest, results) {
-  const earlier = earlierRun(job.also), { copies, results: old } = readJson(earlier, 'result.json')
-  if (!old[name] || old[name].failed) return false
-  copyFolder(copies[name], dest)
+  const [earlier, old] = [job.resume, job.also].filter(Boolean).map((id) => [earlierRun(id), keptIn(earlierRun(id), name)]).find(([, x]) => x?.result && !x.result.failed) ?? []
+  if (!old) return false
+  copyFolder(old.copy, dest)
   copyFolder(path.join(earlier, `${name}.git`), path.join(runDir, `${name}.git`))
-  const shots = old[name].shots.map((f) => path.join(runDir, 'screens', path.basename(f)))
-  old[name].shots.forEach((f, i) => { fs.mkdirSync(path.dirname(shots[i]), { recursive: true }); fs.copyFileSync(f, shots[i]) })
-  results[name] = { ...old[name], shots }
+  const shots = old.result.shots.map((f) => path.join(runDir, 'screens', path.basename(f)))
+  old.result.shots.forEach((f, i) => { fs.mkdirSync(path.dirname(shots[i]), { recursive: true }); fs.copyFileSync(f, shots[i]) })
+  results[name] = { ...old.result, shots }
+  keep(runDir, name, dest, results[name])
   return true
 }
+
+const EMPTY = (name) => ({ diff: '', note: '', model: `${LEVELS[level][name]}, ${EFFORT}`, minutes: '', checks: {}, shots: [], files: 0 })
 
 async function main() {
   const [folder, request] = job ? [job.project, job.request] : process.argv.slice(2).filter((a) => a !== '--fast')
@@ -437,7 +457,7 @@ async function main() {
     claude: () => findAgent('claude', 'anthropic.claude-code-', 'resources/native-binary/claude'),
     codex: () => findAgent('codex', 'openai.chatgpt-', `bin/${process.platform === 'darwin' ? 'macos' : 'linux'}-${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}/codex`),
   }
-  const bins = Object.fromEntries(names.map((n) => [n, find[n]()]))
+  const bins = Object.fromEntries(names.map((n) => [n, find[n]()]).filter(([, bin]) => bin))
   const rules = ['CLAUDE.md', 'AGENTS.md'].map((f) => path.join(project, f)).filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n\n')
 
   const runDir = appRun ?? path.join(RUNS, `${new Date().toISOString().slice(0, 23).replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`)
@@ -461,15 +481,22 @@ async function main() {
   for (const name of ['before', ...names]) {
     copies[name] = path.join(runDir, randomBytes(4).toString('hex')) // a random name gives nothing away
     if (name === 'before') startingPoint(project, runDir, copies.before)
-    else if (job?.also && reuse(name, runDir, copies[name], results)) continue
+    else if ((job?.also || job?.resume) && reuse(name, runDir, copies[name], results)) continue
+    else if (!bins[name]) { // the others carry on
+      delete copies[name]
+      results[name] = { ...EMPTY(name), failed: 'it isn’t installed', unavailable: true }
+      step(name, 'Not available', results[name].failed)
+    }
     else { copies[name] = work(name); copyFolder(copies.before, copies[name]); snapshot(path.join(runDir, `${name}.git`), copies[name]) } // the exact same start for both
   }
 
   console.log('Claude and Codex are both building this. It can take up to 20 minutes.')
-  const planned = makePlan(names, bins, copies.before, request, runDir).catch(() => readPlan(null)) // meanwhile, so nobody waits for it
+  const planned = makePlan(names.filter((n) => bins[n]), bins, copies.before, request, runDir).catch(() => readPlan(null)) // meanwhile, so nobody waits for it
   // The same tester for every version, and neither agent is always the one. A version from before keeps the tester it had.
-  const testers = Object.keys(bins).sort(() => Math.random() - 0.5)
+  const testers = Object.keys(bins).sort(() => Math.random() - 0.5), first = job?.resume && readJson(earlierRun(job.resume), 'begun.json').testers[0]
+  if (first) testers.sort((a, b) => (b === first) - (a === first))
   if (job?.added) testers.sort((a, b) => (a === job.added) - (b === job.added))
+  fs.writeFileSync(path.join(runDir, 'begun.json'), JSON.stringify({ before: copies.before, testers })) // from here on it can be resumed
   // In a spare copy, so what the checks leave behind isn't taken for the agent's work.
   const checkCopy = async (name, plan) => {
     const spare = work(`check-${name}`)
@@ -492,7 +519,7 @@ async function main() {
       const failed = stopped.has(name) ? 'you stopped it' : r.ok ? null : whyFailed(r)
       const minutes = ((awake() - started) / 60_000).toFixed(1)
       console.log(`  ${NAMES[name]} ${failed ? `didn't finish: ${failed}` : `finished in ${minutes} min${diff ? '' : ' and says no changes are needed'}`}`)
-      results[name] = { failed, diff, note, start, demo, model: `${LEVELS[level][name]}, ${EFFORT}`, minutes, checks: {}, shots: [], files: failed ? 0 : changedFiles(gitDir, copies[name]).length }
+      results[name] = { failed, unavailable: !!failed && !stopped.has(name) && !r.timedOut && UNAVAILABLE.test(failed), diff, note, start, demo, model: `${LEVELS[level][name]}, ${EFFORT}`, minutes, checks: {}, shots: [], files: failed ? 0 : changedFiles(gitDir, copies[name]).length }
       if (!failed) {
         git(gitDir, copies[name], 'commit', '-qm', 'finished', '--allow-empty', '--no-verify')
         step(name, 'Checking that it works')
@@ -500,11 +527,13 @@ async function main() {
         Object.assign(results[name], { checks, ...tryResult })
       }
     } catch (e) { // one agent's trouble must not cost you the other's work
-      results[name] = { failed: `something went wrong: ${e.message.slice(0, 300)}`, diff: '', note: '', model: `${LEVELS[level][name]}, ${EFFORT}`, minutes: '', checks: {}, shots: [], files: 0 }
+      results[name] = { ...EMPTY(name), failed: `something went wrong: ${e.message.slice(0, 300)}` }
     }
     settle(name)
-    if (stopped.has(name)) Object.assign(results[name], { failed: 'you stopped it', checks: {} })
-    step(name, results[name].failed ? 'Stopped' : 'Finished')
+    if (stopped.has(name)) Object.assign(results[name], { failed: 'you stopped it', unavailable: false, checks: {} })
+    const { failed, unavailable } = results[name]
+    if (!failed) keep(runDir, name, copies[name], results[name])
+    step(name, unavailable ? 'Not available' : failed ? 'Stopped' : 'Finished', stopped.has(name) ? null : failed)
   }))
   const finished = Object.keys(results).filter((n) => !results[n].failed)
   const before = finished.length === 2 ? await beforeChecks : {}
@@ -536,13 +565,13 @@ async function main() {
     console.log('Both finished, but the changes are too large for the judges to compare fairly.')
   } else {
     console.log('Both judges are comparing the results...\n')
-    save({}) // so the versions are kept even if judging breaks
+    save({ judging: true }) // not the final answer yet
     tell({ judging: true })
     // The two judges see the versions in opposite order.
     const order = Math.random() < 0.5 ? ['claude', 'codex'] : ['codex', 'claude']
     const orders = { claude: order, codex: [...order].reverse() }
     const verdicts = {}
-    await Promise.all(['claude', 'codex'].map(async (name) => {
+    await Promise.all(Object.keys(bins).map(async (name) => {
       const [a, b] = orders[name]
       // Each judge gets its own copy, so it never sees the other judge's A and B labels.
       const original = path.join(runDir, randomBytes(4).toString('hex'))

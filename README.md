@@ -15,6 +15,8 @@ It runs on your own computer, in your browser. This is an early prototype.
 5. If the judges agree, you see the **Best result**. If they don't, you see both side by side with one marked **Suggested**.
 6. Open a version to try it, read its code changes, then choose **Use this** to put it in your project. You then see what's needed to get started, such as the command that runs it.
 
+You don't have to wait for every agent: a finished version can be opened or used while the others still build. If one agent isn't available, the others carry on. If a build is cut off, such as by a restart, it waits for you to press **Resume**, and what was finished is kept.
+
 You can also pick a single agent, and ask for changes in the same conversation.
 
 ## Run it
@@ -24,7 +26,7 @@ You need:
 - A Mac
 - [Node.js](https://nodejs.org) (made and tested with version 24)
 - Git
-- Claude Code and Codex, signed in. Either the commands or their VS Code extensions will do.
+- Claude Code and Codex, signed in (one of them is enough to start). Either the commands or their VS Code extensions will do.
 - Chrome, Edge or Chromium, if you want finished web pages tried out and photographed
 
 ```bash
@@ -85,6 +87,7 @@ npm test
 | `screenshots.mjs` | Takes pictures of running versions |
 | `trying.mjs`, `tester.mjs` | Work out what to try, and try it in the hidden browser |
 | `testing.mjs` | Runs a project’s own tests, in any language |
+| `awake.mjs` | Time limits that don't count while the computer sleeps |
 | `system.mjs` | Sandboxing, and what differs between systems |
 | `design/gen.py` | Generates the design boards |
 

@@ -12,14 +12,14 @@ const fake = path.join(import.meta.dirname, 'fake-agent.mjs')
 const servers = []
 after(() => servers.forEach((s) => s.kill()))
 
-async function app() {
+async function app(env = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'both-app-')))
   const project = path.join(root, 'project'), runs = path.join(root, 'runs'), home = path.join(root, 'home'), window = path.join(root, 'folder-window')
   fs.mkdirSync(home)
   fs.mkdirSync(project); fs.writeFileSync(path.join(project, 'readme.txt'), 'line one\nmine\n'); execFileSync('git', ['init', '-q'], { cwd: project })
   const t = { root, project, home, window, read: (f) => { try { return fs.readFileSync(path.join(project, f), 'utf8') } catch { return null } } }
   t.start = async () => {
-    const child = spawn(process.execPath, [path.join(import.meta.dirname, '../server.mjs')], { env: { ...process.env, PORT: '0', BOTH_RUNS: runs, HOME: home, FOLDER_WINDOW: window, CLAUDE_BIN: fake, CODEX_BIN: fake }, stdio: ['ignore', 'pipe', 'inherit'] })
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, '../server.mjs')], { env: { ...process.env, PORT: '0', BOTH_RUNS: runs, HOME: home, FOLDER_WINDOW: window, CLAUDE_BIN: fake, CODEX_BIN: fake, ...env }, stdio: ['ignore', 'pipe', 'inherit'] })
     servers.push(child); t.child = child
     t.url = await new Promise((ok) => child.stdout.on('data', (d) => { const m = /http:\S+/.exec(d); if (m) ok(m[0]) }))
   }
@@ -144,6 +144,101 @@ test('ending early with what is finished, and hearing when a build ends', async 
   await t.until((x) => x.live?.judging)
   await t.post('finish')
   assert.deepEqual((await t.until((x) => !x.live)).outcome, { kind: 'unjudged', skipped: true })
+})
+
+test('a finished version can be looked at and used while the other still builds', async () => {
+  const t = await app()
+  await t.post('build', { request: 'SLOW-codex PAGE' })
+  let s = await t.until((x) => x.steps?.claude === 'Finished')
+  const run = s.live.id
+  assert.deepEqual([Object.keys(s.live.versions), s.live.versions.claude.changed, s.live.versions.claude.page], [['claude'], true, true])
+  assert.equal((await fetch(t.url + s.live.versions.claude.shot)).status, 200)
+  assert.ok((await t.get(`/api/code/${run}/claude`)).some((f) => f.path === 'made.txt'))
+  const { url } = await t.post('open', { run, name: 'claude' })
+  assert.match(await (await fetch(url)).text(), /by claude/)
+  assert.equal((await t.post('use', { run, name: 'codex' })).status, 404) // not finished
+  assert.equal((await t.state()).live.steps.codex, 'Building') // so nothing was stopped
+  s = (await t.post('use', { run, name: 'claude' })).state
+  assert.deepEqual([s.live, s.used, s.outcome.kind, s.versions.codex.failed], [null, 'claude', 'only', 'you stopped it'])
+  assert.equal(t.read('made.txt'), '<b>by claude</b>\n')
+  assert.equal((await t.post('undo')).state.used, null)
+})
+
+test('using a version while they are being compared skips the comparison', async () => {
+  const t = await app()
+  await t.post('build', { request: 'SLOW-judges' })
+  const { live } = await t.until((x) => x.live?.judging)
+  assert.deepEqual(Object.keys(live.versions).sort(), ['claude', 'codex'])
+  const s = (await t.post('use', { run: live.id, name: 'codex' })).state
+  assert.deepEqual([s.live, s.used, s.outcome.skipped], [null, 'codex', true])
+})
+
+test('when one agent isn’t available, the other carries on and you are told', async () => {
+  const t = await app({ CODEX_BIN: '/nowhere/codex' })
+  await t.post('build', { request: 'SLOW-claude' })
+  let s = await t.until((x) => x.steps?.claude === 'Building')
+  assert.deepEqual([s.steps.codex, s.live.whys.codex], ['Not available', 'it isn’t installed'])
+  await t.post('cancel')
+  s = await t.build('TRY SERVER')
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.versions.codex.failed, s.versions.codex.unavailable], ['only', 'claude', 'it isn’t installed', true])
+  assert.equal(s.versions.claude.tried.at(-1).worked, 'yes')
+  await t.post('fresh')
+  s = await t.build('OUT-claude') // and now nobody is
+  assert.deepEqual([s.outcome.kind, s.outcome.unavailable, s.versions.claude.failed], ['failed', true, 'it isn’t signed in'])
+})
+
+test('when the one agent you picked isn’t available, another can take the request', async () => {
+  const t = await app()
+  await t.post('who', { who: 'codex' })
+  let s = await t.build('OUT-codex TELL')
+  assert.deepEqual([s.outcome.kind, s.outcome.unavailable, Object.keys(s.versions)], ['failed', true, ['codex']])
+  assert.equal((await t.post('build', { request: 'x', who: 'nobody' })).status, 400)
+  await t.post('build', { request: 'OUT-codex TELL', who: 'claude' })
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.who], ['single', 'claude', 'claude'])
+  assert.doesNotMatch((await t.code('claude', 'told.txt')).lines.map((l) => l[2]).join(' '), /earlier_requests/) // the failed try isn't history
+})
+
+test('an interrupted build waits for Resume, and keeps what was finished', async () => {
+  const t = await app(), builds = () => fs.readFileSync(path.join(t.home, 'builds'), 'utf8').trim().split('\n').sort()
+  await t.post('build', { request: 'PAUSE-codex COUNT' })
+  await t.until((x) => x.steps?.claude === 'Finished' && x.steps.codex === 'Building')
+  t.child.kill('SIGKILL'); await t.start()
+  let s = await t.state()
+  assert.deepEqual([s.screen, s.live, s.building, s.paused.request, s.paused.kept, s.chats[0].paused], ['chat', null, null, 'PAUSE-codex COUNT', ['claude'], true])
+  await new Promise((r) => setTimeout(r, 1000))
+  assert.deepEqual([(await t.state()).live, builds()], [null, ['claude', 'codex']]) // never by itself
+  fs.writeFileSync(path.join(t.project, 'readme.txt'), 'edited since')
+  s = (await t.post('resume', { run: s.paused.id })).state
+  assert.deepEqual([s.paused, s.live.steps.claude], [null, 'Finished'])
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([s.outcome.kind, s.turns.length, s.paused, builds()], ['best', 1, null, ['claude', 'codex', 'codex']])
+  assert.match((await t.code('codex', 'readme.txt')).lines.join(), /mine/) // both started from the same files
+  assert.deepEqual((await t.post('use', { name: 'codex' })).conflicts, ['readme.txt'])
+})
+
+test('a comparison that was interrupted is picked up again, or replaced by what you ask next', async () => {
+  const t = await app()
+  await t.post('build', { request: 'PAUSE-judges COUNT' })
+  await t.until((x) => x.live?.judging && ['claude', 'codex'].every((n) => fs.existsSync(path.join(t.home, `paused-${n}`))))
+  t.child.kill('SIGKILL'); await t.start()
+  let s = await t.state()
+  assert.deepEqual([s.turns.length, s.paused.kept.sort()], [0, ['claude', 'codex']])
+  const run = s.paused.id
+  await t.post('fresh')
+  assert.equal((await t.post('resume', { run })).status, 409) // it isn't in front of you
+  await t.post('reopen', { id: s.chat })
+  await t.post('resume', { run })
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([s.outcome.kind, s.turns.length], ['best', 1])
+  assert.equal(fs.readFileSync(path.join(t.home, 'builds'), 'utf8').trim().split('\n').length, 2)
+  await t.post('build', { request: 'PAUSE-claude' })
+  await t.until((x) => x.steps?.claude === 'Building')
+  t.child.kill('SIGKILL'); await t.start()
+  assert.ok((await t.state()).paused)
+  s = await t.build('something else')
+  assert.deepEqual([s.paused, s.turns.map((x) => x.request)], [null, ['PAUSE-judges COUNT', 'something else']])
+  assert.equal((await t.post('delete', { id: s.chat })).state.chats.length, 0)
 })
 
 test('you can follow each agent live, with its running time', async () => {

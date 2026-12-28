@@ -15,6 +15,7 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
   else console.log(JSON.stringify({ structured_output: answer }))
 } else if (args.includes('--output-schema') || args.includes('--json-schema')) {
+  if (says('PAUSE-judges') && !fs.existsSync(`${process.env.HOME}/paused-${me}`)) { fs.writeFileSync(`${process.env.HOME}/paused-${me}`, ''); await new Promise((r) => setTimeout(r, 60_000)) }
   if (says('SLOW-judges')) await new Promise((r) => setTimeout(r, 60_000))
   const a = prompt.slice(prompt.indexOf('<version_A>'), prompt.indexOf('</version_A>'))
   const wanted = says('SPLIT') && me === 'codex' ? 'by codex' : 'by claude'
@@ -25,6 +26,9 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   if (says('CHATTY')) console.log(JSON.stringify(me === 'claude'
     ? { type: 'assistant', message: { content: [{ type: 'text', text: 'Starting.' }, { type: 'tool_use', name: 'Write', input: { file_path: `${process.cwd()}/made.txt` } }] } }
     : { type: 'item.started', item: { type: 'command_execution', command: '/bin/zsh -lc "npm test"' } }))
+  if (says('COUNT')) fs.appendFileSync(`${process.env.HOME}/builds`, `${me}\n`)
+  if (says(`PAUSE-${me}`) && !fs.existsSync(`${process.env.HOME}/paused`)) { fs.writeFileSync(`${process.env.HOME}/paused`, ''); await new Promise((r) => setTimeout(r, 60_000)) } // slow only the first time
+  if (says(`OUT-${me}`)) { console.error('Not logged in · Please run /login'); process.exit(1) }
   if (says(`SLOW-${me}`)) await new Promise((r) => setTimeout(r, 60_000))
   if (says(`BREAK-${me}`) || (says(`ONCE-${me}`) && !fs.existsSync(`${process.env.HOME}/again`))) { console.error('usage limit reached'); process.exit(1) }
   if (says('NOTES')) console.log(JSON.stringify(me === 'claude' ? { type: 'result', result: 'Made it.\n\nTo get started:\n- Run npm start with your Claude key' } : { type: 'item.completed', item: { type: 'agent_message', text: 'Made it.\n\nTo get started:\n- Run npm start with your Claude key' } }))
