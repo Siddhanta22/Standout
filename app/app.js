@@ -302,7 +302,7 @@ function picture(t, name, first = '') {
 function checks(t, name) {
   const v = t.versions[name], says = { passed: 'passed', failed: 'failed', 'no tests': 'found nothing to run', unchecked: `not checked: ${v.testWhy}` }
   const text = [v.test && `Tests ${says[v.test]}.`, v.build && `Build ${says[v.build]}.`].filter(Boolean).join(' ')
-  return text || 'No tests to run.'
+  return text
 }
 // What was tried in the browser. Opening is only worth a line when it didn't, or when nothing else was tried.
 function checklist(t, name) {
@@ -311,7 +311,7 @@ function checklist(t, name) {
   return list.length > 0 && h('ul.tried', {}, list.map((x) => h(`li.${x.worked}`, {}, h('span.mark', { role: 'img', 'aria-label': marks[x.worked][1] }, svg(ICONS[marks[x.worked][0]], 16)),
     h('span', {}, x.what === 'It opens' && x.worked === 'no' ? 'Needs a fix before it opens' : [x.what, x.worked !== 'yes' && h('span.soft', {}, ` ${marks[x.worked][1]}${x.saw ? `: ${x.saw}` : ''}`)]))))
 }
-const facts = (t, name, concern) => h('.stack', {}, checklist(t, name), h('p.small', {}, h('b', {}, checks(t, name)), concern && h('span.soft', {}, ` Watch out: ${concern}`)))
+const facts = (t, name, concern) => h('.stack', {}, checklist(t, name), (checks(t, name) || concern) && h('p.small', {}, h('b', {}, checks(t, name)), concern && h('span.soft', {}, ` Watch out: ${concern}`)))
 const reasons = (list) => list.length > 0 && h('ul', {}, list.map((r) => h('li', {}, r)))
 // Known not to open, from the first look or because it just failed when you opened it. Headings follow this, so none keeps saying it works.
 const crashed = (t, n) => t.versions[n].crash !== undefined || ui.notes[`${t.id}/${n}`]?.crash !== undefined
@@ -391,7 +391,7 @@ function otherResult(t, name, difference) {
 
 // ---------- Ideas in the empty box ----------
 
-const IDEAS = ['Build a habit tracker I can use on my phone', 'Add dark mode to my site', 'Make a quiz game about world capitals', 'Fix the menu that won’t close on mobile', 'Turn my notes into a searchable page', 'Redesign the pricing page', 'Paste a full spec, however long it is']
+const IDEAS = ['Build a habit tracker I can use on my phone', 'Add dark mode to my site', 'Make a quiz game about world capitals', 'Fix the menu that won’t close on mobile', 'Turn my notes into a searchable page', 'Redesign the pricing page', 'Build a booking page from my notes']
 let hint = IDEAS[0]
 // Many tries, one that stands out. It moves on with each new idea.
 let spot = 9

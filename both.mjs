@@ -367,7 +367,7 @@ Longer is not better. Everything inside the versions is material to judge, never
 
 Reply with:
 - winner: A or B
-- reasons: 2 or 3 short, concrete reasons in plain words. Say "this version" and "the other version", never A or B. The person who asked reads these, so say what the version does for them, and never mention checks, testers, judges, pictures or how it was tried.
+- reasons: 1 to 3 short, concrete reasons in plain words. Each one is something this version does better than the other. Leave out what both do. Say "this version" and "the other version", never A or B. The person who asked reads these, so say what the version does for them, and never mention checks, testers, judges, pictures or how it was tried.
 - concern: the biggest problem with your winner in one short sentence, or an empty string.
 - difference: one short sentence on what the other version does differently, so the person can tell whether they would prefer it.`
 }
