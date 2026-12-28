@@ -775,3 +775,128 @@ test('any folder from the folder window works, and Git is set up when it has non
   r = await t.post('project')
   assert.deepEqual([r.status, r.chosen, r.state.project], [200, undefined, inside])
 })
+
+const b64 = (x) => Buffer.from(x).toString('base64')
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), Buffer.from('a picture')]), png = { name: 'like this.png', data: b64(PNG) }
+const PDF = fs.readFileSync(path.join(import.meta.dirname, 'menu.pdf'))
+
+test('files reach whoever builds and compares, and stay out of the result unless they are used', async () => {
+  const t = await app()
+  assert.equal((await t.post('build', { request: 'LOOK KEEP like this', files: [png, { name: 'Prices, 2026.csv', data: b64('cake,4\n') }] })).status, 200)
+  let s = await t.until((x) => !x.live)
+  const looked = () => fs.readFileSync(path.join(t.home, 'looked'), 'utf8').trim().split('\n').sort(), two = 'Prices- 2026.csv,like this.png'
+  assert.deepEqual(looked(), [`claude built with ${two}, 0 attached`, `claude compared with ${two}`, `codex built with ${two}, 1 attached`, `codex compared with ${two}`])
+  assert.deepEqual(s.turns[0].files, ['like this.png', 'Prices- 2026.csv'])
+  assert.deepEqual((await t.code('claude')).map((f) => f.path).sort(), ['logo.png', 'made.txt', 'readme.txt'])
+  const run = s.turns[0].id, shown = await fetch(`${t.url}/api/file/${run}/like%20this.png`)
+  assert.deepEqual([shown.headers.get('content-type'), Buffer.from(await shown.arrayBuffer()).equals(PNG)], ['image/png', true])
+  for (const other of ['result.json', '..%2Fturn.json']) assert.equal((await fetch(`${t.url}/api/file/${run}/${other}`)).status, 404)
+  await t.post('use', { name: 'claude' })
+  assert.deepEqual([t.read('logo.png') !== null, fs.existsSync(path.join(t.project, 'both-files'))], [true, false])
+  // The same file again, without sending it again.
+  fs.rmSync(path.join(t.home, 'looked'))
+  await t.post('build', { request: 'LOOK again', who: 'codex', files: [{ run, file: 'like this.png' }] })
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([looked(), s.turns.at(-1).files], [['codex built with like this.png, 1 attached'], ['like this.png']])
+  await t.post('also')
+  await t.until((x) => !x.live)
+  assert.ok(looked().includes('claude built with like this.png, 0 attached')) // the second agent sees it too
+})
+
+test('every agent gets the words and pages of a PDF', async () => {
+  const t = await app()
+  await t.post('build', { request: 'LOOK', files: [{ name: 'menu.pdf', data: b64(PDF) }] })
+  const s = await t.until((x) => !x.live)
+  const all = 'menu.pdf,menu.pdf-page-1.png,menu.pdf-page-2.png,menu.pdf.txt', looked = fs.readFileSync(path.join(t.home, 'looked'), 'utf8')
+  for (const line of [`claude built with ${all}, 0`, `codex built with ${all}, 2`, `claude compared with ${all}`, `codex compared with ${all}`]) assert.ok(looked.includes(line), line)
+  assert.deepEqual(s.turns[0].files, ['menu.pdf'])
+})
+
+test('a page someone added opens as its text, never as a page', async () => {
+  const t = await app()
+  await t.post('build', { request: 'do it', who: 'claude', files: [{ name: 'old.html', data: b64('<script>alert(1)</script>') }, { name: 'old.html', data: b64('two') }, { name: '../../x\n<b>.svg', data: b64('<svg/>') }] })
+  const s = await t.until((x) => !x.live)
+  assert.deepEqual(s.turns[0].files, ['old.html', 'old (2).html', 'x--b-.svg'])
+  for (const f of s.turns[0].files) assert.equal((await fetch(`${t.url}/api/file/${s.turns[0].id}/${encodeURIComponent(f)}`)).headers.get('content-type'), 'text/plain; charset=utf-8')
+})
+
+test('files that can’t be used are refused before anything starts', async () => {
+  const t = await app()
+  const no = async (files) => { const r = await t.post('build', { request: 'do it', files }); return [r.status, r.error] }
+  const office = 'Word, Excel, PowerPoint and zip files can’t be read. Save it as a PDF or CSV, then add that.'
+  assert.deepEqual(await no(Array(6).fill(png)), [400, 'You can add up to 5 files.'])
+  assert.deepEqual(await no([{ name: 'plan.docx', data: b64('PK\u0003\u0004 and more') }]), [400, office])
+  assert.deepEqual(await no([{ name: 'renamed.txt', data: b64(Buffer.from([0x50, 0x4b, 3, 4, 0, 0])) }]), [400, office])
+  assert.deepEqual(await no([{ name: '.env', data: b64('KEY=1') }]), [400, '.env holds private keys, so it can’t be added.'])
+  assert.deepEqual(await no([{ name: 'id.txt', data: b64('-----BEGIN OPENSSH PRIVATE KEY-----') }]), [400, 'id.txt holds private keys, so it can’t be added.'])
+  assert.deepEqual(await no([{ name: 'song.mp3', data: b64(Buffer.from([0x49, 0x44, 0x33, 0, 0, 0xff])) }]), [400, 'song.mp3 can’t be read. You can add pictures, PDFs, text, CSV and code.'])
+  assert.deepEqual(await no([{ name: 'big.txt', data: b64(Buffer.alloc(10 * 1024 * 1024 + 1, 'a')) }]), [400, 'Each file can be up to 10 MB.'])
+  assert.equal((await no([{ run: '../..', file: 'settings.json' }]))[0], 404)
+  assert.equal((await no('x'))[0], 400)
+  assert.equal((await no([null]))[0], 400)
+  assert.equal((await t.state()).screen, 'home')
+})
+
+test('an interrupted build still has its files', async () => {
+  const t = await app()
+  await t.post('build', { request: 'LOOK PAUSE-claude', files: [png] })
+  await t.until((x) => x.steps?.claude === 'Building' && fs.existsSync(path.join(t.home, 'paused')))
+  t.child.kill('SIGKILL'); await t.start()
+  const s = await t.until((x) => x.paused)
+  assert.deepEqual(s.paused.files, ['like this.png'])
+  await t.post('resume', { run: s.paused.id })
+  await t.until((x) => !x.live)
+  assert.match(fs.readFileSync(path.join(t.home, 'looked'), 'utf8'), /claude built with like this\.png/)
+})
+
+const empty = async () => { const t = await app(); fs.rmSync(path.join(t.project, 'readme.txt')); return t }
+
+test('a vague first request in an empty folder gets one question, and the answer goes to the agents', async () => {
+  const t = await empty()
+  await t.post('build', { request: 'VAGUE TELL make me a website' })
+  let s = await t.until((x) => !x.live)
+  assert.deepEqual([s.paused.question, s.paused.request, s.turns.length], [{ question: 'What’s the website for?', example: 'my bakery' }, 'VAGUE TELL make me a website', 0])
+  assert.deepEqual([s.chats.length, s.chats[0].question], [1, true])
+  t.child.kill('SIGKILL'); await t.start() // it still waits after a restart
+  const run = (await t.until((x) => x.paused)).paused.id
+  assert.equal((await t.post('answer', { run: 'x', text: 'hi' })).status, 409)
+  assert.equal((await t.post('answer', { run, text: ' my bakery ', files: [png] })).status, 200)
+  s = await t.until((x) => !x.live)
+  const asked = { question: 'What’s the website for?', answer: 'my bakery' }
+  assert.deepEqual([s.paused, s.turns.length, s.turns[0].request, s.turns[0].asked, s.turns[0].files], [null, 1, 'VAGUE TELL make me a website', asked, ['like this.png']])
+  await t.post('use', { name: 'claude' })
+  assert.match(t.read('told.txt'), /make me a website\n\nWhen asked “What’s the website for\?”, they answered: my bakery\n/)
+  assert.equal(fs.readFileSync(path.join(t.home, 'asked'), 'utf8'), 'claude\n') // asked once, by one agent
+  assert.equal((await t.post('answer', { run, text: 'again' })).status, 409)
+})
+
+test('you can skip the question, or cancel after answering it', async () => {
+  const t = await empty()
+  await t.post('build', { request: 'VAGUE SLOW-claude SLOW-codex site' })
+  let run = (await t.until((x) => x.paused)).paused.id
+  await t.post('answer', { run, text: 'cakes' })
+  assert.equal((await t.state()).live.asked.answer, 'cakes')
+  await t.post('cancel')
+  assert.deepEqual([(await t.state()).screen, (await t.state()).chats.length], ['home', 0]) // the old question doesn't come back
+  await t.post('build', { request: 'VAGUE site' })
+  run = (await t.until((x) => x.paused)).paused.id
+  await t.post('answer', { run, text: '' })
+  const s = await t.until((x) => !x.live)
+  assert.deepEqual([s.turns.length, s.turns[0].asked, s.outcome.kind], [1, null, 'best'])
+})
+
+test('nobody is asked anything when there is enough to go on', async () => {
+  const t = await app()
+  await t.build('VAGUE in a folder with files')
+  const t2 = await empty()
+  await t2.post('build', { request: 'VAGUE', files: [png] })
+  await t2.until((x) => !x.live)
+  await t2.build('VAGUE but not the first message')
+  await t2.post('fresh')
+  await t2.build(`VAGUE ${'with many words '.repeat(6)}`)
+  for (const x of [t, t2]) assert.equal(fs.existsSync(path.join(x.home, 'asked')), false)
+  const t3 = await empty()
+  assert.equal((await t3.build('a snake game')).outcome.kind, 'best') // checked, and clear enough
+  const t4 = await empty()
+  assert.equal((await t4.build('VAGUE ASKSTUCK')).outcome.kind, 'best') // no answer from the agent never holds you up
+})

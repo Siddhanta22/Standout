@@ -23,6 +23,9 @@ export function base(turns) {
   return {}
 }
 
+// What someone asked for, with what they answered when Standout asked back.
+export const inFull = ({ request, asked }) => (asked ? `${request}\n\nWhen asked “${asked.question}”, they answered: ${asked.answer}` : request)
+
 const cut = (text, max) => { const s = (text ?? '').trim(); return s.length > max ? `${s.slice(0, max)}…` : s }
 
 // An agent's closing message: what it did, and how to get started with it. The newest instructions win.
@@ -41,7 +44,7 @@ export function remember(all, from) {
   const recent = turns.slice(-12)
   const items = recent.map((t, i) => {
     const kept = keptIn(t)
-    const lines = [`${i + 1}. They asked: ${cut(t.request, 1500)}`]
+    const lines = [`${i + 1}. They asked${t.files?.length ? ` (with ${t.files.join(', ')})` : ''}: ${cut(inFull(t), 1500)}`]
     if (kept) {
       lines.push(`   They kept this result: ${brief(t.results[kept].note, 600)}`)
       const passed = finished(t).find((n) => n !== kept)

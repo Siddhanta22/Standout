@@ -20,7 +20,7 @@ export const git = (gitDir, copy, ...args) => must('git', [`--git-dir=${gitDir}`
 
 export function snapshot(gitDir, copy) {
   must('git', ['init', '-q', '--bare', gitDir])
-  fs.appendFileSync(path.join(gitDir, 'info/exclude'), '\nnode_modules\n/both-screenshots/\n')
+  fs.appendFileSync(path.join(gitDir, 'info/exclude'), '\nnode_modules\n/both-screenshots/\n/both-files/\n')
   git(gitDir, copy, 'add', '-A')
   git(gitDir, copy, 'commit', '-qm', 'start', '--allow-empty', '--no-verify')
   git(gitDir, copy, 'tag', 'start')

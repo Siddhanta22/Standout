@@ -1,5 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { described } from '../attached.mjs'
 import { decide, noneOpen, settled } from '../outcome.mjs'
 const ok = { failed: null, diff: 'x' }, bad = { failed: 'why', diff: '' }, same = { failed: null, diff: '' }
 const v = (winner, reasons = ['r']) => ({ winner, reasons, concern: 'c', difference: 'd' })
@@ -76,4 +80,12 @@ test('a version that changed nothing is never the suggested one', () => assert.e
 test('a version that changed nothing can’t win just because its tests still pass', () => {
   const r = { claude: { ...same, checks: { test: 'passed' } }, codex: { ...ok, checks: { test: 'failed' } } }
   assert.equal(settled(r, { test: 'passed' }), null)
+})
+
+test('someone without tools reads the words of a file, and is told about the pictures', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'both-files-'))
+  fs.writeFileSync(path.join(dir, 'spec.md'), 'Sell cakes')
+  const text = described(['spec.md', 'a.png'], dir)
+  assert.match(text, /<file_with_request name="spec\.md">\nSell cakes\n/)
+  assert.match(text, /a picture that you can’t see/)
 })
