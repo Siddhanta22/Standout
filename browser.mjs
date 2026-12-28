@@ -13,7 +13,9 @@ export async function openBrowser({ internet = false, limit = 60_000 } = {}) {
   if (!browser) return null
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), `standout-chrome-${process.pid}-`))
   // It listens on a private pipe, not a port. When that pipe closes, for whatever reason, the browser closes itself.
-  const chrome = spawn(browser, ['--headless=new', '--use-mock-keychain', '--password-store=basic', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-first-run',
+  // Chrome on a Mac makes a copy of itself each time it starts, and closing it this fast would leave every one behind.
+  // They pile up until macOS mixes them up with your real Chrome and calls it damaged. So this one makes none.
+  const chrome = spawn(browser, ['--headless=new', '--disable-features=MacAppCodeSignClone', '--use-mock-keychain', '--password-store=basic', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-first-run',
     ...(internet ? [] : ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']), 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] })
   const [, , , to, from] = chrome.stdio
   const gone = new Promise((r) => chrome.once('exit', r).once('error', r))
