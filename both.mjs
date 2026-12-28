@@ -14,6 +14,7 @@ import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { DEMO, changedFiles, git, hasKeys, hash, leaveOut, must, snapshot } from './files.mjs'
 import { activity, ending } from './activity.mjs'
+import { after, awake } from './awake.mjs'
 import { decide, settled } from './outcome.mjs'
 import { readNote } from './conversation.mjs'
 import { PORT_TAKEN, canStart, isPage, openCopy } from './open.mjs'
@@ -70,8 +71,8 @@ function run(cmd, args, { cwd, input = '', limit = TIME_LIMIT, extraEnv = {}, ag
     const child = spawn(cmd, args, { cwd, env: { ...env, ...extraEnv }, detached: true })
     running.set(child, agent)
     let out = '', err = '', timedOut = false
-    const timer = setTimeout(() => { timedOut = true; stop(child) }, limit)
-    const done = (code) => { clearTimeout(timer); running.delete(child); resolve({ ok: code === 0, code, out, err, timedOut }) }
+    const callOff = after(limit, () => { timedOut = true; stop(child) })
+    const done = (code) => { callOff(); running.delete(child); resolve({ ok: code === 0, code, out, err, timedOut }) }
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8')
     let line = ''
     child.stdout.on('data', (d) => {
@@ -269,7 +270,7 @@ async function tryOut(name, copy, plan, { bins, project, request, note, demo, ru
 
 // Builds, then shows the agent its own page once so it can fix what looks wrong.
 async function buildAndReview(name, bin, copy, gitDir, request, rules, log, planned) {
-  const deadline = Date.now() + TIME_LIMIT
+  const deadline = awake() + TIME_LIMIT
   const demoFile = path.join(copy, DEMO)
   const readDemo = () => (fs.existsSync(demoFile) ? fs.readFileSync(demoFile, 'utf8') : '')
   const first = await build(name, bin, copy, buildPrompt(request, rules), TIME_LIMIT)
@@ -282,7 +283,7 @@ async function buildAndReview(name, bin, copy, gitDir, request, rules, log, plan
   const shots = await pictures(copy, shotDir, 'page', demo, name)
   if (shots.length && changes(gitDir, copy)) {
     git(gitDir, copy, 'commit', '-qm', 'first version', '--no-verify')
-    const second = await build(name, bin, copy, reviewPrompt(request, shots), Math.max(deadline - Date.now(), 1), shots)
+    const second = await build(name, bin, copy, reviewPrompt(request, shots), Math.max(deadline - awake(), 1), shots)
     log(second)
     if (second.ok) { said += `\n\nAfter seeing screenshots: ${closing(second)}`; demo = readDemo() || demo }
     else { git(gitDir, copy, 'reset', '-q', '--hard'); git(gitDir, copy, 'clean', '-qfd') } // keep the working first version
@@ -481,7 +482,7 @@ async function main() {
     beforeChecks = planned.then((plan) => check(spare, undefined, plan)).finally(() => tidy('spare'))
   }
   await Promise.all(names.filter((n) => !results[n]).map(async (name) => {
-    const started = Date.now()
+    const started = awake()
     step(name, 'Building')
     const gitDir = path.join(runDir, `${name}.git`)
     const log = (r) => fs.appendFileSync(path.join(runDir, `${name}.log`), `${r.out}\n${r.err}\n`)
@@ -489,7 +490,7 @@ async function main() {
       const { r, said, demo } = await buildAndReview(name, bins[name], copies[name], gitDir, request, rules, log, planned)
       const diff = changes(gitDir, copies[name]), note = blind(said), { start } = readNote(said)
       const failed = stopped.has(name) ? 'you stopped it' : r.ok ? null : whyFailed(r)
-      const minutes = ((Date.now() - started) / 60_000).toFixed(1)
+      const minutes = ((awake() - started) / 60_000).toFixed(1)
       console.log(`  ${NAMES[name]} ${failed ? `didn't finish: ${failed}` : `finished in ${minutes} min${diff ? '' : ' and says no changes are needed'}`}`)
       results[name] = { failed, diff, note, start, demo, model: `${LEVELS[level][name]}, ${EFFORT}`, minutes, checks: {}, shots: [], files: failed ? 0 : changedFiles(gitDir, copies[name]).length }
       if (!failed) {
