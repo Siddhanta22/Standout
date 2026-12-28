@@ -17,7 +17,7 @@ import { DEMO, changedFiles, git, hasKeys, hash, leaveOut, must, snapshot } from
 import { activity, ending } from './activity.mjs'
 import { answer, antigravity, conversation, tooEarly } from './antigravity.mjs'
 import { after, awake } from './awake.mjs'
-import { contenders, decide, noneOpen, settled } from './outcome.mjs'
+import { contenders, decide } from './outcome.mjs'
 import { askPrompt, askSchema, readAsk } from './asking.mjs'
 import { inFull, lastWord, readNote } from './conversation.mjs'
 import { PORT_TAKEN, canStart, isPage, openCopy } from './open.mjs'
@@ -587,6 +587,8 @@ async function main() {
   const before = finished.length > 1 ? await beforeChecks : {}
   const save = (extra) => fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify({ request, project, level, copies, before, results: Object.fromEntries(names.map((n) => [n, results[n]])), outcome: decide(results, extra.verdicts, before), ...extra }, null, 2))
 
+  const known = decide(results, {}, before) // what is clear without asking anyone
+
   console.log('')
   if (finished.length === 0) {
     save({})
@@ -605,9 +607,9 @@ async function main() {
     console.log('They all say your project already does this, so nothing was changed.')
     for (const n of finished) console.log(`\n${NAMES[n]}: ${results[n].note}`)
     return
-  } else if (settled(results, before) || noneOpen(results)) { // nothing to judge, so nobody waits for it
+  } else if (known.kind !== 'unjudged' || known.unopened) { // nothing to judge, so nobody waits for it
     save({})
-    report(decide(results, {}, before), {})
+    report(known, {})
   } else if (contenders(results, before).some((n) => results[n].diff.length > MAX_DIFF)) {
     save({})
     console.log('They finished, but the changes are too large for the judges to compare fairly.')
@@ -650,6 +652,7 @@ function report(o, verdicts) {
   const list = (v) => { v.reasons.forEach((r) => console.log(`  - ${r}`)); if (v.concern) console.log(`  Watch out: ${v.concern}`) }
   for (const n of Object.keys(verdicts)) if (verdicts[n].error) console.log(`${NAMES[n]} couldn't judge: ${verdicts[n].error}`)
   if (o.kind === 'unjudged') return console.log('No recommendation this time.')
+  if (o.kind === 'same') return console.log(`They all made the same change, so there is one version: ${NAMES[o.winner]}'s.`)
   if (o.kind === 'near') {
     console.log(`It is close. Suggested: ${NAMES[o.winner]}'s version`)
     for (const n of Object.keys(o.for)) { console.log(`\nFor ${NAMES[n]}'s version:`); list(o.for[n]) }

@@ -51,7 +51,8 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
     if (again) fs.writeFileSync(`${process.env.HOME}/again-${me}`, prompt)
     console.log(JSON.stringify(me === 'claude' ? { type: 'result', result: text } : { type: 'item.completed', item: { type: 'agent_message', text } }))
   }
-  if (says('REBUILD')) fs.writeFileSync('second.txt', fs.existsSync('dist') ? 'leftovers' : 'no leftovers')
+  if (says('MATCH')) fs.writeFileSync('made.txt', 'the same for everyone\n')
+  else if (says('REBUILD')) fs.writeFileSync('second.txt', fs.existsSync('dist') ? 'leftovers' : 'no leftovers')
   else if (says('SECOND')) fs.writeFileSync('second.txt', `second by ${me}\n`)
   else if (!says('NOTHING')) { fs.writeFileSync('made.txt', `<b>by ${me}</b>\n`); fs.writeFileSync('readme.txt', `line one\nedited by ${me}\n`) }
   if (says('SCRIPTS')) fs.writeFileSync('package.json', JSON.stringify({ scripts: { build: 'mkdir -p dist && echo built > dist/out.js' } }))

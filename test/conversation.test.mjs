@@ -23,6 +23,12 @@ test('where a follow-up starts', () => {
   assert.deepEqual(base([turn('1'), turn('2', { from: { run: '1', name: 'claude' }, undone: true })]), {})
 })
 
+test('versions that are the same leave nothing to choose', () => {
+  const t = (more) => turn('1', { outcome: { kind: 'same', winner: 'claude', same: { codex: 'claude' } }, ...more })
+  assert.deepEqual(base([t()]), { from: { run: '1', name: 'claude' } })
+  for (const used of ['claude', 'codex']) assert.doesNotMatch(remember([t({ used })]), /passed over/)
+})
+
 test('what the agents are told', () => {
   assert.equal(remember([]), '')
   const text = remember([turn('1', { used: 'claude' }), turn('2', { undone: true }), turn('3')], { run: '3', name: 'codex' })

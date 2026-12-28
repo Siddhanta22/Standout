@@ -71,6 +71,15 @@ test('when the judges disagree one is suggested, and the other can still be used
   assert.equal(t.read('made.txt'), `<b>by ${name}</b>\n`)
 })
 
+test('versions that match are shown as one, without judges or a choice', async () => {
+  const t = await app()
+  const s = await t.build('MATCH COUNT')
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.outcome.same, s.choose], ['same', 'claude', { codex: 'claude' }, null])
+  assert.equal(fs.existsSync(path.join(t.home, 'judged')), false)
+  await t.post('use', { name: 'claude' })
+  assert.equal(t.read('made.txt'), 'the same for everyone\n')
+})
+
 test('the notes on how to get started are there after Use this', async () => {
   const t = await app()
   await t.build('NOTES')

@@ -1,7 +1,8 @@
 // What a follow-up request starts from, and what the agents are told about earlier ones.
 // A turn is one finished request: { id, request, results, outcome, used, undone, from, on, also }.
 
-const finished = (t) => Object.keys(t.results).filter((n) => !t.results[n].failed && t.results[n].diff)
+// Versions that are exactly the same count as one.
+const finished = (t) => Object.keys(t.results).filter((n) => !t.results[n].failed && t.results[n].diff && !t.outcome.same?.[n])
 
 // Built on a version that has been taken out of the project since.
 export const lostBase = (t, turns) => t.on.some((id) => !turns.find((x) => x.id === id)?.used)
@@ -53,7 +54,7 @@ export function remember(all, from) {
     const lines = [`${i + 1}. They asked${t.files?.length ? ` (with ${t.files.join(', ')})` : ''}: ${cut(inFull(t), 1500)}`]
     if (kept) {
       lines.push(`   They kept this result: ${brief(t.results[kept].note, 600)}`)
-      for (const n of finished(t).filter((x) => x !== kept)) lines.push(`   They passed over another version: ${brief((t.outcome.winner === kept && (t.outcome.differences?.[n] ?? t.outcome.difference)) || t.results[n].note, 300)}`)
+      for (const n of finished(t).filter((x) => x !== kept && x !== t.outcome.same?.[kept])) lines.push(`   They passed over another version: ${brief((t.outcome.winner === kept && (t.outcome.differences?.[n] ?? t.outcome.difference)) || t.results[n].note, 300)}`)
     } else if (t.undone) lines.push('   They tried a version of this and took it out again.')
     else if (t.outcome.kind === 'failed') lines.push('   This was not finished.')
     else if (!finished(t).length) lines.push(`   Nothing was changed. The answer was: ${brief(Object.values(t.results).find((v) => !v.failed)?.note, 600)}`)

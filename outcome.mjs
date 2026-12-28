@@ -14,9 +14,21 @@ function behind(results, before) {
   const all = Object.fromEntries(Object.keys(results).filter((n) => !results[n].failed && results[n].diff).map((n) => [n, checked(results[n], before)]))
   return Object.fromEntries(Object.entries(all).map(([n, mine]) => [n, Object.keys(mine).filter((what) => mine[what].worked === 'no' && Object.values(all).some((x) => x[what]?.worked === 'yes'))]))
 }
+// Versions with exactly the same change are one version, so nobody has to compare or choose. The one that was seen to work best stands for them.
+function merge(results, before) {
+  const count = (n, worked) => Object.values(checked(results[n], before)).filter((t) => t.worked === worked).length
+  const groups = Object.values(Object.groupBy(Object.keys(results).filter((n) => !results[n].failed && results[n].diff), (n) => results[n].diff)), same = {}
+  for (const group of groups) {
+    const [first, ...rest] = group.toSorted((a, b) => count(a, 'no') - count(b, 'no') || count(b, 'yes') - count(a, 'yes'))
+    for (const n of rest) same[n] = first
+  }
+  return { same, different: Object.fromEntries(Object.entries(results).filter(([n]) => !same[n])) }
+}
+
 // Working comes first: a version that fails something another one does can't win, whatever the judges would like better.
 // If that's true of all of them, they're all still in it.
-export function contenders(results, before) {
+export function contenders(all, before) {
+  const results = merge(all, before).different
   const lost = behind(results, before), finished = Object.keys(results).filter((n) => !results[n].failed), left = finished.filter((n) => !lost[n]?.length)
   return left.length ? left : finished
 }
@@ -37,7 +49,8 @@ export const noneOpen = (results) => { const all = Object.values(results).filter
 
 // Turns the results and the judges' answers into the one thing the user sees.
 export function decide(results, verdicts = {}, before = {}) {
-  const o = pick(results, verdicts, before), broken = o.winner ? failures(results[o.winner], before) : []
+  const { same, different } = merge(results, before), left = Object.keys(different).filter((n) => !results[n].failed), matched = Object.keys(same).length > 0
+  const o = { ...(matched && left.length === 1 ? { kind: 'same', winner: left[0] } : pick(different, verdicts, before)), ...(matched && { same }) }, broken = o.winner ? failures(results[o.winner], before) : []
   return broken.length ? { ...o, broken } : o
 }
 function pick(results, verdicts, before) {
