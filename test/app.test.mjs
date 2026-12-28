@@ -71,6 +71,15 @@ test('when the judges disagree one is suggested, and the other can still be used
   assert.equal(t.read('made.txt'), `<b>by ${name}</b>\n`)
 })
 
+test('versions that match are shown as one, without judges or a choice', async () => {
+  const t = await app()
+  const s = await t.build('MATCH COUNT')
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.outcome.same, s.choose], ['same', 'claude', { codex: 'claude' }, null])
+  assert.equal(fs.existsSync(path.join(t.home, 'judged')), false)
+  await t.post('use', { name: 'claude' })
+  assert.equal(t.read('made.txt'), 'the same for everyone\n')
+})
+
 test('the notes on how to get started are there after Use this', async () => {
   const t = await app()
   await t.build('NOTES')
@@ -453,6 +462,21 @@ test('a finished page opens at its own address, with screenshots', async () => {
   assert.match(await (await fetch(url)).text(), /by claude/)
   assert.equal((await fetch(`${url}..%2f..%2fsettings.json`)).status, 404)
   assert.equal((await t.post('build', { request: 'x' }, { origin: new URL(url).origin })).status, 403)
+})
+
+test('in a project that was already there, agents only polish their own part and report all of it', { skip: !findBrowser() }, async () => {
+  const t = await app(), file = (f) => fs.readFileSync(path.join(t.home, f), 'utf8')
+  const { claude } = (await t.build('PAGE TWICE')).versions
+  assert.deepEqual([claude.note, claude.start], ['Everything the developer changed.', '- Run it'])
+  assert.match(file('again-claude'), /First words\.[\s\S]*Everything else was there before:[\s\S]*by claude[\s\S]*leave the rest of the project as it was/)
+  assert.match(file('judge-claude'), /nobody asked for counts against a version/)
+  // In a new one everything is theirs, so they polish all of it.
+  const fresh = await app(); fs.rmSync(path.join(fresh.project, 'readme.txt'))
+  await fresh.build('PAGE TWICE')
+  const again = fs.readFileSync(path.join(fresh.home, 'again-claude'), 'utf8')
+  assert.match(again, /Fix anything that looks broken/)
+  assert.doesNotMatch(again, /<your_changes>/)
+  assert.doesNotMatch(fs.readFileSync(path.join(fresh.home, 'judge-claude'), 'utf8'), /nobody asked for/)
 })
 
 test('a version with its own server opens in a spare copy, and says why when it can’t', async () => {

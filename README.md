@@ -13,7 +13,7 @@ It runs on your own computer, in your browser. This is an early prototype.
 3. Each finished version is started in a spare copy and tried in a hidden browser: what you asked for is done with made-up details, the same list for every version. Your project's own tests run too, in whatever language it uses.
 4. A version that fails something another one does can't win. The agents then judge what's left, without being told who made which.
 5. The version most judges choose is the **Best result**. If there's a tie, one is marked **Suggested** and you can look at the others too.
-6. Open a version to try it, read its code changes, then choose **Use this** to put it in your project. You then see what's needed to get started, such as the command that runs it.
+6. Open a version to try it, see what changed, in words and in code, then choose **Use this** to put it in your project. You then see what's needed to get started, such as the command that runs it.
 
 You don't have to wait for every agent: a finished version can be opened or used while the others still build. If one agent isn't available, the others carry on. If a build is cut off, such as by a restart, it waits for you to press **Resume**, and what was finished is kept.
 

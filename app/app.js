@@ -344,7 +344,7 @@ function versionButtons(t, name, { label = 'Use this', main = true } = {}) {
     broken && h('button.main', { type: 'button', id: `fix-${t.id}/${name}`, onclick: () => askFix(t.id, name, v.crash) }, 'Ask for a fix'),
     v.changed && h(`button${main && !broken ? '.main' : ''}`, { type: 'button', id: t.live ? `use-${name}` : null, onclick: () => use(t.id, name) }, label),
     !broken && openButton(t, name, main ? '' : 'link'),
-    v.changed && button('See code changes', () => showCode(t.id, name), 'link')), t.closed?.[name] && h('p.small', {}, 'It was closed so another version could be checked. You can open it again.'), noteFor(`${t.id}/${name}`, t, name))
+    v.changed && button('See what changed', () => showCode(t.id, name), 'link')), t.closed?.[name] && h('p.small', {}, 'It was closed so another version could be checked. You can open it again.'), noteFor(`${t.id}/${name}`, t, name))
 }
 
 function picture(t, name, first = '') {
@@ -371,17 +371,23 @@ const reasons = (list) => list.length > 0 && h('ul', {}, list.map((r) => h('li',
 const crashed = (t, n) => t.versions[n].crash !== undefined || ui.notes[`${t.id}/${n}`]?.crash !== undefined
 const heading = (text) => h('h2.big', {}, text)
 const marked = (text) => h('span.chosen', {}, svg(ICONS.tick, 24), text) // the one green on the page: only ever the result that stands out
-// The agent's own closing words, without the screenshot round and Markdown marks.
-const note = (t, name) => { const text = t.versions[name].note.replace(/\*\*|`|^#+ /gm, '').trim(); return text && h('p.note', {}, text.length > 700 ? `${text.slice(0, 700)}…` : text) }
+// The agent's own closing words, without Markdown marks.
+const note = (t, name, most = 700) => { const text = t.versions[name].note.replace(/\*\*|`|^#+ /gm, '').trim(); return text && h('p.note', {}, text.length > most ? `${text.slice(0, most)}…` : text) }
 
 // The agent's own notes, as plain lines. Commands between backticks look like commands.
 const getStarted = (text) => h('.stack.start', {}, h('p', {}, h('b', {}, 'To get started')), h('ul', {}, text.split('\n').map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').replace(/\*\*/g, '').trim()).filter((l) => l && !l.startsWith('```')).slice(0, 6)
   .map((l) => h('li', {}, l.split('`').map((part, i) => (i % 2 ? h('code', {}, part) : part))))))
 
+// Whoever made exactly the same change. Their versions are shown as this one.
+function matches(t, name) {
+  const as = (n) => t.outcome.same?.[n] ?? n, others = Object.keys(t.versions).filter((n) => n !== name && t.outcome.same && as(n) === as(name))
+  return others.length > 0 && h('p', {}, `${list(others)} made exactly the same change.`)
+}
+
 function versionCard(t, name, text, ...content) {
   return h('.card.split', {}, picture(t, name), h('.stack', {},
     h('.row.between', {}, h('span.who', {}, steppingForward(t, name), `${NAMES[name]}’s version`), h('span.small.soft', {}, [modelName(t.versions[name].model), took(t.versions[name].minutes)].filter(Boolean).join(' · '))),
-    heading(text), ...content))
+    heading(text), matches(t, name), ...content))
 }
 
 // Versions that are finished while the build goes on. Nobody has to wait for the rest to look at one.
@@ -393,7 +399,7 @@ function readyNow(live) {
   return h(`.card${live.versions[names[0]].shot ? '.split' : '.stack'}`, {}, card(names[0]))
 }
 
-const OUTCOMES = { best: (x) => (x.unchanged ? 'Nothing to change' : `${x.broken ? 'Closest' : x.judges === 1 ? 'Recommended' : 'Best result'}: ${NAMES[x.winner]}`), near: (x) => `Suggested: ${NAMES[x.winner]}`, only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
+const OUTCOMES = { best: (x) => (x.unchanged ? 'Nothing to change' : `${x.broken ? 'Closest' : x.judges === 1 ? 'Recommended' : 'Best result'}: ${NAMES[x.winner]}`), near: (x) => `Suggested: ${NAMES[x.winner]}`, only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, same: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
 // Past conversations, on the left. Always there on a wide window, and one click away on a narrow one.
 const wide = matchMedia('(min-width: 1000px)')
 const chatList = () => state.chats ?? state.history ?? []
@@ -440,7 +446,7 @@ function otherResults(t, names, o) {
     h('div', {}, h('button.link', { type: 'button', 'aria-expanded': String(open), onclick: () => toggle('others', t.id) }, open ? 'Hide other results' : 'See other results')),
     open && names.map((name) => h('.card.split', {}, picture(t, name), h('.stack', {}, who(name, `${NAMES[name]}’s version`),
       h('p', {}, o.differences?.[name] || o.difference || o.for?.[name]?.reasons[0] || (t.versions[name].changed ? 'Another way of doing the same request.' : 'This one says nothing needs changing.')),
-      facts(t, name), versionButtons(t, name, { label: 'Use this instead', main: false })))),
+      matches(t, name), facts(t, name), versionButtons(t, name, { label: 'Use this instead', main: false })))),
   ]
 }
 
@@ -582,17 +588,17 @@ function progress(live) {
 
 // What the agents answered.
 function reply(t, latest) {
-  const o = t.outcome, v = t.versions, names = Object.keys(v), finished = names.filter((n) => !v[n].failed), rest = (...shown) => finished.filter((n) => !shown.includes(n))
+  const o = t.outcome, v = t.versions, all = Object.keys(v), names = all.filter((n) => !o.same?.[n]), finished = names.filter((n) => !v[n].failed), rest = (...shown) => finished.filter((n) => !shown.includes(n))
   const rerun = latest && !busy() && h('.row', {}, button('Run it again', () => again(inFull(t), undefined, undefined, sentWith(t))), button('Edit the request', () => write(inFull(t), sentWith(t)), 'link'))
   const includes = t.includes && h('p.small.soft', {}, 'Use this also brings in the version it was built on.')
   const tryToo = (n) => latest && !busy() && h('.row', {}, ALL.filter((x) => x !== n).map((x) => button(`Have ${NAMES[x]} try it too`, () => { askToNotify(); act('also', { run: t.id, name: x }) }, 'link')))
   // What became of an agent that has no version to show.
   const gone = (n, so = '') => (v[n].failed === SIGNED_OUT ? signedOut(n, so) : h('p', {}, v[n].failed === STOPPED ? `You stopped ${NAMES[n]}${so}.` : `${NAMES[n]} ${v[n].unavailable ? 'wasn’t available' : 'didn’t finish'} (${v[n].failed})${so}.`))
-  const missing = names.length > 2 && names.filter((n) => v[n].failed).map((n) => gone(n))
+  const missing = all.length > 2 && all.filter((n) => v[n].failed).map((n) => gone(n))
   // Side by side, with the suggested one first. Without pictures of all of them, the words carry it.
   const beside = (shown, text, more, why, pick) => [h('.stack', {}, heading(text), h('p', {}, more), missing, includes),
     h('.split.pair', {}, shown.toSorted((a, b) => (b === pick) - (a === pick)).map((n) => h('.card.stack', {}, shown.every((x) => v[x].shot) && picture(t, n, '?first'), // the same screen of each, or it isn't a fair look
-      h('.row.between', {}, who(n, `${NAMES[n]}’s version`), n === pick && h('span.badge', {}, svg(ICONS.tick, 14), 'Suggested')), why(n), versionButtons(t, n, { label: 'Use this one', main: !pick || n === pick }))))]
+      h('.row.between', {}, who(n, `${NAMES[n]}’s version`), n === pick && h('span.badge', {}, svg(ICONS.tick, 14), 'Suggested')), matches(t, n), why(n), versionButtons(t, n, { label: 'Use this one', main: !pick || n === pick }))))]
   if (t.used) {
     return versionCard(t, t.used, 'It’s in your project',
       h('p', {}, t.canUndo ? 'Commit it yourself whenever you’re ready. Undo puts every file back the way it was.' : 'Newer changes were added after this one. To go back, undo those first.'),
@@ -601,7 +607,7 @@ function reply(t, latest) {
       (t.needs?.length > 0 || ui.installing === t.id || ui.notes[t.id]) && h('.stack.packages', {},
         h('p', {}, t.needs.length ? ['Your project needs ', h('b', {}, `${t.needs.length} new ${t.needs.length === 1 ? 'package' : 'packages'}`), `: ${t.needs.slice(0, 6).join(', ')}${t.needs.length > 6 ? ` and ${t.needs.length - 6} more` : ''}`] : 'Your packages are up to date.'),
         t.needs.length > 0 && h('div', {}, h('button', { type: 'button', id: `install-${t.id}`, disabled: !!ui.installing, onclick: () => installPackages(t.id) }, ui.installing === t.id ? 'Installing…' : t.needs.length === 1 ? 'Install it' : 'Install them')), noteFor(t.id)),
-      h('.row', {}, t.canUndo && button('Undo', () => undo(t.id)), openButton(t, t.used), button('See code changes', () => showCode(t.id, t.used), 'link')), noteFor(`${t.id}/${t.used}`, t, t.used))
+      h('.row', {}, t.canUndo && button('Undo', () => undo(t.id)), openButton(t, t.used), button('See what changed', () => showCode(t.id, t.used), 'link')), noteFor(`${t.id}/${t.used}`, t, t.used))
   }
   if (t.lost) return h('.card.stack', {}, heading('This builds on a version you took out'), h('p', {}, 'Use the earlier version again to get this one back, or just ask for something new.'))
   const kinds = {
@@ -612,6 +618,7 @@ function reply(t, latest) {
         v[n].changed ? versionButtons(t, n) : h('p', {}, `${NAMES[n]} says your project already does this, so there is nothing to use.`)), otherResults(t, rest(n), o)]
     },
     single: () => versionCard(t, o.winner, o.broken || crashed(t, o.winner) ? 'Not finished yet' : 'Ready to use', note(t, o.winner), facts(t, o.winner), includes, versionButtons(t, o.winner), h('div', {}, tryToo(o.winner))),
+    same: () => versionCard(t, o.winner, o.broken || crashed(t, o.winner) ? 'Not finished yet' : 'Ready to use', note(t, o.winner), facts(t, o.winner), missing, includes, versionButtons(t, o.winner)),
     near: () => {
       const n = o.winner, shown = Object.keys(o.for), why = (o.for[n] ?? Object.values(o.for)[0]).reasons[0], is = (among) => shown.filter(among)
       const failing = is((x) => o.failing?.includes(x) || crashed(t, x)), working = is((x) => o.working?.includes(x) && !failing.includes(x))
@@ -710,6 +717,7 @@ const screens = {
     return [h('div', {}, button('Back', () => { ui.code = null; draw() }, 'link')),
       h('.row.between', {}, h('div', {}, title(`What ${NAMES[name]} changed`), h('p.small.soft', {}, `${files.length} ${files.length === 1 ? 'file' : 'files'}, ${sum('add')} lines added, ${sum('cut')} removed. ${used ? 'This is in your project.' : 'This isn’t in your project.'}`)),
         versions.length === 2 && h('.switch', { role: 'group', 'aria-label': 'Whose code?' }, versions.map((n) => h('button', { type: 'button', 'aria-pressed': String(n === name), onclick: () => showCode(run, n) }, NAMES[n])))),
+      t.versions[name].note && h('.card', {}, note(t, name, 4000)),
       h('.card.code', {}, h('.files', { role: 'group', 'aria-label': 'Changed files' }, files.map((f) => h('button', { type: 'button', 'aria-pressed': String(f.path === file), onclick: () => showCode(run, name, f.path) }, f.path, count(f)))),
         h('.lines', {}, h('p.small', {}, h('b', {}, file ?? 'No files'), diff?.cut && h('span.soft', {}, ' First 3,000 lines. Open in VS Code to see the rest.')),
           h('.scroll', { tabindex: '0', role: 'region', 'aria-label': 'Code' }, diff?.lines.length ? body : h('p', {}, '   Nothing to show as text.')))),
