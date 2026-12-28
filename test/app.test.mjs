@@ -520,7 +520,8 @@ test('a plain server.js without a package.json is opened and tried too', async (
   await t.build('SERVER BARESERVER TRY')
   const { claude } = (await t.state()).versions
   assert.deepEqual([claude.tried.map((x) => x.worked).join(), claude.page, !!claude.shot], ['yes,yes', true, true])
-  assert.match((await t.post('open', { name: 'claude' })).url, /^http:/)
+  const opened = await t.post('open', { name: 'claude' })
+  assert.match(opened.url ?? JSON.stringify(opened), /^http:/) // says why, if it doesn't open
 })
 
 test('a version that only needs a setting first goes to the judges', async () => {
