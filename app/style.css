@@ -39,7 +39,10 @@ main { max-width: 920px; margin: 0 auto; padding: 28px clamp(16px, 3vw, 32px) 48
 label { font-size: 15px; font-weight: 600; }
 textarea, input { font: inherit; color: var(--ink); width: 100%; background: #fff; }
 textarea { font-size: 17px; border: 0; padding: 0; resize: vertical; min-height: 84px; }
-.composer textarea { min-height: 84px; }
+.composer textarea { min-height: 84px; max-height: 50vh; resize: none; field-sizing: content; }
+.tools { display: flex; align-items: center; gap: 4px; }
+.tools .attach { margin: 0 auto 0 -10px; } .tools .main { flex: none; margin-left: 10px; }
+.under { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; margin-top: -8px; } .under { justify-content: space-between; } .under .place { margin-left: -10px; color: var(--ink); font-weight: 600; }
 .dock { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 0 20px; margin-top: auto; background: linear-gradient(transparent, var(--mist) 16px); }
 .dock textarea { min-height: 52px; max-height: 30vh; field-sizing: content; }
 .dock .composer { padding: 16px 18px; gap: 8px; box-shadow: 0 8px 30px rgba(16, 20, 28, .08); }
@@ -68,14 +71,16 @@ input { min-height: 44px; border: 1px solid var(--edge); border-radius: 10px; pa
 .dropping .composer { outline: 3px dashed var(--chosen); outline-offset: 2px; }
 .said { max-width: 560px; font-weight: 600; }
 .logo-of { display: inline-flex; flex: none; }
-.coins { display: inline-flex; flex: none; gap: 6px; }
+.coins { display: inline-flex; flex: none; }
+.coins:has(> * + *) .logo-of { width: 26px; height: 26px; place-items: center; place-content: center; border-radius: 50%; background: #fff; border: 1px solid var(--line); }
+.coins > * + * { margin-left: -7px; }
 .who { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
-.picker { display: inline-flex; align-items: center; gap: 8px; padding: 0 12px; background: #fff; border-color: var(--edge); max-width: 280px; }
+.picker { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 0 10px; background: none; border: 0; max-width: 280px; font-size: 14px; font-weight: 500; color: var(--soft); }
 
 .picker > span:not(.coins) { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .picker svg { flex: none; }
-.picker:hover { background: var(--shade); }
-.picker[aria-expanded=true] { background: var(--shade); border-color: var(--ink); }
+.picker:hover { background: var(--shade); color: var(--ink); }
+.picker[aria-expanded=true] { background: var(--shade); color: var(--ink); }
 .picker[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
 .circles { position: relative; width: 134px; height: 60px; flex: none; }
 .circles > span { position: absolute; top: 0; left: 0; width: 60px; height: 60px; display: grid; place-items: center; background: #fff; border: 1px solid var(--line); border-radius: 50%; box-shadow: 0 2px 6px rgba(20, 24, 43, .08); transition: transform .8s cubic-bezier(.16, 1, .3, 1); }
@@ -96,7 +101,7 @@ input { min-height: 44px; border: 1px solid var(--edge); border-radius: 10px; pa
 .noshot { aspect-ratio: 4 / 3; max-height: 240px; width: 100%; display: grid; place-content: center; text-align: center; font-weight: 600; color: var(--ink); }
 ul { padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
 .levels { display: flex; flex-wrap: wrap; gap: 12px; }
-.levels button { flex: 1 1 240px; text-align: left; padding: 14px 16px; border-width: 2px; border-color: var(--line); font-weight: 400; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.levels button { flex: 1 1 210px; text-align: left; padding: 14px 16px; border-width: 2px; border-color: var(--line); font-weight: 400; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .levels b { display: inline-flex; align-items: center; gap: 8px; font-size: 16px; } .model { display: inline-flex; align-items: center; gap: 8px; margin: 2px 14px 0 0; color: var(--ink); font-weight: 600; }
 .levels button[aria-pressed=true] { border-color: var(--ink); background: var(--mist); }
 .switch { display: inline-flex; gap: 4px; padding: 4px; border-radius: 12px; background: var(--shade); }
@@ -136,13 +141,13 @@ button.where span { overflow: hidden; text-overflow: ellipsis; white-space: nowr
 #notice { position: fixed; z-index: 6; bottom: 20px; left: 50%; transform: translateX(-50%); max-width: min(560px, calc(100vw - 32px)); width: max-content; }
 .on-chat #notice { bottom: 200px; }
 #notice:not(:empty) { background: var(--ink); color: #fff; border-radius: 12px; padding: 12px 18px; font-size: 15px; }
-@media (max-width: 720px) { .lane .who { flex: 1 1 100%; } .lane p { flex: 1 1 90px; } .stages { flex-basis: 74px; } .circles { zoom: .8; } .mat { padding: 10px; } .picker { font-size: 14px; gap: 6px; padding: 0 9px; max-width: 200px; } .dock .wide { display: none; } .dock .row { flex-wrap: nowrap; } .dock .composer .row { min-width: 0; } .dock .composer .picker { min-width: 0; flex: 0 1 auto; } .dock .composer .main { flex: none; } .lines { border-left: 0; border-top: 1px solid var(--line); } .files { max-height: 300px; } .card { padding: 18px; } .dock .composer { padding: 12px 14px; } .code { padding: 0; } }
+@media (max-width: 720px) { .lane .who { flex: 1 1 100%; } .lane p { flex: 1 1 90px; } .stages { flex-basis: 74px; } .circles { zoom: .8; } .mat { padding: 10px; } .picker { gap: 6px; } .dock .row { flex-wrap: nowrap; } .lines { border-left: 0; border-top: 1px solid var(--line); } .files { max-height: 300px; } .card { padding: 18px; } .dock .composer { padding: 12px 14px; } .code { padding: 0; } }
 .time { font-variant-numeric: tabular-nums; font-size: 15px; color: var(--soft); }
 .feed { max-height: 280px; overflow: auto; padding: 12px 14px; background: var(--mist); border-radius: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 15px; line-height: 1.45; }
 .did { display: flex; gap: 12px; } .did .time { flex: 0 0 40px; font-size: 13px; line-height: 22px; }
 .did p { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; } .did code { font-size: 13px; } .stage p { font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { .circles > span, .pick { transition: none; } .word.fresh, .weighing > span { animation: none; } .stages .now::after { animation: none; transform: translateX(-50%); } }
-@media (max-width: 480px) { .dock .composer .picker:not(.attach) > svg:first-child { display: none; } .dock .composer .picker.attach { flex: none; } .dock .composer .picker:not(.attach) > svg:last-child { display: none; } .dock .coins { gap: 3px; } .dock .coins svg { width: 15px; height: 15px; } .dock .composer .picker { gap: 4px; padding: 0 7px; } .dock .composer .row { gap: 6px; } .dock .composer .main { padding: 0 14px; } }
+@media (max-width: 480px) { .tools { gap: 0; } .tools .picker > span + svg { display: none; } .tools .picker { padding: 0 8px; } .tools .main { margin-left: 6px; padding: 0 14px; } #pick-agents:has(.coins > * + *) > span:not(.coins) { display: none; } } /* the logos say who builds it */
 .asking { scroll-margin-bottom: 210px; border-top: 1px solid var(--line); padding-top: 14px; }
 .packages { padding: 14px 16px; background: var(--mist); border-radius: 12px; gap: 10px; }
 .tried { list-style: none; padding: 0; gap: 6px; font-size: 14px; }
