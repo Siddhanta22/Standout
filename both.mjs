@@ -19,7 +19,7 @@ import { answer, antigravity, conversation, tooEarly } from './antigravity.mjs'
 import { after, awake } from './awake.mjs'
 import { contenders, decide } from './outcome.mjs'
 import { askPrompt, askSchema, readAsk } from './asking.mjs'
-import { inFull, lastWord, readNote } from './conversation.mjs'
+import { inFull, lastWord, readNote, withoutSample } from './conversation.mjs'
 import { findPostgres, needsPostgres, notSetUp, readSettings, settingsPrompt, settingsSchema, startPostgres } from './database.mjs'
 import { CantOpen, PORT_TAKEN, canStart, isPage, openCopy } from './open.mjs'
 import { FOLDER as FILES, described, toBuild, toCompare, unpackPdfs } from './attached.mjs'
@@ -379,7 +379,7 @@ async function buildAndReview(name, bin, copy, gitDir, request, rules, log, plan
 }
 
 // The agent's closing message. The person gets it as it is; judges and testers get it without the agent's name, so they stay blind.
-const closing = (r) => (ending(r.out).said ?? '').trim().slice(0, 12_000).replace(/\[([^\]]+)\]\((?!https?:)[^)]*\)/g, '$1')
+const closing = (r) => withoutSample(ending(r.out).said ?? '').trim().slice(0, 12_000).replace(/\[([^\]]+)\]\((?!https?:)[^)]*\)/g, '$1')
 const blind = (text) => text.replace(new RegExp(`\\b(${Object.entries(NAMES).flat().join('|')})\\b(?!\\.md)`, 'gi'), 'the developer')
 
 function whyFailed(r) {
