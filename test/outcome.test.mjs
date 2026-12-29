@@ -43,6 +43,24 @@ test('nothing is suggested when no version opens, whatever the judges say', () =
   assert.equal(noneOpen({ claude: r.claude }), false) // on its own, there is nothing to choose between
 })
 test('one judge is said to be one judge', () => assert.equal(decide({ claude: ok, codex: other }, { claude: { error: 'e' }, codex: v('codex') }).judges, 1))
+test('when the judges see no real difference, it says so and leads with the smaller change', () => {
+  const r = { claude: { ...tried(['a', 'yes']), diff: 'a long change' }, codex: { ...tried(['a', 'yes']), diff: 'short' } }
+  assert.deepEqual(decide(r, { claude: v('same', []), codex: v('same', []) }), { kind: 'equal', winner: 'codex', among: ['claude', 'codex'], working: ['claude', 'codex'], failing: [], concern: 'c' })
+  assert.equal(decide(r, { claude: { error: 'e' }, codex: v('same', []) }).kind, 'equal')
+  const no = { claude: tried(['a', 'no']), codex: tried(['a', 'no']) }
+  assert.deepEqual([decide(no, { claude: v('same'), codex: v('same') }).failing, decide(no, { claude: v('same'), codex: v('same') }).broken], [['claude', 'codex'], ['a']])
+  assert.equal(decide({ claude: same, codex: other }, { claude: v('same'), codex: v('same') }).winner, 'codex') // never the one that changed nothing
+})
+test('a judge with a favourite counts for more than one who sees no difference', () => {
+  const o = decide({ claude: ok, codex: other }, { claude: v('codex', ['why']), codex: v('same', []) })
+  assert.deepEqual([o.kind, o.winner, o.judges, o.reasons], ['best', 'codex', 1, ['why']])
+  const three = { claude: ok, codex: other, extra: { ...ok, diff: 'much longer' } }
+  assert.equal(decide(three, { claude: v('same'), codex: v('same'), extra: v('extra') }).kind, 'equal')
+  assert.equal(decide(three, { claude: v('claude'), codex: v('same'), extra: v('extra') }).kind, 'near')
+  // One that was already out isn't part of what is equal.
+  const out = { claude: tried(['a', 'yes']), codex: tried(['a', 'yes']), extra: tried(['a', 'no']) }
+  assert.deepEqual(decide(out, { claude: v('same'), codex: v('same'), extra: v('same') }).among, ['claude', 'codex'])
+})
 test('no judges means no recommendation', () => {
   assert.equal(kind({ claude: ok, codex: other }, { claude: { error: 'e' }, codex: { error: 'e' } }), 'unjudged')
   assert.equal(kind({ claude: ok, codex: other }), 'unjudged')

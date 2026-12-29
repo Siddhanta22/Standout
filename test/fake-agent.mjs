@@ -33,7 +33,8 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   if (says('TWICE')) fs.writeFileSync(`${process.env.HOME}/judge-${me}`, prompt)
   if (says('COUNT')) fs.appendFileSync(`${process.env.HOME}/judged`, `${me}: ${versions.map((v) => v.whose)}\n`)
   const wanted = says('SPLIT') ? me : says('OUTVOTED') ? (me === 'claude' ? 'claude' : 'extra') : 'claude'
-  const answer = { winner: (versions.find((v) => v.whose === wanted) ?? versions.at(-1)).letter, reasons: [`${me} judge says so`], concern: '',
+  const even = says('EVEN-all') || says(`EVEN-${me}`)
+  const answer = { winner: even ? 'same' : (versions.find((v) => v.whose === wanted) ?? versions.at(-1)).letter, reasons: even ? [] : [`${me} judge says so`], concern: '',
     ...(versions.length > 2 ? { differences: Object.fromEntries(versions.map((v) => [v.letter, `It is like ${v.whose}.`])) } : { difference: 'It is shorter.' }) }
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
   else console.log(JSON.stringify({ structured_output: answer }))

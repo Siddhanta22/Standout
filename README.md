@@ -12,7 +12,7 @@ It runs on your own computer, in your browser. This is an early prototype.
 2. Each agent builds it in its own copy of your project, including changes you haven't committed.
 3. Each finished version is started in a spare copy and tried in a hidden browser: what you asked for is done with made-up details, the same list for every version. Your project's own tests run too, in whatever language it uses. While this happens, a version can't reach your databases or anything else already running on your computer. If it needs Postgres and you have it installed, it gets an empty database of its own, deleted right after. If it needs anything else, you see "not checked" instead of a failure. Tests are skipped when every version only changed styles, pictures or documents.
 4. A version that fails something another one does can't win. The agents then judge what's left, without being told who made which.
-5. The version most judges choose is the **Best result**. If there's a tie, one is marked **Suggested** and you can look at the others too.
+5. The version most judges choose is the **Best result**. If there's a tie, one is marked **Suggested** and you can look at the others too. If there's no real difference, it says so and gives you the smaller change.
 6. Open a version to try it, see what changed, in words and in code, then choose **Use this** to put it in your project. You then see what's needed to get started, such as the command that runs it.
 
 You don't have to wait for every agent: a finished version can be opened or used while the others still build. If one agent isn't available, the others carry on. If a build is cut off, such as by a restart, it waits for you to press **Resume**, and what was finished is kept.

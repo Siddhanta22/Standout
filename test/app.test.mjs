@@ -74,6 +74,14 @@ test('when the judges disagree one is suggested, and the other can still be used
   assert.equal(t.read('made.txt'), `<b>by ${name}</b>\n`)
 })
 
+test('versions without a real difference are called equal, and a change still asks which', async () => {
+  const t = await app()
+  const s = await t.build('EVEN-all')
+  assert.deepEqual([s.outcome.kind, s.outcome.among, s.choose.names.length, s.chats[0].kind], ['equal', ['claude', 'codex'], 2, 'equal'])
+  await t.post('use', { name: s.outcome.winner })
+  assert.equal(t.read('made.txt'), `<b>by ${s.outcome.winner}</b>\n`)
+})
+
 test('versions that match are shown as one, without judges or a choice', async () => {
   const t = await app()
   const s = await t.build('MATCH COUNT')
