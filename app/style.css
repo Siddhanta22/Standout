@@ -99,7 +99,7 @@ input { min-height: 44px; border: 1px solid var(--edge); border-radius: 10px; pa
 .lane { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; border-top: 1px solid var(--line); padding-top: 14px; }
 .lane .who { flex: 0 0 110px; } .lane p { flex: 1 1 140px; }
 .split { display: flex; flex-wrap: wrap; gap: 28px; } .split > * { flex: 1 1 320px; min-width: 0; }
-.shot { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; object-position: top; border-radius: 8px; box-shadow: 0 6px 18px rgba(20, 24, 43, .18); }
+.shot { display: block; width: 100%; aspect-ratio: 1280 / 900; object-fit: cover; object-position: top; border-radius: 8px; box-shadow: 0 6px 18px rgba(20, 24, 43, .18); }
 .mat { padding: 16px; border-radius: 12px; background: var(--mat); align-self: start; } .stack > .mat { align-self: stretch; }
 .noshot { aspect-ratio: 4 / 3; max-height: 240px; width: 100%; display: grid; place-content: center; text-align: center; font-weight: 600; color: var(--ink); }
 ul { padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
@@ -159,9 +159,9 @@ button.where span { overflow: hidden; text-overflow: ellipsis; white-space: nowr
 .tried .mark { flex: none; width: 16px; line-height: 0; padding-top: 2px; color: var(--chosen); }
 .tried .no .mark { color: #b3261e; }
 .tried .unsure .mark { color: var(--soft); }
-.badge { display: inline-flex; align-items: center; gap: 5px; font-size: 14px; font-weight: 600; background: var(--chosen-pale); color: var(--chosen); border-radius: 99px; padding: 4px 12px 4px 9px; }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); }
 .pair > .card > :last-child { margin-top: auto; } .pair .between { min-height: 32px; }
+.advice { gap: 12px; } .named { white-space: nowrap; } .named .face { vertical-align: -3px; margin-right: 5px; }
 .start { gap: 8px; background: var(--mist); border-radius: 10px; padding: 14px 16px; font-size: 15px; }
 .start code { font-size: 13.5px; overflow-wrap: anywhere; }
 #side .confirm .main { background: #c8323f; border-color: #c8323f; } #side .confirm .main:hover { background: #ad2734; }

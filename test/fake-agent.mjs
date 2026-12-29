@@ -25,6 +25,15 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   const answer = { visible: !says('NOSCREEN'), tries: says('TRY') ? ['Someone sees the page'] : [], setup: '', test: says('OTHERTEST') ? 'grep -q claude made.txt' : says('NOTOOL') ? 'nosuchtool test' : '' }
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
   else console.log(JSON.stringify({ structured_output: answer }))
+} else if (prompt.includes('versions were made separately')) { // writes the advice, in the made-up names it was given
+  if (says('COUNT')) fs.appendFileSync(`${process.env.HOME}/advised`, `${me}\n`)
+  if (says('PAUSE-advice')) await new Promise((r) => setTimeout(r, 60_000))
+  if (says(`WORDLESS-${me}`)) process.exit(1)
+  fs.writeFileSync(`${process.env.HOME}/advice-prompt`, prompt)
+  const names = [...prompt.matchAll(/<version_(\w+)>/g)].map((m) => m[1]), best = /^(\w+) was chosen/m.exec(prompt)?.[1], by = (n) => /by (\w+)/.exec(fs.readFileSync(`${n}/made.txt`, 'utf8'))?.[1]
+  const advice = best ? `The ${best} version is by ${by(best)}. ${names.filter((n) => n !== best).map((n) => `${n}'s is by ${by(n)}.`).join(' ')}\n\nYou still **must do this**.` : names.map((n) => `Pick the ${n} version if you like ${by(n)}.`).join('\n\n')
+  if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify({ advice }))
+  else console.log(JSON.stringify({ structured_output: { advice } }))
 } else if (args.includes('--output-schema') || args.includes('--json-schema')) {
   if (says('PAUSE-judges') && !fs.existsSync(`${process.env.HOME}/paused-${me}`)) { fs.writeFileSync(`${process.env.HOME}/paused-${me}`, ''); await new Promise((r) => setTimeout(r, 60_000)) }
   if (says('SLOW-judges')) await new Promise((r) => setTimeout(r, 60_000))
