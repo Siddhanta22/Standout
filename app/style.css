@@ -99,7 +99,7 @@ input { min-height: 44px; border: 1px solid var(--edge); border-radius: 10px; pa
 .lane { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; border-top: 1px solid var(--line); padding-top: 14px; }
 .lane .who { flex: 0 0 110px; } .lane p { flex: 1 1 140px; }
 .split { display: flex; flex-wrap: wrap; gap: 28px; } .split > * { flex: 1 1 320px; min-width: 0; }
-.shot { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; object-position: top; border-radius: 8px; box-shadow: 0 6px 18px rgba(20, 24, 43, .18); }
+.shot { display: block; width: 100%; aspect-ratio: 1280 / 900; object-fit: cover; object-position: top; border-radius: 8px; box-shadow: 0 6px 18px rgba(20, 24, 43, .18); }
 .mat { padding: 16px; border-radius: 12px; background: var(--mat); align-self: start; } .stack > .mat { align-self: stretch; }
 .noshot { aspect-ratio: 4 / 3; max-height: 240px; width: 100%; display: grid; place-content: center; text-align: center; font-weight: 600; color: var(--ink); }
 ul { padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }

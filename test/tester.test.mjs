@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
 import { test } from 'node:test'
+import { SIZES } from '../browser.mjs'
 import { findBrowser } from '../system.mjs'
 import { readHow, readTests } from '../testing.mjs'
 import { filesIn, overview, needsSetting, readPlan, tryAll, tryPrompt } from '../trying.mjs'
@@ -123,4 +124,9 @@ test('a project’s tests are found past its Python packages, whatever that fold
   for (let i = 0; i < 2100; i++) put(`data/big/d${i}.txt`)
   assert.ok(filesIn(dir).includes('tests/test_add.py')) // nor behind any other huge folder
   fs.rmSync(dir, { recursive: true })
+})
+
+test('a picture is shown in the shape it was taken in, so its sides are never cut off', () => {
+  const [, w, h] = /\.shot \{[^}]*aspect-ratio: (\d+) \/ (\d+)/.exec(fs.readFileSync(path.join(import.meta.dirname, '../app/style.css'), 'utf8'))
+  assert.equal(w / h, SIZES.desktop.width / SIZES.desktop.height)
 })
