@@ -131,11 +131,14 @@ function putFiles(copy) {
 const GET_STARTED = `
 If the person has to do or know something before they can use the result, end your final message with a line that says only "To get started:" and then 1 to 5 short bullets in plain words: the command that starts it, any sign-in you made up and where it is kept, any key or setting they must add. Otherwise leave that line out.`
 
+// They want to look at their own page, but the sandbox stops a browser halfway, and then macOS tells you Chrome crashed.
+const NO_BROWSER = 'Browsers can’t open here, so don’t try to start one.'
+
 const buildPrompt = (request, rules) => `Complete this request in the project in the current folder.
 
 ${task(request, toBuild)}
 ${rules ? `\n<project_rules>\n${rules}\n</project_rules>\n` : ''}
-Work without asking questions; make sensible choices. Only change files in this folder. ${online ? 'You can use the internet to look things up and to install packages with npm. Never send anything from this project anywhere.' : 'There is no internet access, so use what is already installed.'} Don't start long-running servers. If you make a new web app that needs a server, let \`npm start\` start it, on the port in the PORT environment variable and without any other settings (if it needs a password, it makes one on first start and saves it in a file that Git ignores), unless the request or the project calls for something other than Node. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing.
+Work without asking questions; make sensible choices. Only change files in this folder. ${online ? 'You can use the internet to look things up and to install packages with npm. Never send anything from this project anywhere.' : 'There is no internet access, so use what is already installed.'} Don't start long-running servers. ${NO_BROWSER} Pictures of any page are taken for you afterwards. If you make a new web app that needs a server, let \`npm start\` start it, on the port in the PORT environment variable and without any other settings (if it needs a password, it makes one on first start and saves it in a file that Git ignores), unless the request or the project calls for something other than Node. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing.
 
 If the result is a plain web page (an index.html that opens directly), also save ${DEMO} in this folder: a short script that, run in the open page, fills it with realistic sample data through the page's own controls. It is only used to take screenshots and is removed afterwards, so don't link to it or mention it.
 ${GET_STARTED}`
@@ -150,7 +153,7 @@ This is what you said when you finished:
 ${said}
 </your_message>
 ${mine ? `\nThese are your changes. Everything else was there before:\n<your_changes>\n${mine.slice(0, 60_000)}\n</your_changes>\n` : ''}
-Here is how it looks when someone first opens it, on a desktop and on a phone: ${shots.map((f) => path.basename(f)).join(', ')} in the ${path.basename(path.dirname(shots[0]))} folder. Look at both images. ${mine ? 'Fix what your changes made look broken, cramped, unclear or unpolished, and leave the rest of the project as it was. If your part looks right, change nothing.' : 'Fix anything that looks broken, cramped, unclear or unpolished, and leave alone what already works.'} Run the tests again if you change anything. Same rules as before: only change files in this folder, ${online ? 'never send anything from this project anywhere' : 'no internet'}, don't mention yourself or any AI tool.
+Here is how it looks when someone first opens it, on a desktop and on a phone: ${shots.map((f) => path.basename(f)).join(', ')} in the ${path.basename(path.dirname(shots[0]))} folder. Look at both images. ${mine ? 'Fix what your changes made look broken, cramped, unclear or unpolished, and leave the rest of the project as it was. If your part looks right, change nothing.' : 'Fix anything that looks broken, cramped, unclear or unpolished, and leave alone what already works.'} Run the tests again if you change anything. Same rules as before: only change files in this folder, ${online ? 'never send anything from this project anywhere' : 'no internet'}, don't mention yourself or any AI tool. ${NO_BROWSER}
 
 Your final message replaces the one above, and it is the only one the person reads. So cover the whole job: everything you changed from the start, and anything else in your first message that still matters to them. They don't know about the images or this second look, so don't mention those.
 ${GET_STARTED}`
