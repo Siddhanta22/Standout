@@ -65,16 +65,21 @@ function pick(results, verdicts, before) {
   const short = (v) => ({ reasons: v.reasons.slice(0, 3), concern: v.concern, difference: v.difference ?? '', ...(v.differences && { differences: v.differences }) })
   const answered = Object.keys(verdicts).filter((n) => !verdicts[n].error)
   if (answered.length === 0) return Object.values(verdicts).some((v) => v.skipped) ? { kind: 'unjudged', skipped: true } : { kind: 'unjudged' }
-  const votes = Object.groupBy(answered, (n) => verdicts[n].winner), most = Math.max(...Object.values(votes).map((x) => x.length)), leaders = Object.keys(votes).filter((n) => votes[n].length === most)
+  // The one with less that doesn't work, then the smaller change. Changing nothing is never suggested.
+  const simplest = (among) => among.filter((n) => results[n].diff).toSorted((a, b) => failures(results[a], before).length - failures(results[b], before).length || results[a].diff.length - results[b].diff.length)[0]
+  // Being close or equal doesn't mean they are good. `working` is only what was seen to work, with nothing failing.
+  const failing = finished.filter((n) => failures(results[n], before).length)
+  const working = finished.filter((n) => results[n].diff && !failing.includes(n) && Object.values(checked(results[n], before)).some((t) => t.worked === 'yes'))
+  const { same = [], ...votes } = Object.groupBy(answered, (n) => verdicts[n].winner), most = Math.max(0, ...Object.values(votes).map((x) => x.length)), leaders = Object.keys(votes).filter((n) => votes[n].length === most)
+  if (same.length > most) {
+    const among = contenders(results, before)
+    return { kind: 'equal', winner: simplest(among) ?? simplest(finished), among, working, failing, concern: verdicts[same[0]].concern }
+  }
   // The reasons come from a rival's judge if one agrees, rather than from the winner's own.
   const voice = (n) => short(verdicts[votes[n].find((judge) => judge !== n) ?? votes[n][0]])
   if (leaders.length > 1) {
-    // Each has something going for it, so suggest the one with less that doesn't work, then the smaller change.
-    const [winner] = (leaders.some((n) => results[n].diff) ? leaders : finished).filter((n) => results[n].diff).toSorted((a, b) => failures(results[a], before).length - failures(results[b], before).length || results[a].diff.length - results[b].diff.length)
-    // Close doesn't mean all are good. `working` is only what was seen to work, with nothing failing.
-    const failing = finished.filter((n) => failures(results[n], before).length)
-    const working = finished.filter((n) => results[n].diff && !failing.includes(n) && Object.values(checked(results[n], before)).some((t) => t.worked === 'yes'))
-    return { kind: 'near', winner, working, failing, for: Object.fromEntries(leaders.map((n) => [n, voice(n)])) }
+    // Each has something going for it.
+    return { kind: 'near', winner: simplest(leaders) ?? simplest(finished), working, failing, for: Object.fromEntries(leaders.map((n) => [n, voice(n)])) }
   }
-  return { kind: 'best', winner: leaders[0], judges: answered.length, ...voice(leaders[0]) }
+  return { kind: 'best', winner: leaders[0], judges: answered.length - same.length, ...voice(leaders[0]) }
 }

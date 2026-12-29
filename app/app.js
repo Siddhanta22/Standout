@@ -405,7 +405,7 @@ function readyNow(live) {
   return h(`.card${live.versions[names[0]].shot ? '.split' : '.stack'}`, {}, card(names[0]))
 }
 
-const OUTCOMES = { best: (x) => (x.unchanged ? 'Nothing to change' : `${x.broken ? 'Closest' : x.judges === 1 ? 'Recommended' : 'Best result'}: ${NAMES[x.winner]}`), near: (x) => `Suggested: ${NAMES[x.winner]}`, only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, same: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
+const OUTCOMES = { best: (x) => (x.unchanged ? 'Nothing to change' : `${x.broken ? 'Closest' : x.judges === 1 ? 'Recommended' : 'Best result'}: ${NAMES[x.winner]}`), near: (x) => `Suggested: ${NAMES[x.winner]}`, equal: (x) => (x.broken ? 'The versions need more work' : 'The versions are about the same'), only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, same: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
 // Past conversations, on the left. Always there on a wide window, and one click away on a narrow one.
 const wide = matchMedia('(min-width: 1000px)')
 const chatList = () => state.chats ?? state.history ?? []
@@ -638,6 +638,12 @@ function reply(t, latest) {
         (x) => h('.stack', {}, !shown.every((y) => v[y].shot) && differs(x) && h('p', {}, differs(x)), reasons(o.for[x].reasons.slice(x === n ? 1 : 0, 3).slice(0, 2)), facts(t, x, o.for[x].concern)), crashed(t, n) ? null : n),
         otherResults(t, rest(...shown), o)]
     },
+    // Nothing to choose between, so one is ready to use and the rest are tucked away.
+    equal: () => {
+      const n = o.winner, all = (some) => o.among.every((x) => some?.includes(x)), many = o.among.length > 2
+      const text = crashed(t, n) ? `${NAMES[n]}’s version needs a fix` : all(o.working) ? `${many ? 'They all' : 'Both'} work equally well` : all(o.failing) ? `${many ? 'They all' : 'Both'} need more work` : `${many ? 'They are all' : 'Both are'} about the same`
+      return [versionCard(t, n, text, h('p', {}, o.broken || crashed(t, n) ? 'Something you asked for doesn’t work yet. Say what to fix below, and choose which version to go on with.' : `We found no real difference, so you don’t need to compare them. Here’s ${NAMES[n]}’s.`), facts(t, n, o.concern), missing, includes, versionButtons(t, n)), otherResults(t, rest(n), o)]
+    },
     unjudged: () => beside(finished, o.unopened ? 'Almost there' : 'Choose the one you like', o.unopened ? `${finished.length > 2 ? 'All' : 'Both'} versions are built, but each needs a fix before it opens. Pick the one you want to continue with.` : `${o.skipped ? '' : 'We couldn’t pick one this time. '}Have a look at each and use the one you like.`, (n) => facts(t, n)),
     only: () => {
       const n = o.winner, others = names.filter((x) => x !== n)
@@ -673,7 +679,7 @@ function interrupted(p) {
 // Earlier turns fold into one line, so the newest answer stays easy to find.
 function folded(t) {
   const text = t.used ? `${NAMES[t.used]}’s version is in your project` : t.compared ? `Compared with ${NAMES[t.compared]}’s version below` : t.continued ? `Went on from ${NAMES[t.continued]}’s version` : t.undone ? 'You took this one out again' : OUTCOMES[t.outcome.kind](t.outcome)
-  const n = t.used ?? t.continued ?? t.outcome.winner
+  const n = t.used ?? t.continued ?? (t.outcome.kind === 'equal' ? null : t.outcome.winner)
   return h('.card.row.between.folded', {}, n ? who(n, text) : h('span.small', {}, h('b', {}, text)))
 }
 
@@ -778,7 +784,7 @@ const panels = {
       else if (names[e.key - 1] && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); changeThis(names[e.key - 1]) }
     } }, h('.row.between', {}, h('h2', {}, 'Which version should change?'), button('Close', closePanel, 'link')),
       h('.levels', { role: 'group', 'aria-label': 'Which version should change?' }, names.map((n, i) => h('button', { type: 'button', id: `which-${i + 1}`, onclick: () => changeThis(n) },
-        h('b', {}, h('span.soft', {}, String(i + 1)), faces([n]), `${NAMES[n]}’s version`), n === suggested && !crashed(t, n) && h('span.small', {}, marked(t.outcome.kind === 'near' ? 'Suggested' : 'Recommended')), crashed(t, n) && h('span.small.soft', {}, 'Needs a fix before it opens')))),
+        h('b', {}, h('span.soft', {}, String(i + 1)), faces([n]), `${NAMES[n]}’s version`), n === suggested && t.outcome.kind !== 'equal' && !crashed(t, n) && h('span.small', {}, marked(t.outcome.kind === 'near' ? 'Suggested' : 'Recommended')), crashed(t, n) && h('span.small.soft', {}, 'Needs a fix before it opens')))),
       h('p.small.soft', {}, names.length > 2 ? 'The others stay as they are.' : 'The other version stays as it is.', h('span.wide', {}, ' Press Esc to go back.')))
   },
   models: () => { const by = state.who, one = by.length === 1 && by[0]; return panel(one ? `${NAMES[one]}’s model` : 'Models', choice('Model', Object.entries(LEVELS).map(([k, name]) => [k, name, one ? AGENTS[one].models[k].use : USES[k], by.map((n) => h('span.model', {}, faces([n]), AGENTS[n].models[k].name))]), state.level, (level) => pick('level', { level }))) },
