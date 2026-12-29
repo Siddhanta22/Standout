@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { base, lastWord, readNote, remember } from '../conversation.mjs'
+import { base, lastWord, readNote, remember, withoutSample } from '../conversation.mjs'
 
 const v = (note, more = {}) => ({ failed: null, diff: true, note, ...more })
 const turn = (id, more = {}) => ({ id, request: `ask ${id}`, results: { claude: v('note C'), codex: v('note X') }, outcome: { kind: 'best', winner: 'claude', difference: 'It has a picture.' }, used: null, undone: false, from: null, on: [], also: null, ...more })
@@ -59,4 +59,19 @@ test('the message after the screenshots is the one that counts', () => {
   assert.equal(lastWord('Made it.', 'Made it and fixed the menu.'), 'Made it and fixed the menu.')
   assert.equal(lastWord(first, 'All of it.'), 'All of it.\n\nTo get started:\n- Run it')
   assert.equal(lastWord(first, 'All of it.\n\nTo get started:\n- Run it twice'), 'All of it.\n\nTo get started:\n- Run it twice')
+})
+
+test('a note never mentions the sample data, and keeps everything else', () => {
+  const same = (note, left) => assert.equal(withoutSample(note), left)
+  same('The tip is on the whole bill. I also saved `both-demo.js`, which fills in sample values.', 'The tip is on the whole bill.')
+  same('Made it.\n\nThe folder also has `both-demo.js`, which only holds the sample entries. Your log doesn\'t use it.\n\nTo get started:\n- Open `index.html`', 'Made it.\n\nTo get started:\n- Open `index.html`')
+  same('- One currency per trip.\n- There is also an extra file, `both-demo.js`. The page doesn’t use it, so you can delete it.\n- Backups work.', '- One currency per trip.\n- Backups work.')
+  same('I also added `both-demo.js`, the sample-data script. The page doesn\'t load it. If you paste it into the console, it adds four tasks. Use it on a fresh list.\nTests pass.', 'Tests pass.')
+  // Part of a sentence that says something else too.
+  same('There were no tests in the folder (`both-demo.js` only fills in sample values). Instead, I ran it with five inputs.', 'There were no tests in the folder. Instead, I ran it with five inputs.')
+  same('There were no tests to run; `both-demo.js` only clicks the button seven times. I checked the height.', 'There were no tests to run. I checked the height.')
+  same('I added two tests. `both-demo.js` only adds sample tasks; the app doesn\'t use it. I tested it on a phone.', 'I added two tests. I tested it on a phone.')
+  const other = 'I added a demo page with sample data.\n\n\nIt opens `demo.js`; nothing else uses it.'
+  same(other, other)
+  same('', '')
 })

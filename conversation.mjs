@@ -1,5 +1,6 @@
 // What a follow-up request starts from, and what the agents are told about earlier ones.
 // A turn is one finished request: { id, request, results, outcome, used, undone, from, on, also }.
+import { DEMO } from './files.mjs'
 
 // Versions that are exactly the same count as one.
 const finished = (t) => Object.keys(t.results).filter((n) => !t.results[n].failed && t.results[n].diff && !t.outcome.same?.[n])
@@ -39,6 +40,26 @@ export function lastWord(first, second) {
   if (!second) return first
   const { start } = readNote(first)
   return !start || readNote(second).start ? second : `${second}\n\nTo get started:\n${start}`
+}
+// The sample data is only for the pictures and never part of the result, but agents mention it anyway. Takes out what they
+// say about it, up to the first sentence about something else.
+export function withoutSample(note) {
+  if (!note.includes(DEMO)) return note
+  const more = /^(it|this) (just |only )?(adds|fills|holds|sets|puts|picks|creates|isn|is not|is only|doesn|does not)|^(use|run|delete|remove) it\b|^if you (do )?(run|paste|open|use) it\b|(doesn|don)['’]t (use|load|need|include) it\b|\bthe script\b/i
+  const lines = note.split('\n').map((line) => {
+    if (!line.includes(DEMO)) return line
+    const [, mark, text] = /^(\s*(?:[-*]\s+|\d+\.\s+)?)([^]*)$/.exec(line), kept = []
+    let about = false
+    for (const s of text.split(/(?<=[.!?])\s+(?=[^a-z\s])/)) {
+      if (!s.includes(DEMO)) { if (!about || !more.test(s)) { about = false; kept.push(s) } continue }
+      const aside = s.replace(/\s*\([^()]*\)/g, (x) => (x.includes(DEMO) ? '' : x)), [first, ...rest] = aside.split(/;\s+/)
+      about = aside.includes(DEMO)
+      if (!about) kept.push(aside)
+      else if (rest.length && !first.includes(DEMO)) kept.push(`${first}.`)
+    }
+    return kept.length ? mark + kept.join(' ') : null
+  })
+  return lines.filter((l) => l !== null).join('\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 const brief = (note, max) => cut(readNote(note).said, max)
 
