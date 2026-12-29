@@ -23,6 +23,7 @@ import { inFull, lastWord, readNote, withoutSample } from './conversation.mjs'
 import { findPostgres, needsPostgres, notSetUp, readSettings, settingsPrompt, settingsSchema, startPostgres } from './database.mjs'
 import { CantOpen, PORT_TAKEN, canStart, isPage, openCopy } from './open.mjs'
 import { FOLDER as FILES, described, toBuild, toCompare, unpackPdfs } from './attached.mjs'
+import { adviceSchema, advicePrompt, callThem, readAdvice } from './advice.mjs'
 import { isPicture } from './app/kinds.js'
 import { screenshots } from './screenshots.mjs'
 import { caches, keptFrom, looksTested, readHow, readTests, testsPrompt, testsSchema } from './testing.mjs'
@@ -31,6 +32,8 @@ import { SYSTEM, cleanEnv, copyFolder, findAgent, lockedAway, missing, sandboxed
 
 const TIME_LIMIT = 20 * 60_000
 const JUDGE_TIME_LIMIT = 5 * 60_000
+const ADVICE_TIME_LIMIT = 2 * 60_000
+const SHORTEST = 'codex' // says the same in half the words, so it writes the advice when it can
 const EFFORT = 'medium'
 const appRun = process.argv[2] === '--run' ? process.argv[3] : null
 const job = appRun && JSON.parse(fs.readFileSync(path.join(appRun, 'turn.json'), 'utf8')) // { project, request, level, who, memory, from, also, resume }
@@ -503,6 +506,32 @@ async function judge(name, bin, prompt, dir, original, pictures, letters) {
   } catch { return { error: whyFailed(r) } }
 }
 
+// One of the judges puts all the reviews into one short answer. Without it, the page shows a judge's own reasons.
+async function advise(judges, bins, request, results, before, o, verdicts, copies, runDir) {
+  const names = Object.keys(results).filter((n) => !results[n].failed && !o.same?.[n]), reviews = Object.values(verdicts).filter((v) => !v.error)
+  const called = callThem(names, JSON.stringify([task(request), names.map((n) => [results[n].diff, results[n].note]), reviews]))
+  if (!called) return null
+  const files = (diff) => { const all = [...diff.matchAll(/^diff --git a\/.* b\/(.*)$/gm)].map((m) => m[1]); return `${all.slice(0, 100).join(', ') || 'none'}${all.length > 100 ? ` and ${all.length - 100} more` : ''}` }
+  const winner = o.kind === 'best' ? o.winner : null
+  const prompt = advicePrompt({ request: task(request, toCompare), called, judged: contenders(results, before), reviews, winner, broken: o.broken,
+    versions: names.map((name) => ({ name, tried: `Checks: ${describe(results[name].checks, before)}\n${tryouts(results[name].tried)}`.trim(), files: files(results[name].diff), note: results[name].note })) })
+  const dir = path.join(runDir, randomBytes(4).toString('hex'))
+  try {
+    fs.mkdirSync(dir)
+    copyFolder(copies.before, path.join(dir, 'before'))
+    for (const n of names) copyFolder(copies[n], path.join(dir, called[n]))
+    const pictures = putFiles(dir)
+    for (const name of judges.toSorted((a, b) => (b === SHORTEST) - (a === SHORTEST))) {
+      if (stopped.has('judges')) return null
+      const own = path.join(runDir, `advice-${name}`)
+      fs.mkdirSync(own)
+      const to = answerIn(own, adviceSchema), r = await start('judge', name, bins[name], { dir: fs.realpathSync(dir), pictures, ...to }, { cwd: dir, input: prompt, limit: ADVICE_TIME_LIMIT, agent: 'judges' })
+      try { const text = readAdvice(how(name).read(r, to.answerFile).advice, called, winner ? [winner] : Object.keys(o.for)); if (text) return text } catch {} // then another one writes it
+    }
+  } catch (e) { console.log(`  (no advice: ${e.message})`) } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }) }
+  return null
+}
+
 // ---------- 6. The whole flow ----------
 
 const readJson = (...parts) => JSON.parse(fs.readFileSync(path.join(...parts), 'utf8'))
@@ -653,7 +682,7 @@ async function main() {
   const skipped = finished.filter((n) => results[n].checks.test === 'skipped')
   if (finished.some((n) => results[n].diff && !looks[n] && results[n].checks.test !== 'skipped')) await Promise.all(skipped.map(async (n) => { try { results[n].checks = await checkCopy(n, await planned); keep(runDir, n, copies[n], results[n]) } catch {} }))
   const before = finished.length > 1 ? await beforeChecks : {}
-  const save = (extra) => fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify({ request, project, level, copies, before, results: Object.fromEntries(names.map((n) => [n, results[n]])), outcome: decide(results, extra.verdicts, before), ...extra }, null, 2))
+  const save = (extra) => fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify({ request, project, level, copies, before, results: Object.fromEntries(names.map((n) => [n, results[n]])), outcome: { ...decide(results, extra.verdicts, before), ...(extra.advice && { advice: extra.advice }) }, ...extra }, null, 2))
 
   const known = decide(results, {}, before) // what is clear without asking anyone
 
@@ -675,6 +704,11 @@ async function main() {
     console.log('They all say your project already does this, so nothing was changed.')
     for (const n of finished) console.log(`\n${NAMES[n]}: ${results[n].note}`)
     return
+  } else if (known.kind === 'best') { // the only one that works, so there is nothing to vote on, only to explain
+    save({ judging: true })
+    tell({ judging: true })
+    save({ advice: await advise(finished.filter((n) => bins[n]), bins, request, results, before, known, {}, copies, runDir) })
+    report(known, {})
   } else if (known.kind !== 'unjudged' || known.unopened) { // nothing to judge, so nobody waits for it
     save({})
     report(known, {})
@@ -707,8 +741,9 @@ async function main() {
       verdicts[name] = v.error ? v : { ...v, ...(differences && { differences }), winner: mine[letters.indexOf(v.winner)] ?? 'same' }
     }))
     if (stopped.has('judges')) for (const n in verdicts) verdicts[n] = { error: 'you skipped it', skipped: true } // you'd rather choose yourself
-    save({ orders, verdicts })
-    report(decide(results, verdicts, before), verdicts)
+    const o = decide(results, verdicts, before)
+    save({ orders, verdicts, advice: ['best', 'near'].includes(o.kind) ? await advise(judges.filter((n) => !verdicts[n].error), bins, request, results, before, o, verdicts, copies, runDir) : null })
+    report(o, verdicts)
   }
 
   console.log('')

@@ -365,6 +365,16 @@ function checklist(t, name) {
   return list.length > 0 && h('ul.tried', {}, list.map((x) => h(`li.${x.worked}`, {}, h('span.mark', { role: 'img', 'aria-label': marks[x.worked][1] }, svg(ICONS[marks[x.worked][0]], 16)),
     h('span', {}, x.what === 'It opens' && x.worked === 'no' ? 'Needs a fix before it opens' : [x.what, x.worked !== 'yes' && h('span.soft', {}, ` ${marks[x.worked][1]}${x.saw ? `: ${x.saw}` : ''}`)]))))
 }
+// The advice as it was written. The first time a version is named, its character stands next to it. Only the few words that matter are bold.
+function advice(text) {
+  const met = new Set()
+  const words = (part) => part.split(/(\*\*.+?\*\*|`[^`]+`|\{\w+\}(?:’s(?: version)?)?)/).map((x) => {
+    const [, name, rest] = /^\{(\w+)\}(.*)$/.exec(x) ?? []
+    if (NAMES[name]) return met.has(name) ? `${NAMES[name]}${rest}` : (met.add(name), h('b.named', {}, face(name, 16), `${NAMES[name]}${rest}`))
+    return x.length > 4 && x.startsWith('**') ? h('b', {}, words(x.slice(2, -2))) : x.length > 2 && x.startsWith('`') ? h('code', {}, x.slice(1, -1)) : x
+  })
+  return h('.stack.advice', {}, text.split(/\n+/).filter((p) => p.trim()).map((p) => h('p', {}, words(p))))
+}
 const facts = (t, name, concern) => h('.stack', {}, checklist(t, name), (checks(t, name) || concern) && h('p.small', {}, h('b', {}, checks(t, name)), concern && h('span.soft', {}, ` Watch out: ${concern}`)))
 const reasons = (list) => list.length > 0 && h('ul', {}, list.map((r) => h('li', {}, r)))
 // Known not to open, from the first look or because it just failed when you opened it. Headings follow this, so none keeps saying it works.
@@ -405,7 +415,7 @@ function readyNow(live) {
   return h(`.card${live.versions[names[0]].shot ? '.split' : '.stack'}`, {}, card(names[0]))
 }
 
-const OUTCOMES = { best: (x) => (x.unchanged ? 'Nothing to change' : `${x.broken ? 'Closest' : x.judges === 1 ? 'Recommended' : 'Best result'}: ${NAMES[x.winner]}`), near: (x) => `Suggested: ${NAMES[x.winner]}`, equal: (x) => (x.broken ? 'The versions need more work' : 'The versions are about the same'), only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, same: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
+const OUTCOMES = { best: (x) => (x.unchanged ? 'Nothing to change' : `${x.broken ? 'Closest' : x.judges === 1 ? 'Recommended' : 'Best result'}: ${NAMES[x.winner]}`), near: () => 'No clear best', equal: (x) => (x.broken ? 'The versions need more work' : 'The versions are about the same'), only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, same: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
 // Past conversations, on the left. Always there on a wide window, and one click away on a narrow one.
 const wide = matchMedia('(min-width: 1000px)')
 const chatList = () => state.chats ?? state.history ?? []
@@ -451,7 +461,7 @@ function otherResults(t, names, o) {
   return names.length > 0 && [
     h('div', {}, h('button.link', { type: 'button', 'aria-expanded': String(open), onclick: () => toggle('others', t.id) }, open ? 'Hide other results' : 'See other results')),
     open && names.map((name) => h('.card.split', {}, picture(t, name), h('.stack', {}, who(name, `${NAMES[name]}’s version`),
-      h('p', {}, o.differences?.[name] || o.difference || o.for?.[name]?.reasons[0] || (t.versions[name].changed ? 'Another way of doing the same request.' : 'This one says nothing needs changing.')),
+      !o.advice && h('p', {}, t.versions[name].points.good[0] ?? (t.versions[name].changed ? 'Another way of doing the same request.' : 'This one says nothing needs changing.')),
       matches(t, name), facts(t, name), versionButtons(t, name, { label: 'Use this instead', main: false })))),
   ]
 }
@@ -601,10 +611,10 @@ function reply(t, latest) {
   // What became of an agent that has no version to show.
   const gone = (n, so = '') => (v[n].failed === SIGNED_OUT ? signedOut(n, so) : h('p', {}, v[n].failed === STOPPED ? `You stopped ${NAMES[n]}${so}.` : `${NAMES[n]} ${v[n].unavailable ? 'wasn’t available' : 'didn’t finish'} (${v[n].failed})${so}.`))
   const missing = all.length > 2 && all.filter((n) => v[n].failed).map((n) => gone(n))
-  // Side by side, with the suggested one first. Without pictures of all of them, the words carry it.
-  const beside = (shown, text, more, why, pick) => [h('.stack', {}, heading(text), h('p', {}, more), missing, includes),
-    h('.split.pair', {}, shown.toSorted((a, b) => (b === pick) - (a === pick)).map((n) => h('.card.stack', {}, shown.every((x) => v[x].shot) && picture(t, n, '?first'), // the same screen of each, or it isn't a fair look
-      h('.row.between', {}, who(n, `${NAMES[n]}’s version`), n === pick && h('span.badge', {}, svg(ICONS.tick, 14), 'Suggested')), matches(t, n), why(n), versionButtons(t, n, { label: 'Use this one', main: !pick || n === pick }))))]
+  // Side by side. Without pictures of all of them, the words carry it.
+  const beside = (shown, text, more, why) => [h('.stack', {}, heading(text), more, missing, includes),
+    h('.split.pair', {}, shown.map((n) => h('.card.stack', {}, shown.every((x) => v[x].shot) && picture(t, n, '?first'), // the same screen of each, or it isn't a fair look
+      who(n, `${NAMES[n]}’s version`), matches(t, n), why(n), versionButtons(t, n, { label: 'Use this one' }))))]
   if (t.used) {
     return versionCard(t, t.used, 'It’s in your project',
       h('p', {}, t.canUndo ? 'Commit it yourself whenever you’re ready. Undo puts every file back the way it was.' : 'Newer changes were added after this one. To go back, undo those first.'),
@@ -620,22 +630,15 @@ function reply(t, latest) {
     best: () => {
       const n = o.winner
       const lost = o.lost?.map((l) => { const those = l.in ?? rest(n); return l.what === 'It opens' ? `${theirs(those)} ${those.length > 1 ? 'need' : 'needs'} a fix before ${those.length > 1 ? 'they open' : 'it opens'}.` : `This works here, but not in ${theirs(those)}: ${l.what[0].toLowerCase()}${l.what.slice(1).replace(/\.$/, '')}.` })
-      return [versionCard(t, n, !v[n].changed ? 'Nothing to change' : o.broken || crashed(t, n) ? 'Closest, but not finished' : marked(o.judges === 1 ? 'Recommended' : 'Best result'), o.broken && h('p', {}, 'Something you asked for doesn’t work yet. Say what to fix below, and it carries on from here.'), reasons(lost ?? o.reasons), facts(t, n, o.concern), missing, includes,
+      return [versionCard(t, n, !v[n].changed ? 'Nothing to change' : o.broken || crashed(t, n) ? 'Closest, but not finished' : marked(o.judges === 1 ? 'Recommended' : 'Best result'), o.broken && h('p', {}, `${o.advice ? '' : 'Something you asked for doesn’t work yet. '}Say what to fix below, and it carries on from here.`), o.advice ? [advice(o.advice), facts(t, n)] : [reasons(lost ?? o.reasons), facts(t, n, o.concern)], missing, includes,
         v[n].changed ? versionButtons(t, n) : h('p', {}, `${NAMES[n]} says your project already does this, so there is nothing to use.`)), otherResults(t, rest(n), o)]
     },
     single: () => versionCard(t, o.winner, readiness(t, o.winner), note(t, o.winner), facts(t, o.winner), includes, versionButtons(t, o.winner), h('div', {}, tryToo(o.winner))),
     same: () => versionCard(t, o.winner, readiness(t, o.winner), note(t, o.winner), facts(t, o.winner), missing, includes, versionButtons(t, o.winner)),
     near: () => {
-      const n = o.winner, shown = Object.keys(o.for), why = (o.for[n] ?? Object.values(o.for)[0]).reasons[0], is = (among) => shown.filter(among)
-      const failing = is((x) => o.failing?.includes(x) || crashed(t, x)), working = is((x) => o.working?.includes(x) && !failing.includes(x))
-      const all = (some) => some.length === shown.length, they = shown.length > 2 ? 'They all' : 'Both'
-      const differs = (x) => (shown.length === 2 && names.length === 2 ? o.for[shown.find((y) => y !== x)].difference : Object.values(o.for).map((f) => f.differences?.[x]).find(Boolean))
-      const text = all(working) ? `${they} work well` : all(failing) ? `${they} need more work` : 'It’s a close call'
-      const lead = crashed(t, n) ? `${NAMES[n]}’s version needs a fix before it opens.` : [h('b', {}, `We’d go with ${NAMES[n]}’s: `), why ? (/^[A-Z][a-z ]/.test(why) ? why[0].toLowerCase() + why.slice(1) : why) : 'it’s the smaller change.']
-      // Two fit side by side. With more, the suggested one leads and the rest are tucked away.
-      if (shown.length > 2) return [versionCard(t, n, text, !crashed(t, n) && h('div', {}, h('span.badge', {}, svg(ICONS.tick, 14), 'Suggested')), h('p', {}, lead), reasons((o.for[n]?.reasons ?? []).slice(1, 3)), facts(t, n, o.for[n]?.concern), missing, includes, versionButtons(t, n)), otherResults(t, rest(n), o)]
-      return [beside(shown, text, lead,
-        (x) => h('.stack', {}, !shown.every((y) => v[y].shot) && differs(x) && h('p', {}, differs(x)), reasons(o.for[x].reasons.slice(x === n ? 1 : 0, 3).slice(0, 2)), facts(t, x, o.for[x].concern)), crashed(t, n) ? null : n),
+      const shown = Object.keys(o.for), all = (among) => shown.every(among), they = shown.length > 2 ? 'They all' : 'Both', failing = (x) => o.failing?.includes(x) || crashed(t, x)
+      const text = all(failing) ? `${they} need more work` : all((x) => o.working?.includes(x) && !failing(x)) ? `${they} work well` : 'No clear best'
+      return [beside(shown, text, o.advice ? advice(o.advice) : h('p', {}, 'Each has something going for it. Use the one that suits you.'), (x) => h('.stack', {}, !o.advice && reasons(o.for[x].reasons.slice(0, 2)), facts(t, x, !o.advice && o.for[x].concern))),
         otherResults(t, rest(...shown), o)]
     },
     // Nothing to choose between, so one is ready to use and the rest are tucked away.
@@ -644,7 +647,7 @@ function reply(t, latest) {
       const text = crashed(t, n) ? `${NAMES[n]}’s version needs a fix` : all(o.working) ? `${many ? 'They all' : 'Both'} work equally well` : all(o.failing) ? `${many ? 'They all' : 'Both'} need more work` : `${many ? 'They are all' : 'Both are'} about the same`
       return [versionCard(t, n, text, h('p', {}, o.broken || crashed(t, n) ? 'Something you asked for doesn’t work yet. Say what to fix below, and choose which version to go on with.' : `We found no real difference, so you don’t need to compare them. Here’s ${NAMES[n]}’s.`), facts(t, n, o.concern), missing, includes, versionButtons(t, n)), otherResults(t, rest(n), o)]
     },
-    unjudged: () => beside(finished, o.unopened ? 'Almost there' : 'Choose the one you like', o.unopened ? `${finished.length > 2 ? 'All' : 'Both'} versions are built, but each needs a fix before it opens. Pick the one you want to continue with.` : `${o.skipped ? '' : 'We couldn’t pick one this time. '}Have a look at each and use the one you like.`, (n) => facts(t, n)),
+    unjudged: () => beside(finished, o.unopened ? 'Almost there' : 'Choose the one you like', h('p', {}, o.unopened ? `${finished.length > 2 ? 'All' : 'Both'} versions are built, but each needs a fix before it opens. Pick the one you want to continue with.` : `${o.skipped ? '' : 'We couldn’t pick one this time. '}Have a look at each and use the one you like.`), (n) => facts(t, n)),
     only: () => {
       const n = o.winner, others = names.filter((x) => x !== n)
       return versionCard(t, n, `Only ${NAMES[n]} finished`, (o.broken || crashed(t, n)) && h('p', {}, 'Something you asked for doesn’t work yet. Say what to fix below.'), others.map((x) => gone(x, others.length === 1 ? ', so there was nothing to compare' : '')), includes,
@@ -721,7 +724,7 @@ const screens = {
   },
 
   code() {
-    const { run, name, files, file, diff } = ui.code, t = state.turns.find((x) => x.id === run) ?? state.live, used = t.used === name
+    const { run, name, files, file, diff } = ui.code, t = state.turns.find((x) => x.id === run) ?? state.live, used = t.used === name, more = t.versions[name].points
     const sum = (k) => files.reduce((n, f) => n + (f[k] ?? 0), 0).toLocaleString('en-US')
     const count = (f) => h('span.count', {}, f.add === null ? 'not text' : `+${f.add}`, f.cut ? h('i', {}, ` −${f.cut}`) : null)
     const versions = Object.keys(t.versions).filter((n) => t.versions[n].changed && !t.versions[n].failed)
@@ -730,6 +733,7 @@ const screens = {
       h('.row.between', {}, h('div', {}, title(`What ${NAMES[name]} changed`), h('p.small.soft', {}, `${files.length} ${files.length === 1 ? 'file' : 'files'}, ${sum('add')} lines added, ${sum('cut')} removed. ${used ? 'This is in your project.' : 'This isn’t in your project.'}`)),
         versions.length === 2 && h('.switch', { role: 'group', 'aria-label': 'Whose code?' }, versions.map((n) => h('button', { type: 'button', 'aria-pressed': String(n === name), onclick: () => showCode(run, n) }, NAMES[n])))),
       t.versions[name].note && h('.card', {}, note(t, name, 4000)),
+      more && (more.good.length > 0 || more.watch.length > 0) && h('.card.stack', {}, h('h2', {}, 'More about this version'), reasons([...more.good, ...more.watch.map((x) => `Watch out: ${x}`)])),
       h('.card.code', {}, h('.files', { role: 'group', 'aria-label': 'Changed files' }, files.map((f) => h('button', { type: 'button', 'aria-pressed': String(f.path === file), onclick: () => showCode(run, name, f.path) }, f.path, count(f)))),
         h('.lines', {}, h('p.small', {}, h('b', {}, file ?? 'No files'), diff?.cut && h('span.soft', {}, ' First 3,000 lines. Open in VS Code to see the rest.')),
           h('.scroll', { tabindex: '0', role: 'region', 'aria-label': 'Code' }, diff?.lines.length ? body : h('p', {}, '   Nothing to show as text.')))),
@@ -784,7 +788,7 @@ const panels = {
       else if (names[e.key - 1] && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); changeThis(names[e.key - 1]) }
     } }, h('.row.between', {}, h('h2', {}, 'Which version should change?'), button('Close', closePanel, 'link')),
       h('.levels', { role: 'group', 'aria-label': 'Which version should change?' }, names.map((n, i) => h('button', { type: 'button', id: `which-${i + 1}`, onclick: () => changeThis(n) },
-        h('b', {}, h('span.soft', {}, String(i + 1)), faces([n]), `${NAMES[n]}’s version`), n === suggested && t.outcome.kind !== 'equal' && !crashed(t, n) && h('span.small', {}, marked(t.outcome.kind === 'near' ? 'Suggested' : 'Recommended')), crashed(t, n) && h('span.small.soft', {}, 'Needs a fix before it opens')))),
+        h('b', {}, h('span.soft', {}, String(i + 1)), faces([n]), `${NAMES[n]}’s version`), n === suggested && t.outcome.kind === 'best' && !crashed(t, n) && h('span.small', {}, marked(t.outcome.judges === 1 ? 'Recommended' : 'Best result')), crashed(t, n) && h('span.small.soft', {}, 'Needs a fix before it opens')))),
       h('p.small.soft', {}, names.length > 2 ? 'The others stay as they are.' : 'The other version stays as it is.', h('span.wide', {}, ' Press Esc to go back.')))
   },
   models: () => { const by = state.who, one = by.length === 1 && by[0]; return panel(one ? `${NAMES[one]}’s model` : 'Models', choice('Model', Object.entries(LEVELS).map(([k, name]) => [k, name, one ? AGENTS[one].models[k].use : USES[k], by.map((n) => h('span.model', {}, faces([n]), AGENTS[n].models[k].name))]), state.level, (level) => pick('level', { level }))) },

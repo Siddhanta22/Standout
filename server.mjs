@@ -10,7 +10,7 @@ import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { ALL, agentsOf, forPage } from './agents.mjs'
 import { base, lostBase, remember, readNote } from './conversation.mjs'
-import { decide } from './outcome.mjs'
+import { contenders, decide, points } from './outcome.mjs'
 import { alongside, changedFiles, fileDiff, hasKeys, undo, useVersion } from './files.mjs'
 import { CantOpen, PORT_TAKEN, TYPES, canStart, installer, isPage, newPackages, openCopy } from './open.mjs'
 import { needsSetting } from './trying.mjs'
@@ -55,7 +55,7 @@ function readRun(id) {
     if (r.outcome.kind === 'failed' && Object.values(r.results).every((v) => v.failed === 'you stopped it')) r.outcome.stopped = true
     if (r.outcome.kind === 'failed' && Object.values(r.results).every((v) => v.unavailable)) r.outcome.unavailable = true
     cache.set(id, { id, chat: turn.chat ?? id, who: agentsOf(turn.who), from: turn.from ?? null, on: turn.on ?? [], added: turn.added ?? null, also: turn.also ?? null, files: turn.files ?? [], asked: turn.asked ?? null,
-      request: r.request, project: r.project, copies: r.copies, outcome: r.outcome.winner && !r.results[r.outcome.winner].diff ? { ...r.outcome, unchanged: true } : r.outcome, results, at: startedAt(id) })
+      request: r.request, project: r.project, copies: r.copies, outcome: r.outcome.winner && !r.results[r.outcome.winner].diff ? { ...r.outcome, unchanged: true } : r.outcome, points: Object.fromEntries(Object.keys(results).map((n) => [n, points(r.verdicts, n, contenders(r.results, r.before))])), results, at: startedAt(id) })
   }
   const used = readJson(path.join(dirOf(id), 'restore.json'))?.name ?? null, choice = readJson(path.join(dirOf(id), 'choice.json'))
   return { ...cache.get(id), used, undone: !used && !!choice, skipped: used ? choice?.skipped ?? [] : [] }
@@ -370,7 +370,7 @@ function deleteChat(id) {
 // One version as the page shows it.
 const version = (id, n, copy, { diff, shot, note, ...v }) => ({ ...v, note: readNote(note).said, start: v.start ?? readNote(note).start, changed: diff, shot: shot ? `/api/shot/${id}/${n}` : null, page: !v.failed && (isPage(copy) || canStart(copy)) })
 function show(t, turns, undoable) {
-  const versions = Object.fromEntries(Object.entries(t.results).map(([n, v]) => [n, version(t.id, n, t.copies[n], v)]))
+  const versions = Object.fromEntries(Object.entries(t.results).map(([n, v]) => [n, { ...version(t.id, n, t.copies[n], v), points: t.points[n] }]))
   return { id: t.id, request: t.request, files: t.files, asked: t.asked, added: t.added, versions, outcome: t.outcome, used: t.used, undone: t.undone, skipped: t.skipped,
     canUndo: !!t.used && canUndo(t, undoable), needs: t.used && canUndo(t, undoable) ? needs(t) : [], continued: turns.find((x) => x.from?.run === t.id)?.from.name ?? null, compared: turns.find((x) => x.also === t.id)?.added ?? null, includes: !!t.from, lost: !t.used && lostBase(t, turns) }
 }

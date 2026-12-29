@@ -65,13 +65,47 @@ test('request, best result, code, warning, Use this, Undo', { concurrency: false
   assert.deepEqual([t.read('readme.txt'), t.read('made.txt')], ['my edit', null])
 })
 
-test('when the judges disagree one is suggested, and the other can still be used', async () => {
+test('when the judges disagree there is no clear best, and either can be used', async () => {
   const t = await app()
   const { outcome } = await t.build('SPLIT')
   assert.deepEqual([outcome.kind, Object.keys(outcome.for).sort()], ['near', ['claude', 'codex']])
   const name = outcome.winner === 'claude' ? 'codex' : 'claude'
   await t.post('use', { name })
   assert.equal(t.read('made.txt'), `<b>by ${name}</b>\n`)
+})
+
+test('one judge writes the advice, without knowing whose version is whose', async () => {
+  const t = await app(), advised = () => fs.readFileSync(path.join(t.home, 'advised'), 'utf8').trim().split('\n')
+  let s = await t.build('COUNT')
+  assert.equal(s.outcome.advice, '{claude}’s version is by claude. {codex}’s is by codex.\n\nYou still **must do this**.')
+  assert.deepEqual(advised(), ['codex'])
+  assert.deepEqual([s.versions.claude.points.good.sort(), s.versions.codex.points.good], [['claude judge says so', 'codex judge says so'], ['It is shorter.']])
+  assert.doesNotMatch(fs.readFileSync(path.join(t.home, 'advice-prompt'), 'utf8'), /\bversion_(claude|codex)|(claude|codex) was chosen/i)
+  await t.post('fresh')
+  s = await t.build('SPLIT COUNT WORDLESS-codex') // another one writes it, and says when to pick each
+  assert.match(s.outcome.advice, /Pick \{claude\}’s version if you like claude/); assert.match(s.outcome.advice, /Pick \{codex\}’s version if you like codex/)
+  assert.deepEqual(advised(), ['codex', 'codex', 'claude'])
+})
+
+test('without the advice there is still a result', async () => {
+  const t = await app()
+  const s = await t.build('WORDLESS-codex WORDLESS-claude')
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.outcome.advice, s.outcome.reasons], ['best', 'claude', undefined, ['codex judge says so']])
+})
+
+test('skipping the wait while the advice is written keeps the result', async () => {
+  const t = await app()
+  await t.post('build', { request: 'PAUSE-advice COUNT' })
+  await t.until(() => fs.existsSync(path.join(t.home, 'advised')))
+  await t.post('finish')
+  const s = await t.until((x) => !x.live)
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.outcome.advice], ['best', 'claude', undefined])
+})
+
+test('equal versions need no advice', async () => {
+  const t = await app()
+  const s = await t.build('EVEN-all COUNT')
+  assert.deepEqual([s.outcome.kind, s.outcome.advice, fs.existsSync(path.join(t.home, 'advised'))], ['equal', undefined, false])
 })
 
 test('versions without a real difference are called equal, and a change still asks which', async () => {
@@ -1024,6 +1058,7 @@ test('three agents: one that fails something is out, and the rest are judged', a
   assert.deepEqual((await t.post('fresh')).state.who, ['claude', 'codex', 'extra']) // the group is remembered
   const two = await t.build('PAGE TRY FAILS-claude FAILS-codex')
   assert.deepEqual([two.outcome.winner, two.outcome.judges, two.outcome.lost[0].in], ['extra', 0, ['claude', 'codex']])
+  assert.match(two.outcome.advice, /^\{extra\}’s version is by extra/) // nothing to vote on, but still something to explain
 })
 
 test('three agents: one or two that don’t finish don’t stop the rest, and one can join later', async () => {

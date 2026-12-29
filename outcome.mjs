@@ -83,3 +83,14 @@ function pick(results, verdicts, before) {
   }
   return { kind: 'best', winner: leaders[0], judges: answered.length - same.length, ...voice(leaders[0]) }
 }
+
+// Everything the judges said about one version, for someone who wants more than the advice. `judged` are the versions they compared.
+export function points(verdicts, name, judged) {
+  const good = new Set(), watch = new Set()
+  for (const v of Object.values(verdicts ?? {})) {
+    if (v.error) continue
+    if (v.winner === name) { v.reasons.forEach((r) => good.add(r)); if (v.concern) watch.add(v.concern) }
+    else if (v.winner !== 'same') { const text = v.differences ? v.differences[name] : judged.includes(name) && v.difference; if (text) good.add(text) }
+  }
+  return { good: [...good], watch: [...watch] }
+}
