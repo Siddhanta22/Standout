@@ -798,7 +798,7 @@ function report(o, verdicts) {
     for (const n of Object.keys(o.for)) { console.log(`\nFor ${NAMES[n]}'s version:`); list(o.for[n]) }
     return
   }
-  console.log(`${o.judges === 1 ? 'Recommended:' : 'Best result:'} ${NAMES[o.winner]}'s version`)
+  console.log(o.judges === 1 ? `Recommended: ${NAMES[o.winner]}'s version` : `${NAMES[o.winner]}'s stands out`)
   list(o)
   for (const l of o.lost ?? []) console.log(`  - Doesn't work in ${l.in.map((n) => NAMES[n]).join(' and ')}'s version: ${l.what}`)
   for (const what of o.broken ?? []) console.log(`  Doesn't work yet: ${what}`)

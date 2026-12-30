@@ -504,7 +504,7 @@ function readyNow(live) {
   return h(`.card${live.versions[names[0]].shot ? '.split' : '.stack'}`, {}, card(names[0]))
 }
 
-const OUTCOMES = { best: (x) => (x.unchanged ? 'Nothing to change' : `${x.broken ? 'Closest' : x.judges === 1 ? 'Recommended' : 'Best result'}: ${NAMES[x.winner]}`), near: () => 'No clear best', equal: (x) => (x.broken ? 'The versions need more work' : 'The versions are about the same'), only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, same: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.packages ? 'Almost there' : x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
+const OUTCOMES = { best: (x) => (x.unchanged ? 'Nothing to change' : x.broken ? `Closest: ${NAMES[x.winner]}` : x.judges === 1 ? `Recommended: ${NAMES[x.winner]}` : `${NAMES[x.winner]}’s stands out`), near: () => 'A close call', equal: (x) => (x.broken ? 'The versions need more work' : 'The versions are about the same'), only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, same: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.packages ? 'Almost there' : x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
 // Past conversations, on the left. Always there on a wide window, and one click away on a narrow one.
 const wide = matchMedia('(min-width: 1000px)')
 const chatList = () => state.chats ?? state.history ?? []
@@ -774,7 +774,7 @@ function reply(t, latest) {
     best: () => {
       const n = o.winner
       const lost = o.lost?.map((l) => { const those = l.in ?? rest(n); return l.what === 'It opens' ? `${theirs(those)} ${those.length > 1 ? 'need' : 'needs'} a fix before ${those.length > 1 ? 'they open' : 'it opens'}.` : `This works here, but not in ${theirs(those)}: ${l.what[0].toLowerCase()}${l.what.slice(1).replace(/\.$/, '')}.` })
-      return results(heading(!v[n].changed ? 'Nothing to change' : o.broken || crashed(t, n) ? 'Closest, but not finished' : marked(o.judges === 1 ? 'Recommended' : 'Best result')),
+      return results(heading(!v[n].changed ? 'Nothing to change' : o.broken || crashed(t, n) ? 'Closest, but not finished' : marked(o.judges === 1 ? 'Recommended' : `${NAMES[n]}’s stands out`)),
         o.advice ? advice(o.advice, () => steppingForward(t, n)) : [who(n, `${NAMES[n]}’s version`), reasons(lost ?? o.reasons), o.concern && h('p.small.soft', {}, `Watch out: ${o.concern}`), wrong()],
         o.broken && h('p', {}, 'Say what to fix below, and it carries on from here.'), !v[n].changed && h('p', {}, `${NAMES[n]} says your project already does this, so there is nothing to use.`))
     },
@@ -782,8 +782,8 @@ function reply(t, latest) {
     same: () => versionCard(t, o.winner, readiness(t, o.winner), note(t, o.winner), facts(t, o.winner), missing, versionButtons(t, o.winner)),
     near: () => {
       const shown = Object.keys(o.for), all = (among) => shown.every(among), they = shown.length > 2 ? 'They all' : 'Both', failing = (x) => o.failing?.includes(x) || crashed(t, x)
-      const text = all(failing) ? `${they} need more work` : !o.advice && 'No clear best'
-      return results(text && heading(text), o.advice ? advice(o.advice) : [h('p', {}, 'Each has something going for it. Go on with the one that suits you.'),
+      const text = all(failing) ? `${they} need more work` : 'A close call'
+      return results(heading(text), o.advice ? advice(o.advice) : [h('p', {}, 'Each has something going for it. Go on with the one that suits you.'),
         shown.map((n) => h('.stack', {}, who(n, `${NAMES[n]}’s version`), reasons(o.for[n].reasons.slice(0, 2)), o.for[n].concern && h('p.small.soft', {}, `Watch out: ${o.for[n].concern}`)))])
     },
     // Nothing to choose between, so one is picked already.
@@ -849,7 +849,7 @@ function startsFrom() {
 }
 
 // Whether a version is the one we recommended, or the one you went with.
-const bestTag = (o, n) => o.kind === 'best' && n === o.winner && (o.broken ? 'Closest' : o.judges === 1 ? 'Recommended' : 'Best result')
+const bestTag = (o, n) => o.kind === 'best' && n === o.winner && (o.broken ? 'Closest' : o.judges === 1 ? 'Recommended' : 'Standout')
 const howPicked = (o, n) => bestTag(o, n) || (['best', 'near', 'unjudged'].includes(o.kind) ? 'Your choice' : null)
 
 // What you've made here that your project doesn't have yet. Once it's in, this goes away.

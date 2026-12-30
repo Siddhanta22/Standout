@@ -1,6 +1,6 @@
 # Standout
 
-Describe it once. Get the best result.
+Describe it once. Get the one that stands out.
 
 Standout sends one coding request to several coding agents. Each one builds it separately, the results are compared for you, and you see one clear recommendation. Today the agents are Claude Code, Codex and Antigravity.
 
@@ -12,11 +12,11 @@ It runs on your own computer, in your browser. This is an early prototype.
 2. Each agent builds it in its own copy of your project, including changes you haven't committed.
 3. Each finished version is started in a spare copy and tried in a hidden browser: what you asked for is done with made-up details, the same list for every version. Your project's own tests run too, in whatever language it uses. While this happens, a version can't reach your databases or anything else already running on your computer. If it needs Postgres and you have it installed, it gets an empty database of its own, deleted right after. If it needs anything else, you see "not checked" instead of a failure. Tests are skipped when every version only changed styles, pictures or documents.
 4. A version that fails something another one does can't win. The agents then judge what's left, without being told who made which.
-5. The version most judges choose is the **Best result**. One judge then reads all the reviews and writes why it's the best, and why not the others. It can't change who won. If there's a tie, it says which one suits what instead. If there's no real difference, it says so and gives you the smaller change.
-6. Under **Go on with**, every version sits side by side: open one to try it, or see what changed, in words and in code. Your next message goes on from the one that's picked, which is the best result unless you pick another. When there's no clear best, you pick.
+5. The version most judges choose **stands out**. One judge then reads all the reviews and writes why, and why not the others. It can't change who won. If there's a tie, it's **a close call**, and it says which one suits what instead. If there's no real difference, it says so and gives you the smaller change.
+6. Under **Go on with**, every version sits side by side: open one to try it, or see what changed, in words and in code. Your next message goes on from the one that's picked, which is the one that stands out unless you pick another. When it's a close call, you pick.
 7. Above the message box you see how many changes aren't in your project yet. **Add to my project** puts them all in. You then see what's needed to get started, such as the command that runs it.
 
-You can send your next message while the agents still build. It waits in the chat as **Up next**, where you can change or remove it, and goes out by itself when there's a clear best result to go on from.
+You can send your next message while the agents still build. It waits in the chat as **Up next**, where you can change or remove it, and goes out by itself when one version stands out.
 
 You don't have to wait for every agent: a finished version can be opened or added while the others still build. If one agent isn't available, the others carry on. If a build is cut off, such as by a restart, it waits for you to press **Resume**, and what was finished is kept.
 
