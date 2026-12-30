@@ -717,6 +717,7 @@ async function main() {
   helpers = bins
   console.log(`${names.map((n) => NAMES[n]).join(' and ')} building this.`)
   const planned = makePlan(names.filter((n) => bins[n]), bins, copies.before, request, runDir).catch(() => readPlan(null)) // meanwhile, so nobody waits for it
+  planned.then(({ asks }) => { if (typeof asks === 'boolean') tell({ asks }) })
   // The same tester for every version, and no agent is always the one. A version from before keeps the tester it had.
   const testers = Object.keys(bins).sort(() => Math.random() - 0.5), first = job?.resume && readJson(earlierRun(job.resume), 'begun.json').testers[0]
   if (first) testers.sort((a, b) => (b === first) - (a === first))
