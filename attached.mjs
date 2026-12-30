@@ -41,17 +41,20 @@ export function saveFiles(files, dir) {
 const READ_PDF = `ObjC.import('PDFKit'); ObjC.import('AppKit')
 function run([file, to, most]) {
   const doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(file))
-  if (doc.isNil() || doc.isLocked) return
+  if (doc.isNil() || doc.isLocked) return 0
   $(doc.string).writeToFileAtomicallyEncodingError(to + '.txt', true, $.NSUTF8StringEncoding, null)
   for (let i = 0; i < Math.min(Number(doc.pageCount), Number(most)); i++) {
     const page = doc.pageAtIndex(i), size = page.boundsForBox(0).size, scale = 1400 / Math.max(size.width, size.height)
     const image = page.thumbnailOfSizeForBox($.NSMakeSize(size.width * scale, size.height * scale), 0)
     $.NSBitmapImageRep.imageRepWithData(image.TIFFRepresentation).representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $()).writeToFileAtomically(to + '-page-' + (i + 1) + '.png', true)
   }
+  return Number(doc.pageCount)
 }`
+// Saves its words as `to`.txt and its first pages as `to`-page-1.png and so on. Returns how many pages it has.
+export const readPdf = (file, to, most) => +execFileSync('osascript', ['-l', 'JavaScript', '-e', READ_PDF, file, to, String(most)], { timeout: 30_000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
 export function unpackPdfs(names, dir) {
   for (const f of names.filter((n) => n.endsWith('.pdf'))) {
-    try { execFileSync('osascript', ['-l', 'JavaScript', '-e', READ_PDF, path.join(dir, f), path.join(dir, f), '5'], { timeout: 30_000, stdio: 'ignore' }) } catch {} // they still have the PDF itself
+    try { readPdf(path.join(dir, f), path.join(dir, f), 5) } catch {} // they still have the PDF itself
   }
 }
 

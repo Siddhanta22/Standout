@@ -75,6 +75,8 @@ function pick(results, verdicts, before) {
   if (noneOpen(results)) return { kind: 'unjudged', unopened: true }
   const sure = settled(results, before)
   if (sure) return { kind: 'best', winner: sure.winner, judges: 0, lost: sure.lost, reasons: [], concern: '', difference: '' }
+  const unread = contenders(results, before).flatMap((n) => (results[n].made ?? []).filter((m) => m.unread).map((m) => m.path))
+  if (unread.length) return { kind: 'unjudged', unread: [...new Set(unread)] } // nobody could look inside them, so naming a best one would be a guess
   const short = (v) => ({ reasons: v.reasons.slice(0, 3), concern: v.concern, difference: v.difference ?? '', ...(v.differences && { differences: v.differences }) })
   const answered = Object.keys(verdicts).filter((n) => !verdicts[n].error)
   if (answered.length === 0) return Object.values(verdicts).some((v) => v.skipped) ? { kind: 'unjudged', skipped: true } : { kind: 'unjudged' }
