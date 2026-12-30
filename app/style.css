@@ -149,7 +149,7 @@ span.where { color: var(--pale); }
 @media (max-width: 560px) { .icon span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } header { gap: 8px; } }
 .ask { width: 100%; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #notice { position: fixed; z-index: 6; bottom: 20px; left: 50%; transform: translateX(-50%); max-width: min(560px, calc(100vw - 32px)); width: max-content; }
-.on-chat #notice { bottom: 246px; }
+.on-chat #notice { bottom: 246px; } @media (min-width: 1000px) { .with-list #notice { margin-left: 150px; max-width: min(560px, calc(100vw - 332px)); } } /* under the page, not across the list */
 #notice:not(:empty) { background: var(--ink); color: #fff; border-radius: 12px; padding: 12px 18px; font-size: 15px; }
 @media (max-width: 720px) { .lane .who { flex: 1 1 100%; } .lane p { flex: 1 1 90px; } .stages { flex-basis: 74px; } .mat { padding: 10px; } .picker { gap: 6px; } .dock .row { flex-wrap: nowrap; } .lines { border-left: 0; border-top: 1px solid var(--line); } .files { max-height: 300px; } .card { padding: 18px; } .composer.card { padding-bottom: 10px; } .tools { margin-right: -8px; } .dock .composer { padding: 12px 14px 8px; } .dock .tools { margin-right: -6px; } .code { padding: 0; } }
 .time { font-variant-numeric: tabular-nums; font-size: 15px; color: var(--soft); }
