@@ -176,7 +176,7 @@ async function send() {
   if (state.paused?.question) return sendAnswer()
   const text = draft, files = attached
   if (!text.trim()) { say('Type what you want first.'); return focusAsk() }
-  if (busy()) return say(working() ? 'Wait for this one to finish, or cancel it.' : 'Another conversation is still building. Wait for it, or cancel it there.')
+  if (busy()) return say(working() ? 'Wait for this one to finish, or stop it.' : 'Another conversation is still building. Wait for it, or stop it there.')
   if (goingOn() === null) return askPick()
   askToNotify()
   if (!state.project) {
@@ -191,7 +191,7 @@ async function send() {
 async function sendAnswer(skip) {
   const text = draft, files = attached
   if (!skip && !text.trim() && !files.length) { say('Type your answer, or choose Just build it.'); return focusAsk() }
-  if (busy()) return say('Another conversation is still building. Wait for it, or cancel it there.')
+  if (busy()) return say('Another conversation is still building. Wait for it, or stop it there.')
   askToNotify()
   draft = ''; attached = []
   if (await act('answer', { run: state.paused.id, text: skip ? '' : text, files: skip ? [] : toSend(files) })) { reset(); write(draft) } else write(text, files)
@@ -218,16 +218,15 @@ function goOnWith(run, name) {
   if (ui.waiting && !arrows) send(); else draw()
 }
 async function again(request, who, change, files = []) { if (busy()) return; if (!change && goingOn() === null) { write(request, files); return setTimeout(askPick) } askToNotify(); if (!askedInternet(() => again(request, who, change, files))) return; if (await act('build', { request, who, files: toSend(files), change: change ?? goingOn() })) { reset(); draw() } }
-async function resume(run) { if (busy()) return say('Another conversation is still building. Wait for it, or cancel it there.'); askToNotify(); if (await act('resume', { run })) { reset(); draw() } }
+async function resume(run) { if (busy()) return say('Another conversation is still building. Wait for it, or stop it there.'); askToNotify(); if (await act('resume', { run })) { reset(); draw() } }
 async function cancel() { ui.cancelling = false; const { added, change } = state.live, request = inFull(state.live), back = sentWith(state.live), typed = draft || attached.length; if (!await act('cancel')) return; if (!typed && !added && change?.fix) ui.change = change; if (typed || added) write(draft); else write(request, back) }
 // In the first minute there's little to lose, so it stops at once.
 function askCancel() {
   if (Date.now() - Math.min(...Object.values(state.live.started)) < 60_000) return cancel()
   ui.cancelling = true; draw()
   document.getElementById('keep-building')?.focus({ preventScroll: true })
-  document.querySelector('.asking')?.scrollIntoView({ block: 'nearest' })
 }
-function keepBuilding() { ui.cancelling = false; draw(); document.getElementById('cancel')?.focus() }
+function keepBuilding() { ui.cancelling = false; draw(); document.getElementById('stop')?.focus() }
 function closePanel() { const name = ui.panel; ui.panel = null; next = null; draw(); document.getElementById(`pick-${name}`)?.focus() }
 async function tickAgent(name, by) {
   const now = by.includes(name) ? by.filter((n) => n !== name) : [...by, name]
@@ -594,9 +593,9 @@ function whoBuilds(by, first) {
 function composer(first) {
   const by = ui.change ? [ui.change.name] : state.who
   return h('form.card.stack.composer', { onsubmit: (e) => { e.preventDefault(); send() } },
-    !first && h('label.hidden', { for: 'ask' }, state.paused?.question ? state.paused.question.question : 'Ask for a change'),
+    !first && h('label.hidden', { for: 'ask' }, state.paused?.question ? state.paused.question.question : 'What’s next?'),
     attachments(attached, (p) => h('button', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => write(draft, attached.filter((x) => x !== p)) }, svg(ICONS.cross, 14))),
-    h('textarea', { id: 'ask', placeholder: first ? (state.started ? 'Describe a change, or paste an error' : hint) : !state.paused?.question ? 'Ask for a change' : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (first) readAlong(); if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
+    h('textarea', { id: 'ask', placeholder: first ? (state.started ? 'Describe a change, or paste an error' : hint) : !state.paused?.question ? 'What’s next?' : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (working()) document.getElementById('send').hidden = !draft.trim() && !attached.length; if (first) readAlong(); if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
       onpaste: (e) => { const files = [...e.clipboardData.files]; if (files.length && !e.clipboardData.getData('text/plain')) { e.preventDefault(); addFiles(files) } }, // copied text can bring a picture of itself along
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!e.repeat) send() } } }),
     h('.tools', {},
@@ -604,7 +603,9 @@ function composer(first) {
       h('button.picker.attach', { type: 'button', id: 'add-files', 'aria-label': 'Add files', title: 'Add files', onclick: () => document.getElementById('files').click() }, svg(ICONS.clip, 20)),
       first && folder(),
       whoBuilds(by, first),
-      h('button.main', { type: 'submit', disabled: busy() }, first ? 'Build it' : 'Send')))
+      // While your agents work, Stop is where you'd look for it. Send joins it once you've typed something.
+      !first && working() && h('button.stop', { type: 'button', id: 'stop', 'aria-label': 'Stop', onclick: () => (ui.cancelling ? keepBuilding() : askCancel()) }, svg(ICONS.stop, 14), h('span', {}, 'Stop')),
+      h('button.main', { type: 'submit', id: 'send', disabled: busy(), hidden: !first && working() && !draft.trim() && !attached.length }, first ? 'Build it' : 'Send')))
 }
 
 // Running times tick on their own, without redrawing the page.
@@ -659,7 +660,7 @@ const canStop = (live, n) => !live.added && !live.recheck && !['Finished', 'Stop
 function confirmCancel(live) {
   const done = live.judging ? live.names : live.added || live.recheck ? [] : live.names.filter((n) => live.steps[n] === 'Finished')
   const text = live.judging ? 'Every version is finished, so you can choose one yourself instead of waiting.' : done.length ? `${list(done)} ${done.length > 1 ? 'have finished, so you can look at those versions' : 'has finished, so you can look at that version'} now.` : live.recheck ? 'Your versions stay as they are.' : 'The work so far will be lost.'
-  return h('.stack.asking', { role: 'group', 'aria-label': 'Stop this build?' }, h('div', {}, h('p', {}, h('b', {}, 'Stop this build?')), h('p.small', {}, text)),
+  return h('.card.stack.asking', { role: 'group', 'aria-label': 'Stop this build?' }, h('div', {}, h('p', {}, h('b', {}, 'Stop this build?')), h('p.small', {}, text)),
     h('.row', {}, done.length > 0 && button('See what’s finished', async () => { ui.cancelling = false; await act('finish') }, 'main'),
       h(`button${done.length ? '' : '.main'}`, { type: 'button', id: 'keep-building', onclick: keepBuilding }, 'Keep building'), button('Stop it', cancel)))
 }
@@ -692,8 +693,7 @@ function progress(live) {
       h('.stages', { 'aria-hidden': 'true' }, !['Stopped', 'Not available'].includes(live.steps[n]) && order.map((_, i) => h(`i${i < at(n) || at(n) >= 4 ? '.done' : i === at(n) ? '.now' : ''}`, i === at(n) ? { style: inStep(1800) } : {}))),
       live.started?.[n] && live.steps[n] !== 'Not available' && time(live.started[n], live.ended[n]),
       live.started?.[n] && live.steps[n] !== 'Not available' && h('button.link', { type: 'button', id: `watch-${n}`, 'aria-expanded': String(ui.watch.includes(n)), 'aria-label': `${ui.watch.includes(n) ? 'Hide' : 'View'} what ${NAMES[n]} is doing`, onclick: () => { toggle('watch', n); follow() } }, ui.watch.includes(n) ? 'Hide' : 'View'),
-      ), ui.watch.includes(n) && live.started?.[n] && [feed(n), canStop(live, n) && h('div', {}, button(`Stop only ${NAMES[n]}`, () => act('stop', { name: n }), 'link'))]]),
-    ui.cancelling ? confirmCancel(live) : h('div', {}, h('button.link', { type: 'button', id: 'cancel', onclick: askCancel }, 'Cancel'))), readyNow(live)]
+      ), ui.watch.includes(n) && live.started?.[n] && [feed(n), canStop(live, n) && h('div', {}, button(`Stop only ${NAMES[n]}`, () => act('stop', { name: n }), 'link'))]])), readyNow(live)]
 }
 
 // What the agents answered.
@@ -839,7 +839,7 @@ const screens = {
       live && h('section.turn', { id: 't-live' }, asked(live), parts.filter((p) => typeof p !== 'function'),
         live.error && h('.card.stack', {}, heading('It couldn’t start'), h('p', {}, live.error),
           h('.row', {}, button('Try again', () => again(inFull(live), undefined, live.change, sentWith(live)), 'main'), button('Edit the request', () => write(inFull(live), sentWith(live)))))),
-      h('.dock', {}, ui.panel && panels[ui.panel]?.(), elsewhere(),
+      h('.dock', {}, ui.cancelling && working() && confirmCancel(state.live), ui.panel && panels[ui.panel]?.(), elsewhere(),
         startsFrom(), notAdded(), composer(false)),
       ...parts.filter((p) => typeof p === 'function')]
   },
@@ -872,6 +872,7 @@ const screens = {
 
 const svg = (body, size = 18) => new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`, 'image/svg+xml').documentElement
 const ICONS = {
+  stop: '<rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor"/>',
   clip: '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7l-8.500 8.500a1.700 1.700 0 0 1-2.400-2.400L14.500 7"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',

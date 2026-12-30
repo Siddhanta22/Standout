@@ -1080,6 +1080,41 @@ test('one menu says who builds it and with which models', { skip: !findBrowser()
   } finally { await browser.close() }
 })
 
+test('the chat box is one line, and Stop is in it while agents build', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  const type = (text) => on(`const box = document.getElementById('ask'); box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event('input'))`)
+  const shown = `[...document.querySelectorAll('.tools .stop, .tools .main')].filter((x) => x.offsetHeight).map((x) => x.textContent).join()`
+  try {
+    await t.post('internet', { allow: false })
+    await t.build('first')
+    await browser.go(t.url)
+    await until(`document.getElementById('ask')?.placeholder === 'What’s next?'`)
+    assert.ok(await on(`return document.getElementById('ask').offsetHeight < 30`))
+    assert.equal(await on(`return ${shown}`), 'Send')
+    await type('one\ntwo\nthree')
+    assert.ok(await on(`return document.getElementById('ask').offsetHeight > 60`)) // it grows with what you type
+    await type('SLOW-claude SLOW-codex')
+    await on(`document.getElementById('send').click()`)
+    await until(`${shown} === 'Stop'`)
+    await type('and one more thing')
+    assert.equal(await on(`return ${shown}`), 'Stop,Send')
+    // After the first minute it checks with you, right above the box.
+    await on(`const now = Date.now; Date.now = () => now() + 61000; document.getElementById('stop').click()`)
+    assert.match(await until(`document.querySelector('.dock .asking')?.textContent`), /Stop this build\?/)
+    await on(`document.getElementById('keep-building').click()`)
+    await until(`!document.querySelector('.asking') && document.activeElement.id === 'stop'`)
+    assert.ok((await t.state()).live)
+    await on(`document.getElementById('stop').click()`)
+    await until(`document.querySelector('.asking')`)
+    await on(`[...document.querySelectorAll('.asking button')].find((b) => b.textContent === 'Stop it').click()`)
+    await t.until((s) => !s.live)
+    await until(`${shown} === 'Send'`)
+    assert.equal(await on(`return document.getElementById('ask').value`), 'and one more thing') // what you typed is still there
+  } finally { await browser.close() }
+})
+
 test('any folder from the folder window works, and Git is set up when it has none', async () => {
   const t = await app()
   const picks = (line) => fs.writeFileSync(t.window, `#!/bin/sh\n${line}\n`, { mode: 0o755 })

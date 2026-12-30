@@ -55,7 +55,7 @@ textarea { font-size: 17px; border: 0; padding: 0; resize: vertical; min-height:
 .composer.card { padding-bottom: 12px; } .tools { display: flex; align-items: center; gap: 4px; margin-right: -12px; } /* as far from the side as from the bottom */
 .tools .attach { margin: 0 auto 0 -10px; } .home .attach { margin-right: 0; } .home .tools { margin-right: -10px; } .tools .main { flex: none; margin-left: 10px; }
 .dock { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 0 20px; margin-top: auto; background: linear-gradient(transparent, var(--mist) 16px); }
-.dock textarea { min-height: 52px; max-height: 30vh; field-sizing: content; }
+.dock textarea { min-height: 24px; max-height: 30vh; field-sizing: content; }
 .dock .composer { padding: 16px 18px 10px; gap: 8px; box-shadow: 0 8px 30px rgba(16, 20, 28, .08); }
 .dock .tools { margin-right: -8px; }
 .dock > .card:not(.composer) { max-height: 50vh; overflow: auto; }
@@ -159,7 +159,8 @@ span.where { color: var(--pale); }
 .did p { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; } .did code { font-size: 13px; } .stage p { font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { .perch > span, .perch > .away, .perch .eyes { transition: none; animation: none; } .word.fresh, .cast > span, .cast .eyes, .forward > span { animation: none; } .forward > span:not(:last-child) { display: none; } .stages .now::after { animation: none; transform: translateX(-50%); } }
 @media (max-width: 480px) { .sit .composer.card { padding: 16px 16px 8px; } .home .tools { margin-right: -8px; } .home .attach { margin-right: auto; } .goes { position: absolute; top: calc(100% + 8px); left: -10px; max-width: 100%; } .home .line { margin-top: 48px; } .tools { gap: 0; } .tools .picker > span + svg { display: none; } .tools .picker { padding: 0 8px; } .tools .main { margin-left: 6px; padding: 0 14px; } .dock .picker .faces { display: none; } .builds { position: static; } .crew { right: 8px; } }
-.asking { scroll-margin-bottom: 210px; border-top: 1px solid var(--line); padding-top: 14px; }
+.asking { scroll-margin-bottom: 210px; border-top: 1px solid var(--line); padding-top: 14px; } .dock .asking { padding: 16px 18px; } .dock .asking .row { flex-wrap: wrap; }
+.tools .stop { flex: none; margin-left: 10px; padding: 0 14px; } .tools .stop + .main { margin-left: 8px; }
 .packages { padding: 14px 16px; background: var(--mist); border-radius: 12px; gap: 10px; }
 .tried { list-style: none; padding: 0; gap: 6px; font-size: 14px; }
 .tried li { display: flex; gap: 8px; }
@@ -188,3 +189,5 @@ span.where { color: var(--pale); }
 h1 + .small { margin-top: 6px; }
 main div > .link:first-child { margin-left: -6px; }
 button:has(> svg:first-child):not(.picker, .icon, .bin) { display: inline-flex; align-items: center; gap: 8px; }
+[hidden] { display: none !important; }
+@media (max-width: 480px) { .tools .stop span { display: none; } } /* the square says it, and the agents keep their room */
