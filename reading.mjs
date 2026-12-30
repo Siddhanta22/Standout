@@ -221,29 +221,80 @@ async function photograph(browser, url, to, from, room, least) {
   }
   return { names, all: names.length * TALLEST >= height && wide <= width }
 }
-// Lines such as "Carrot ........ $22" push the price to the right in Word, but macOS leaves only a small gap. This puts that back.
+// macOS leaves out much of how a Word file looks: borders, page colour, cell spacing, and a price pushed to the right by dots.
+// This puts back what the file says, so no version is judged on something only the preview got wrong. Sizes are in points, which it draws as pixels.
+const twips = (tag, name = 'w') => { const n = new RegExp(`\\sw:${name}="(-?[\\d.]+)"`).exec(tag ?? '')?.[1]; return n === undefined ? undefined : n / 20 }
+const inside = (xml, name) => new RegExp(`<w:${name}(?:\\s[^>]*)?>([\\s\\S]*?)</w:${name}>`).exec(xml ?? '')?.[1]
+const tagOf = (xml, name) => new RegExp(`<w:${name}(?=[\\s/>])[^>]*>`).exec(xml ?? '')?.[0]
+const colourOf = (tag, name = 'color', or = '#000') => { const c = new RegExp(`\\sw:${name}="([0-9A-Fa-f]{6})"`).exec(tag ?? '')?.[1]; return c ? `#${c}` : or }
+const lineOf = (tag) => {
+  const kind = /\sw:val="(\w+)"/.exec(tag ?? '')?.[1], wide = (/\sw:sz="(\d+)"/.exec(tag ?? '')?.[1] ?? 4) / 8
+  if (!kind || kind === 'none' || kind === 'nil') return kind && 'none'
+  return kind === 'double' ? `${Math.max(wide * 3, 3)}px double ${colourOf(tag)}` : `${Math.max(wide, 0.5)}px ${kind.startsWith('dot') ? 'dotted' : /dash/i.test(kind) ? 'dashed' : 'solid'} ${colourOf(tag)}`
+}
+const SIDES = [['top'], ['bottom'], ['left', 'start'], ['right', 'end']]
+const edges = (xml, use) => SIDES.map(([side, other]) => use(side, tagOf(xml, side) ?? (other && tagOf(xml, other)))).join('')
 const GAP = /<span style="padding-left:[\d.]+;">\u200b?<\/span>/
-async function alignTabs(file, page) {
-  const parts = await partsOf(file), styles = parts.includes('word/styles.xml') ? await part(file, 'word/styles.xml') : '', stop = /<w:tab\s[^>]*w:val="(?:right|end)"[^>]*>/
-  const inStyle = Object.fromEntries([...styles.matchAll(/<w:style\s[^>]*w:styleId="([^"]+)"[^>]*>([\s\S]*?)<\/w:style>/g)].map(([, id, body]) => [id, stop.exec(body)?.[0]]))
-  const words = (html) => plain(html).replace(/[\s\u200b]+/g, ''), pushed = new Map()
-  for (const [p] of (await part(file, 'word/document.xml')).matchAll(/<w:p[ >][\s\S]*?<\/w:p>/g)) {
-    const tab = stop.exec(p)?.[0] ?? inStyle[/<w:pStyle w:val="([^"]+)"/.exec(p)?.[1]]
-    if (tab && p.includes('<w:tab/>')) pushed.set(words(p), /leader="(dot|middleDot)"/.test(tab) ? 'dotted' : /leader="(underscore|hyphen|heavy)"/.test(tab) ? 'solid' : 'none')
+const styled = (tag, css) => (!css ? tag : / style="/.test(tag) ? tag.replace(/ style="/, () => ` style="${css}`) : tag.replace(/>$/, () => ` style="${css}">`))
+const bare = (text) => text.replace(/[\s\u200b\u00a0]+/g, '')
+
+async function dressWord(file, page) {
+  const body = await part(file, 'word/document.xml'), styles = (await partsOf(file)).includes('word/styles.xml') ? await part(file, 'word/styles.xml') : ''
+  const styleOf = Object.fromEntries([...styles.matchAll(/<w:style\s[^>]*w:styleId="([^"]+)"[^>]*>([\s\S]*?)<\/w:style>/g)].map(([, id, s]) => [id, s]))
+  const chain = (id, seen = []) => (styleOf[id] && !seen.includes(id) ? styleOf[id] + chain(/<w:basedOn w:val="([^"]+)"/.exec(styleOf[id])?.[1], [...seen, id]) : '') // its own style first, then the one that's based on
+  let html = fs.readFileSync(page, 'utf8')
+
+  // Paragraphs, found again by their words, in order.
+  const lines = new Map()
+  for (const [p] of body.matchAll(/<w:p(?=[ >])[^>]*>(?:(?!<w:p[ >])[\s\S])*?<\/w:p>/g)) {
+    const own = p + chain(/<w:pStyle w:val="([^"]+)"/.exec(p)?.[1]), key = bare(plain(p)), border = inside(own, 'pBdr'), runs = [...p.matchAll(/<w:r[ >][\s\S]*?<\/w:r>/g)].map((m) => m[0])
+    const stop = /<w:tab\s[^>]*w:val="(?:right|end)"[^>]*>/.exec(own)?.[0], gaps = [...new Set(runs.filter((r) => /<w:t[ >]/.test(r)).map((r) => twips(tagOf(inside(r, 'rPr'), 'spacing'), 'val') ?? 0))]
+    const css = (border ? edges(border, (side, tag) => { const line = lineOf(tag); return line && line !== 'none' ? `border-${side}:${line};padding-${side}:${/\sw:space="(\d+)"/.exec(tag)?.[1] ?? 0}px;` : '' }) : '') + (gaps.length === 1 && gaps[0] ? `letter-spacing:${gaps[0]}px;` : '')
+    const leader = /leader="(\w+)"/.exec(stop ?? '')?.[1], tab = runs.find((r) => r.includes('<w:tab/>'))
+    if (key) lines.set(key, [...(lines.get(key) ?? []), { css, dots: stop && tab && `${/dot/i.test(leader) ? 'dotted' : leader && leader !== 'none' ? 'solid' : 'none'} ${colourOf(tagOf(tab, 'color'), 'val', '#666')}` }])
   }
-  if (!pushed.size) return
-  fs.writeFileSync(page, fs.readFileSync(page, 'utf8').replace(/<p( class="[^"]*")?>((?:(?!<\/p>)[\s\S])*)<\/p>/g, (whole, kind = '', inside) => {
-    const line = pushed.get(words(inside))
-    return line && inside.split(new RegExp(GAP, 'g')).length === 2 ? `<p${kind} style="display:flex;align-items:baseline">${inside.replace(GAP, `<span style="flex:1;margin:0 .4em;border-bottom:2px ${line} #999"></span>`)}</p>` : whole
-  }))
+  html = html.replace(/(<p(?: [^>]*)?>)((?:(?!<\/p>)[\s\S])*)<\/p>/g, (whole, tag, within) => {
+    const same = lines.get(bare(plain(within))), line = same?.length > 1 ? same.shift() : same?.[0]
+    if (!line) return whole
+    const pushed = line.dots && within.split(new RegExp(GAP, 'g')).length === 2
+    return `${styled(tag, line.css + (pushed ? 'display:flex;align-items:baseline;' : ''))}${pushed ? within.replace(GAP, () => `<span style="flex:1;margin:0 2px;border-bottom:2px ${line.dots}"></span>`) : within}</p>`
+  })
+
+  // Tables, only when every cell can be matched. Merged or nested ones stay as macOS drew them.
+  const tables = [...body.matchAll(/<w:tbl>([\s\S]*?)<\/w:tbl>/g)].map(([, t]) => ({ look: inside(t, 'tblPr') ?? '', rows: [...t.matchAll(/<w:tr[ >][\s\S]*?<\/w:tr>/g)].map(([r]) => ({ high: tagOf(r, 'trHeight'), cells: r.match(/<w:tc>[\s\S]*?<\/w:tc>/g) ?? [] })) }))
+  const cells = tables.flatMap((t) => t.rows.flatMap((r) => r.cells.map((c) => ({ c, r, t }))))
+  if (html.split('<table').length - 1 === tables.length) {
+    let n = 0
+    html = html.replace(/<table[^>]*>/g, (tag) => (/<w:jc w:val="center"/.test(tables[n++].look) ? tag.replace(/margin-left:[^;"]*;?/, 'margin-left:auto;margin-right:auto;') : tag))
+  }
+  if (cells.length && html.split('<td').length - 1 === cells.length) {
+    let n = 0
+    html = html.replace(/(<td[^>]*>)(<div style=")(max-width:[\d.]+px;)?/g, (whole, td, div, most = '') => {
+      const { c, r, t } = cells[n++], own = inside(c, 'tcMar'), all = inside(t.look, 'tblCellMar') ?? inside(chain(/<w:tblStyle w:val="([^"]+)"/.exec(t.look)?.[1]), 'tblCellMar'), pads = {}
+      const pad = edges('', (side) => { const other = { left: 'start', right: 'end' }[side], from = (xml) => twips(tagOf(xml, side) ?? tagOf(xml, other ?? side)); pads[side] = from(own) ?? from(all) ?? (other ? 5.4 : 0); return `padding-${side}:${pads[side]}px;` })
+      const set = tagOf(c, 'tcW'), wide = /w:type="dxa"/.test(set ?? '') ? twips(set) - pads.left - pads.right : 0, high = twips(r.high, 'val'), border = inside(c, 'tcBorders')
+      return `${styled(td, pad + (high ? `height:${high}px;` : '') + (border ? edges(border, (side, tag) => { const line = lineOf(tag); return line ? `border-${side}:${line};` : '' }) : ''))}${div}${wide > 0 ? `width:${wide}px;max-width:${wide}px;` : most && `width:${most.slice(10)}${most}`}`
+    })
+  }
+
+  // The page itself: its size, colour and border.
+  const about = body.slice(body.lastIndexOf('<w:sectPr')), high = twips(tagOf(about, 'pgSz'), 'h'), wide = twips(tagOf(about, 'pgSz')), frame = tagOf(about, 'pgBorders') && inside(about, 'pgBorders'), paper = tagOf(body, 'background')
+  if (high && wide) {
+    const near = /offsetFrom="page"/.test(tagOf(about, 'pgBorders') ?? ''), margin = tagOf(about, 'pgMar')
+    const place = frame ? edges(frame, (side, tag) => { const space = +(/\sw:space="(\d+)"/.exec(tag ?? '')?.[1] ?? 0); return `${side}:${near ? space : Math.max((twips(margin, side) ?? 0) - space, 0)}px;${lineOf(tag) ? `border-${side}:${lineOf(tag)};` : ''}` }) : ''
+    html = html.replace(/(<body[^>]*>)\s*(<div[^>]*>)/, (_, start, div) => `${styled(start, 'margin:0;')}${styled(div, `box-sizing:border-box;width:${wide}px;min-height:${high}px;${paper ? `background:${colourOf(paper, 'color', '#fff')};` : ''}`)}${place ? `<i style="position:absolute;pointer-events:none;${place}"></i>` : ''}`)
+  }
+  fs.writeFileSync(page, html)
 }
 
-// Tables keep the widths Word gives them, and stay centred if they were. macOS shrinks each one to fit its words.
-async function sizeTables(file, page) {
-  const html = fs.readFileSync(page, 'utf8'), tables = [...(await part(file, 'word/document.xml')).matchAll(/<w:tbl>([\s\S]*?)<w:tr[ >]/g)].map((m) => /<w:tblPr>[\s\S]*?<w:jc w:val="center"/.test(m[1]))
-  let n = 0
-  const same = html.split('<table').length - 1 === tables.length
-  fs.writeFileSync(page, html.replace(/<div style="max-width:([\d.]+px);/g, '<div style="width:$1;max-width:$1;').replace(/<table style="margin-left:/g, (whole) => (same && tables[n++] ? '<table style="margin-right:auto;margin-left:auto;--was:' : whole)))
+// Fonts that come with Office. A browser has none of them, and another font takes more or less room, so lines break in the wrong places.
+const OFFICE_FONTS = ['Word', 'PowerPoint', 'Excel'].map((a) => `/Applications/Microsoft ${a}.app/Contents/Resources/DFonts`)
+const fonts = () => {
+  const from = OFFICE_FONTS.find((d) => fs.existsSync(path.join(d, 'Calibri.ttf')))
+  return `<style>${[['Aptos', ['Aptos', 'Aptos-Italic', 'Aptos-Bold', 'Aptos-Bold-Italic'], 'Arial', 98], ['Calibri', ['Calibri', 'Calibrii', 'Calibrib', 'Calibriz'], 'Arial', 91], ['Cambria', ['Cambria.ttc', 'Cambriai', 'Cambriab', 'Cambriaz'], 'Georgia', 94]].flatMap(([name, files, other, size]) => files.map((f, i) => {
+    const file = from && path.join(from, f.includes('.') ? f : `${f}.ttf`), found = file && fs.existsSync(file)
+    return `@font-face{font-family:${name};font-style:${i % 2 ? 'italic' : 'normal'};font-weight:${i > 1 ? 700 : 400};src:${found ? `url("${pathToFileURL(file).href}")` : `local("${other}${['', ' Italic', ' Bold', ' Bold Italic'][i]}");size-adjust:${size}%`}}`
+  })).join('')}</style>`
 }
 
 // Drawing several slides at once, macOS sometimes puts a shape from one slide on another, and a judge would blame the maker for it.
@@ -264,7 +315,7 @@ async function slidePages(file, dir) {
   if (pages.some((p) => !p)) throw new Error('a slide couldn’t be drawn')
   const page = path.join(dir, 'slides.html')
   // Each keeps its own styles. No doctype, because macOS writes sizes without units, and no embedded pages, which a hidden browser leaves blank.
-  fs.writeFileSync(page, `<meta charset="utf-8"><body style="margin:0;background:#aab0bb">${pages.map((p) => {
+  fs.writeFileSync(page, `<meta charset="utf-8">${fonts()}<body style="margin:0;background:#aab0bb">${pages.map((p) => {
     const html = fs.readFileSync(p, 'utf8'), at = `${pathToFileURL(path.dirname(p)).href}/`
     return `<div style="position:relative;overflow:hidden;width:976px;height:${Math.round(960 * high / wide) + 10}px"><template shadowrootmode="open">${html.replace(/(<img\s[^>]*?src=")(?=Attachment)/g, (tag) => tag + at)}</template></div>`
   }).join('')}`)
@@ -276,7 +327,8 @@ async function previewPages(file, dir) {
   await run('/usr/bin/qlmanage', ['-p', '-o', dir, file])
   const made = path.join(dir, `${path.basename(file)}.qlpreview`), first = path.join(made, 'Preview.html')
   if (!fs.existsSync(first)) return []
-  if (ext(file) === 'docx') for (const fix of [alignTabs, sizeTables]) await fix(file, first).catch(() => {}) // then it only looks a little plainer
+  if (ext(file) === 'docx') await dressWord(file, first).catch(() => {}) // then it only looks a little plainer
+  for (const f of fs.readdirSync(made).filter((n) => n.endsWith('.html'))) fs.appendFileSync(path.join(made, f), fonts())
   for (const f of fs.readdirSync(made).filter((n) => n.endsWith('.pdf'))) { // charts, which a browser doesn't show inside a page
     await run('/usr/bin/sips', ['-s', 'format', 'png', path.join(made, f), '--out', path.join(made, `${f}.png`)]).catch(() => {})
     if (fs.existsSync(path.join(made, `${f}.png`))) for (const page of fs.readdirSync(made).filter((n) => n.endsWith('.html'))) fs.writeFileSync(path.join(made, page), fs.readFileSync(path.join(made, page), 'utf8').replaceAll(`"${f}"`, `"${f}.png"`))

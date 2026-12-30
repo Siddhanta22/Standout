@@ -121,6 +121,21 @@ test('a price list in Word keeps its prices on the right, and its table as wide 
   assert.notDeepEqual(sizes[2], sizes[3])
 })
 
+test('a Word page keeps its size, colour, border and cell spacing', mac, async () => {
+  const dir = folder(), out = folder(), W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"', side = (s) => `<w:${s} w:val="single" w:sz="48" w:space="24" w:color="FF0000"/>`
+  const make = (name, before, frame) => zipped(dir, name, {
+    '[Content_Types].xml': `<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+    '_rels/.rels': `<Relationships xmlns="${PACK}/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`,
+    'word/document.xml': `<w:document ${W}>${before}<w:body><w:p><w:r><w:t>Cakes</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>${frame}</w:sectPr></w:body></w:document>` })
+  make('plain.docx', '', ''); make('dressed.docx', '<w:background w:color="00FF00"/>', `<w:pgBorders w:offsetFrom="page">${['top', 'left', 'bottom', 'right'].map(side).join('')}</w:pgBorders>`)
+  const made = await readMade(dir, binary('dressed.docx', 'plain.docx'), out), png = (m) => path.join(out, m.pictures[0])
+  // The colour of one spot, in points from the top left, by cutting the picture down to it.
+  const spot = (m, x, y) => { const bmp = path.join(folder(), 'a.bmp'); execFileSync('/usr/bin/sips', ['-s', 'format', 'bmp', '-c', '1', '1', '--cropOffset', String(y * 2), String(x * 2), png(m), '--out', bmp], { stdio: 'ignore' }); const b = fs.readFileSync(bmp), at = b.readUInt32LE(10); return [b[at + 2], b[at + 1], b[at]].map((v) => (v > 200 ? 1 : v < 90 ? 0 : -1)).join('') }
+  for (const m of made) assert.deepEqual([16, 20].map((i) => fs.readFileSync(png(m)).readUInt32BE(i)), [1224, 1584]) // a whole Letter page
+  const [dressed, plain] = made[0].path === 'dressed.docx' ? made : made.toReversed()
+  assert.deepEqual([spot(dressed, 10, 400), spot(dressed, 27, 400), spot(plain, 10, 400), spot(plain, 27, 400)], ['010', '100', '111', '111'])
+})
+
 test('slides are drawn one at a time, all in order, and a long deck says some are missing', mac, async () => {
   const dir = folder(), out = folder(), NAMES = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"', type = 'application/vnd.openxmlformats-officedocument.presentationml'
   const rel = (id, kind, to) => `<Relationship Id="${id}" Type="${REL}/${kind}" Target="${to}"/>`, EMPTY = '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>'
