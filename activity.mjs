@@ -8,10 +8,37 @@ const CLAUDE = {
   Read: (i) => did('Read', i.file_path),
   Edit: (i) => did('Edited', i.file_path),
   Write: (i) => did('Wrote', i.file_path),
-  Bash: (i) => did('Ran', i.command),
   Glob: (i) => did('Looked for files', i.pattern),
   Grep: (i) => did('Searched for', i.pattern),
 }
+// What a command installs, as a person would say it: "chart.js and date-fns". Null if it installs nothing.
+const INSTALLS = /^(?:\w+=\S*\s+)*(?:(?:npm|pnpm|yarn|bun)\s+(?:install|i|add|ci)|(?:\S*\/)?(?:python[\d.]*\s+-m\s+)?pip[\d.]*\s+install|uv\s+(?:add|sync|pip\s+install)|poetry\s+(?:add|install)|bundle\s+(?:install|add)|gem\s+install|composer\s+(?:require|install)|cargo\s+(?:add|fetch)|go\s+(?:get|mod\s+download))(?=\s|$)(.*)/
+export const spoken = (names) => (names.length ? names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(', ').replace(/, ([^,]*)$/, ' and $1') : 'packages')
+export function installs(command = '') {
+  for (const part of command.split(/&&|\|\||[;|\n]/)) {
+    const rest = INSTALLS.exec(part.trim())?.[1]
+    if (rest === undefined) continue
+    const names = [], words = rest.trim().split(/\s+/)
+    for (let i = 0; i < words.length; i++) {
+      if (/^(-r|-c|--requirement|--constraint|--prefix|--registry|--cache)$/.test(words[i])) i++ // the next word belongs to it
+      else if (/^\d?>/.test(words[i])) break
+      else if (/^['"]?@?[a-z0-9]/i.test(words[i])) names.push(words[i].replace(/['"]/g, '').replace(/(.)@.*$/, '$1').replace(/[=<>~!;[].*$/, ''))
+    }
+    return spoken([...new Set(names)])
+  }
+  return null
+}
+// Its output comes when it ends, so what was started is remembered until then.
+const installing = new Set()
+function ran(id, command) {
+  const what = installs(command)
+  if (!what) return did('Ran', command)
+  installing.add(id)
+  return { text: `Installing ${what}:`, code: cut(command, 200), installing: what }
+}
+const ended = (id, output) => (installing.delete(id) ? { text: '', code: '', installed: true, out: String(output ?? '').replace(/\x1b\[[\d;?]*[a-zA-Z]/g, '').trim().slice(-3000) } : null)
+const words = (content) => (Array.isArray(content) ? content.map((c) => c.text ?? '').join('\n') : content)
+
 // Codex wraps each command in a shell: /bin/zsh -lc "npm test"
 const plain = (command) => (/^\S*sh -l?c (['"])([\s\S]*)\1$/.exec(command)?.[2] ?? command).replaceAll(`'"'"'`, "'").replace(/"'([^']*)'"/g, '$1').replace(/\\(["\\$`])/g, '$1')
 
@@ -22,34 +49,36 @@ function pieces({ conversation_id: id, step_index: at, state, step_type: type, t
   if (type === 'tool' && state === 'ACTIVE') {
     if (talking.has(key)) return null // it says the same again while a command runs
     talking.set(key, '')
-    return ANTIGRAVITY[tool?.name]?.(tool.parameters ?? {})
+    return tool?.name === 'run_command' ? ran(key, tool.parameters?.CommandLine) : ANTIGRAVITY[tool?.name]?.(tool.parameters ?? {})
   }
   if (type === 'agent_response') talking.set(key, (talking.get(key) ?? '') + more)
   if (state !== 'DONE') return null
   const text = talking.get(key) ?? ''
   talking.delete(key)
+  if (type === 'tool') return ended(key, tool?.output)
   return type === 'agent_response' ? did(cut(text.trim(), 1500)) : null
 }
 const ANTIGRAVITY = {
   read_file: (i) => did('Read', i.Path),
   edit_file: (i) => did('Edited', i.Path),
   write_file: (i) => did('Wrote', i.Path),
-  run_command: (i) => did('Ran', i.CommandLine),
   search_web: (i) => did('Searched for', i.query),
 }
 
-// One printed line -> [{ text, code }], with paths shown from the project's own folder.
+// One printed line -> [{ text, code }], and `installing` or `installed` around an install, with paths shown from the project's own folder.
 export function activity(line, copy) {
   const e = parse(line)
   let found = []
   if (e?.type === 'assistant') {
-    found = (e.message?.content ?? []).map((c) => (c.type === 'text' ? did(cut(c.text.trim(), 1500)) : c.type === 'tool_use' ? CLAUDE[c.name]?.(c.input ?? {}) : null))
-  } else if (e?.type === 'item.started' && e.item?.type === 'command_execution') found = [did('Ran', plain(e.item.command))]
+    found = (e.message?.content ?? []).map((c) => (c.type === 'text' ? did(cut(c.text.trim(), 1500)) : c.type === 'tool_use' ? c.name === 'Bash' ? ran(c.id, c.input?.command) : CLAUDE[c.name]?.(c.input ?? {}) : null))
+  } else if (e?.type === 'user' && Array.isArray(e.message?.content)) found = e.message.content.map((c) => (c?.type === 'tool_result' ? ended(c.tool_use_id, words(c.content)) : null))
+  else if (e?.type === 'item.started' && e.item?.type === 'command_execution') found = [ran(e.item.id, plain(e.item.command))]
+  else if (e?.type === 'item.completed' && e.item?.type === 'command_execution') found = [ended(e.item.id, e.item.aggregated_output)]
   else if (e?.type === 'item.completed' && e.item?.type === 'agent_message') found = [did(cut(e.item.text.trim(), 1500))]
   else if (e?.type === 'item.completed' && e.item?.type === 'file_change') found = (e.item.changes ?? []).map((c) => did({ add: 'Wrote', delete: 'Deleted' }[c.kind] ?? 'Edited', c.path))
   else if (e?.event === 'step_update' && e.step_update) found = [pieces(e.step_update)]
   const short = (s) => s.replaceAll(`${copy}/`, '').replaceAll(copy, '.')
-  return found.filter((x) => x && (x.text || x.code)).map((x) => ({ text: short(x.text), code: short(x.code) }))
+  return found.filter((x) => x && (x.text || x.code || x.installed)).map((x) => ({ ...x, text: short(x.text), code: short(x.code), ...(x.out && { out: short(x.out) }) }))
 }
 
 // The closing message and, if it went wrong, the agent's own reason.

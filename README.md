@@ -16,6 +16,8 @@ It runs on your own computer, in your browser. This is an early prototype.
 6. Under **Go on with**, every version sits side by side: open one to try it, or see what changed, in words and in code. Your next message goes on from the one that's picked, which is the best result unless you pick another. When there's no clear best, you pick.
 7. Above the message box you see how many changes aren't in your project yet. **Add to my project** puts them all in. You then see what's needed to get started, such as the command that runs it.
 
+You can send your next message while the agents still build. It waits in the chat as **Up next**, where you can change or remove it, and goes out by itself when there's a clear best result to go on from.
+
 You don't have to wait for every agent: a finished version can be opened or added while the others still build. If one agent isn't available, the others carry on. If a build is cut off, such as by a restart, it waits for you to press **Resume**, and what was finished is kept.
 
 You can also choose which agents build, or just one, and ask for changes in the same conversation.
@@ -52,8 +54,8 @@ Claude and Codex build unless you choose otherwise, and Antigravity joins when y
 - **Undo** puts the files back the way they were. You make your own commits.
 - **Private keys stay out.** Files such as `.env` are never copied for the agents, and can't be added to a request.
 - **Agents are kept inside their copies.** The rest of your home folder is blocked while they work.
-- **The internet is your choice.** Standout asks once for each project, and you can change it at the top of the page.
-- **New packages are never installed in your project without asking.**
+- **Packages and the internet are your choice.** Standout asks once for each project if it may install the packages your request needs, which also lets agents access the internet. You see each install as it happens. If you say not now and a version needs packages, you can install them afterwards and have the versions compared then.
+- **Your real project is separate.** Those packages only go into Standout's own copies. Installing them in your project is asked again after you add a version.
 
 Your code and requests do go to the makers of the agents you use (Anthropic, OpenAI or Google), because the agents need them to work.
 

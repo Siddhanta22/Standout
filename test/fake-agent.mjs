@@ -22,7 +22,7 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
   else console.log(JSON.stringify({ structured_output: answer }))
 } else if (prompt.includes('<project_files>')) {
-  const answer = { visible: !says('NOSCREEN'), tries: says('TRY') ? ['Someone sees the page'] : [], setup: '', test: says('OTHERTEST') ? 'grep -q claude made.txt' : says('NOTOOL') ? 'nosuchtool test' : '' }
+  const answer = { visible: !says('NOSCREEN'), tries: says('TRY') ? ['Someone sees the page'] : [], setup: says('SETUP') ? 'echo installing' : '', test: says('OTHERTEST') ? 'grep -q claude made.txt' : says('NOTOOL') ? 'nosuchtool test' : '' }
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
   else console.log(JSON.stringify({ structured_output: answer }))
 } else if (prompt.includes('versions were made separately')) { // writes the advice, in the made-up names it was given
@@ -51,6 +51,13 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   if (says('CHATTY')) console.log(JSON.stringify(me === 'claude'
     ? { type: 'assistant', message: { content: [{ type: 'text', text: 'Starting.' }, { type: 'tool_use', name: 'Write', input: { file_path: `${process.cwd()}/made.txt` } }] } }
     : { type: 'item.started', item: { type: 'command_execution', command: '/bin/zsh -lc "npm test"' } }))
+  if (says(`INSTALLS-${me}`)) { // until the test says it's done
+    const command = 'npm install chart.js date-fns', output = 'npm http fetch GET 200 chart.js 84ms\nnpm http fetch GET 200 date-fns 61ms\n\nadded 3 packages in 2s'
+    console.log(JSON.stringify(me === 'claude' ? { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'i', name: 'Bash', input: { command } }] } } : { type: 'item.started', item: { type: 'command_execution', id: 'i', command } }))
+    while (!fs.existsSync(`${process.env.HOME}/go`)) await new Promise((r) => setTimeout(r, 100))
+    console.log(JSON.stringify(me === 'claude' ? { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'i', content: output }] } } : { type: 'item.completed', item: { type: 'command_execution', id: 'i', aggregated_output: output } }))
+    while (!fs.existsSync(`${process.env.HOME}/go2`)) await new Promise((r) => setTimeout(r, 100))
+  }
   if (says('COUNT')) fs.appendFileSync(`${process.env.HOME}/builds`, `${me}\n`)
   if (says(`PAUSE-${me}`) && !fs.existsSync(`${process.env.HOME}/paused`)) { fs.writeFileSync(`${process.env.HOME}/paused`, ''); await new Promise((r) => setTimeout(r, 60_000)) } // slow only the first time
   if (says(`LATE-${me}`)) while (!fs.existsSync(`${process.env.HOME}/go`)) await new Promise((r) => setTimeout(r, 100)) // until the test says so

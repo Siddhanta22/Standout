@@ -35,6 +35,8 @@ export function installer(folder) {
   return { lock, command, args: command === 'npm' ? ['install', '--no-audit', '--no-fund'] : ['install'] }
 }
 
+export const TALKATIVE = ['--loglevel', 'http'] // npm says what it downloads
+
 // ---------- Starting a version ----------
 
 const scriptOf = (copy) => { const s = readJson(path.join(copy, 'package.json'))?.scripts ?? {}; return s.dev ? 'dev' : s.start ? 'start' : null }
@@ -93,25 +95,27 @@ export const PORT_TAKEN = 'Something else is using the port it needs.'
 const BUILDS_ITSELF = /react-scripts|\bvite\b(?! preview)|webpack|parcel|nodemon|--watch|\b(ng|vue-cli-service|snowpack) serve|\b(next|astro|nuxt|remix|expo) (dev|start --dev)|gatsby develop/
 
 // Gives back the address and a way to stop it. `block` is Standout's own port, which a version has no business with. `apart` keeps it from your databases while it's being tried, and `db` is one of its own.
-export async function startVersion(copy, { internet = false, hidden = [], block, apart = false, db, limit = 120_000, signal } = {}) {
+export async function startVersion(copy, { internet = false, hidden = [], block, apart = false, db, limit = 120_000, signal, onInstall } = {}) {
   const dir = path.join(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-open-${process.pid}-`)), 'project')
   let child, server, out = '', over = false
   const stop = () => { try { process.kill(-child.pid, 'SIGKILL') } catch {} }
   const close = () => { over = true; if (child) stop(); server?.close(); server?.closeAllConnections(); fs.rmSync(path.dirname(dir), { recursive: true, force: true, maxRetries: 3 }) }
   signal?.addEventListener('abort', close)
-  const start = (command, extra = {}) => {
+  const start = (command, extra = {}, heard) => {
     child = spawn(...sandboxed(dir, hidden, command, { localhost: true, internet, block, apart, mine: db ? [db.port] : [] }), { cwd: dir, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...cleanEnv(), npm_config_cache: path.join(os.tmpdir(), 'standout-npm'), ...db?.env, ...extra } })
     child.over = new Promise((ok) => child.on('error', () => ok(1)).on('close', (code) => ok(code ?? 1)))
-    for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (d) => (out = (out + d).slice(-20_000)))
+    for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (d) => { out = (out + d).slice(-20_000); heard?.(d) })
   }
   try {
     await promisify(execFile)('cp', copyArgs(copy, dir))
     if (over) throw new CantOpen('It was closed.')
     if (notInstalled(dir).length) {
-      if (!internet) throw new CantOpen('This version uses packages that aren’t installed. Allow the internet for this project, then open it again.')
+      if (!internet) throw new CantOpen('This version needs packages that aren’t installed yet.')
       const { command, args } = installer(dir)
-      start([command, ...args])
+      onInstall?.({ names: notInstalled(dir) })
+      start([command, ...args, ...(onInstall && command === 'npm' ? TALKATIVE : [])], {}, onInstall && ((text) => onInstall({ text: plain(text) })))
       const code = await Promise.race([child.over, wait(300_000).then(() => 'late')])
+      onInstall?.({ done: true })
       if (code !== 0) throw new CantOpen(code === 'late' ? 'Installing its packages took too long.' : `Its packages couldn’t be installed. ${lastWords(out) ?? ''}`)
       out = ''
     }

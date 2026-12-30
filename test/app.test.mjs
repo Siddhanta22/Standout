@@ -33,6 +33,8 @@ async function app(env = {}) {
   let newest
   const seen = (x) => { newest = x.turns?.at(-1)?.id ?? x.last?.id ?? newest; return flat(x) }
   t.post = async (what, data = {}, headers = {}) => {
+    // A new request starts without a project, so this picks the usual one, as you would.
+    if (what === 'build' && !(await t.state()).project) await t.post('project', { folder: project })
     const r = await fetch(`${t.url}/api/${what}`, { method: 'POST', headers: { origin: t.url, 'content-type': 'application/json', ...headers }, body: JSON.stringify({ run: newest, ...data }) })
     const body = await r.json()
     return { status: r.status, ...body, ...(body.state && { state: seen(body.state) }) }
@@ -598,6 +600,7 @@ test('a version with its own server opens in a spare copy, and says why when it 
   assert.ok((await t.state()).versions.claude.shot && (await t.state()).versions.codex.shot) // pictures of the running app
   fs.writeFileSync(path.join(t.project, '.env'), 'KEY=1')
   const [a, b] = await Promise.all([t.post('open', { name: 'claude' }), t.post('open', { name: 'codex' })])
+  assert.deepEqual([a.error, b.error], [undefined, undefined])
   assert.equal(a.keys, true)
   const page = await fetch(a.url)
   assert.match(await page.text(), /served by claude, host localhost:/)
@@ -730,6 +733,12 @@ test('tests run in any language, and say so when they can’t', async () => {
   await t.build('NOTOOL')
   v = (await t.state()).versions
   assert.deepEqual([v.claude.test, v.claude.testWhy], ['unchecked', 'nosuchtool isn’t installed'])
+  // With the internet off nothing is installed first, but a test that fails still counts as failed.
+  await t.post('fresh')
+  await t.post('internet', { allow: false })
+  await t.build('OTHERTEST SETUP')
+  v = (await t.state()).versions
+  assert.deepEqual([v.claude.test, v.codex.test], ['passed', 'failed'])
 })
 
 test('the internet question is asked per project, and agents are told the answer', async () => {
@@ -748,10 +757,69 @@ test('the internet question is asked per project, and agents are told the answer
   assert.equal((await t.post('project', { folder: other })).state.internet, null)
 })
 
+test('the packages question comes once, and installs show while the build goes on', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  const ask = (text) => on(`const box = document.getElementById('ask'); box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event('input')); box.form.requestSubmit()`)
+  try {
+    await browser.go(t.url)
+    await until(`!!document.getElementById('ask')`)
+    await ask('INSTALLS-claude')
+    assert.match(await until(`document.querySelector('.panel')?.textContent`), /Okay to install the packages this needs\?/)
+    await on(`document.getElementById('packages-no').click()`)
+    assert.equal(await until(`[...document.querySelectorAll('.lane p')].map((p) => p.textContent).find((x) => /^Installing/.test(x))`), 'Installing chart.js and date-fns')
+    fs.writeFileSync(path.join(t.home, 'go'), '')
+    await on(`document.getElementById('watch-claude').click()`)
+    assert.match(await until(`document.querySelector('.out')?.textContent`), /added 3 packages/)
+    fs.writeFileSync(path.join(t.home, 'go2'), '')
+    await t.until((x) => !x.live)
+    await until(`!!document.querySelector('.go input')`)
+    await ask('SECOND')
+    const s = await t.until((x) => x.turns.length === 2) // and it isn't asked again
+    assert.equal(s.internet, false)
+  } finally { await browser.close() }
+})
+
+test('while an agent installs something, you see what, and then what it printed', async () => {
+  const t = await app()
+  await t.post('build', { request: 'INSTALLS-claude' })
+  await t.until((x) => x.live?.installing?.claude === 'chart.js and date-fns')
+  fs.writeFileSync(path.join(t.home, 'go'), '')
+  await t.until((x) => x.live && !x.live.installing.claude)
+  assert.ok((await t.get('/api/did/claude')).some((x) => /added 3 packages/.test(x.out)))
+  fs.writeFileSync(path.join(t.home, 'go2'), '')
+  await t.until((x) => !x.live)
+})
+
+test('versions that need packages wait for them, and are then compared without being built again', async () => {
+  const t = await app()
+  await t.post('internet', { allow: false })
+  let s = await t.build('SERVER PACKAGE COUNT')
+  const first = s.id
+  assert.deepEqual([s.outcome.kind, s.outcome.packages, s.versions.claude.packages, s.versions.codex.packages], ['unjudged', true, ['tiny'], ['tiny']])
+  const count = (f) => fs.readFileSync(path.join(t.home, f), 'utf8').trim().split('\n').length
+  assert.equal(fs.existsSync(path.join(t.home, 'judged')), false) // nobody judges what can't be opened
+  // Stopping it leaves the versions as they were.
+  assert.equal((await t.post('compare')).status, 200)
+  await t.post('cancel')
+  assert.deepEqual((await t.state()).turns.map((x) => x.id), [first])
+  await t.post('compare', { run: first })
+  assert.equal((await t.state()).turns.length, 0) // it takes the place of the one that waited
+  const said = []
+  s = await t.until((x) => { if (x.live?.installing?.claude) said.push(x.live.installing.claude); return !x.live })
+  assert.ok(said.includes('tiny'))
+  assert.deepEqual([s.turns.length, s.internet, s.outcome.kind, s.outcome.winner, s.outcome.packages, s.versions.claude.packages], [1, true, 'best', 'claude', undefined, null])
+  assert.ok(s.versions.claude.shot)
+  assert.deepEqual([count('builds'), count('judged')], [2, 2])
+  assert.equal((await t.post('compare')).status, 409)
+  assert.deepEqual((await t.code('claude')).map((f) => f.path).filter((f) => /lock|node_modules/.test(f)), []) // installing changed nothing in the version
+})
+
 test('new packages are offered after Use this, and Undo covers the lock file', async () => {
   const t = await app()
   await t.build('PACKAGE')
-  assert.match((await t.post('open', { name: 'claude' })).error, /packages that aren’t installed/)
+  assert.match((await t.post('open', { name: 'claude' })).error, /needs packages that aren’t installed yet/)
   assert.equal((await t.post('install')).status, 409)
   let s = (await t.post('use', { name: 'claude' })).state
   assert.deepEqual(s.turns.at(-1).needs, ['tiny'])
@@ -931,6 +999,212 @@ test('a second agent can try the same request, and then both are judged', async 
   assert.equal(t.read('made.txt'), '<b>by codex</b>\n')
 })
 
+test('a new request starts without a project, and offers the ones you used before', async () => {
+  const t = await app()
+  let s = await t.state()
+  assert.deepEqual([s.project, s.started, s.recent], [t.project, true, []]) // it has a file in it
+  await t.build('first')
+  s = (await t.post('fresh')).state
+  assert.deepEqual([s.project, s.started, s.recent.map((p) => p.folder)], [null, false, [t.project]])
+  const empty = path.join(t.root, 'empty'); fs.mkdirSync(empty)
+  s = (await t.post('project', { folder: empty })).state
+  assert.deepEqual([s.project, s.started], [empty, false]) // Git's own folder doesn't count as work
+  await t.build('second')
+  assert.deepEqual((await t.post('fresh')).state.recent.map((p) => p.name), ['empty', 'project'])
+  await t.post('reopen', { id: (await t.state()).chats[0].id })
+  assert.equal((await t.post('delete', { id: (await t.state()).chat })).state.project, null)
+  await t.build('third'); await t.post('fresh')
+  fs.rmSync(empty, { recursive: true })
+  assert.deepEqual((await t.state()).recent.map((p) => p.name), ['project']) // a folder that is gone isn't offered
+})
+
+test('the first screen fits the project, asks where to build, and the characters read along', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  const type = (text) => on(`const box = document.getElementById('ask'); box.focus(); box.value = ${JSON.stringify(text)}; box.setSelectionRange(${text.length}, ${text.length}); box.dispatchEvent(new Event('input'))`)
+  const look = (name) => on(`return Number.parseFloat(document.querySelector('.perch [data-name=${name}]').style.getPropertyValue('--ex'))`)
+  try {
+    await t.post('internet', { allow: false })
+    await browser.go(t.url)
+    assert.equal(await until(`document.querySelector('h1')?.textContent`), 'What’s next for project?')
+    assert.equal(await on(`return document.getElementById('ask').placeholder`), 'Describe a change, or paste an error')
+    await t.build('first'); await t.post('fresh')
+    await until(`document.querySelector('h1')?.textContent === 'What should we build?'`)
+    assert.deepEqual(await on(`return [...document.querySelectorAll('.perch > :not(.away)')].map((x) => x.dataset.name)`), ['claude', 'codex'])
+    await type('a')
+    const start = await look('claude')
+    await type('a much longer line of words that goes on')
+    assert.ok(start < 0 && await look('claude') > start) // the cursor moved to the right, so they look further right
+    await type('do it')
+    await on(`document.getElementById('ask').form.requestSubmit()`)
+    assert.match(await until(`document.querySelector('.places')?.textContent`), /project.*Choose another folder…/)
+    await on(`document.querySelector('.places button').click()`)
+    await t.until((s) => s.screen === 'chat' && !s.live) // picking it sends what you had typed
+    assert.equal((await t.state()).request, 'do it')
+  } finally { await browser.close() }
+})
+
+test('one menu says who builds it and with which models', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  const label = `document.getElementById('pick-agents')?.textContent`, press = (id) => on(`const b = document.getElementById('${id}'); b.focus(); b.click()`)
+  try {
+    await t.post('internet', { allow: false })
+    await browser.go(t.url)
+    assert.equal(await until(label), '2 agents · Most capable')
+    await press('pick-agents')
+    assert.deepEqual(await on(`return [...document.querySelectorAll('.crew .box')].map((x) => x.offsetWidth)`), [20, 20, 20, 20, 20])
+    assert.match(await until(`document.querySelector('.crew')?.textContent`), /Claude.*Opus.*Most capable.*Faster/)
+    await press('level-fast') // the names change, and the menu stays open
+    await until(`${label} === '2 agents · Faster' && /Sonnet/.test(document.getElementById('who-claude')?.textContent)`)
+    await press('who-codex')
+    assert.match(await until(`/^Claude/.test(${label}) && ${label}`), /^Claude · Sonnet/)
+    assert.equal(await on(`return document.activeElement.id`), 'who-codex')
+    await press('who-claude') // somebody has to build it
+    await new Promise((r) => setTimeout(r, 300))
+    assert.deepEqual((await t.state()).who, ['claude'])
+    await press('who-codex')
+    await until(`${label} === '2 agents · Faster'`)
+    await on(`document.querySelector('h1').click()`)
+    await until(`!document.querySelector('.crew')`)
+    // In a conversation it opens above the box, fully on the screen.
+    await t.build('do it')
+    await until(`document.querySelector('.dock .picker')?.offsetHeight`)
+    await press('pick-agents')
+    assert.ok(await until(`document.querySelector('.crew')?.getBoundingClientRect().top > 0`))
+    assert.ok(await on(`return document.querySelector('.crew').getBoundingClientRect().bottom <= document.getElementById('pick-agents').getBoundingClientRect().top`))
+    await on(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+    await until(`!document.querySelector('.crew') && document.activeElement.id === 'pick-agents'`)
+  } finally { await browser.close() }
+})
+
+test('the chat box is one line, and Stop is in it while agents build', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  const type = (text) => on(`const box = document.getElementById('ask'); box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event('input'))`)
+  const shown = `[...document.querySelectorAll('.tools .stop, .tools .main')].filter((x) => x.offsetHeight).map((x) => x.textContent).join()`
+  try {
+    await t.post('internet', { allow: false })
+    await t.build('first')
+    await browser.go(t.url)
+    await until(`document.getElementById('ask')?.placeholder === 'What’s next?'`)
+    assert.ok(await on(`return document.getElementById('ask').offsetHeight < 30`))
+    assert.equal(await on(`return ${shown}`), 'Send')
+    await type('one\ntwo\nthree')
+    assert.ok(await on(`return document.getElementById('ask').offsetHeight > 60`)) // it grows with what you type
+    await type('SLOW-claude SLOW-codex')
+    await on(`document.getElementById('send').click()`)
+    await until(`${shown} === 'Stop'`)
+    await type('and one more thing')
+    assert.equal(await on(`return ${shown}`), 'Stop,Send')
+    // After the first minute it checks with you, right above the box.
+    await on(`const now = Date.now; Date.now = () => now() + 61000; document.getElementById('stop').click()`)
+    assert.match(await until(`document.querySelector('.dock .asking')?.textContent`), /Stop this build\?/)
+    await on(`document.getElementById('keep-building').click()`)
+    await until(`!document.querySelector('.asking') && document.activeElement.id === 'stop'`)
+    assert.ok((await t.state()).live)
+    await on(`document.getElementById('stop').click()`)
+    await until(`document.querySelector('.asking')`)
+    await on(`[...document.querySelectorAll('.asking button')].find((b) => b.textContent === 'Stop it').click()`)
+    await t.until((s) => !s.live)
+    await until(`${shown} === 'Send'`)
+    assert.equal(await on(`return document.getElementById('ask').value`), 'and one more thing') // what you typed is still there
+  } finally { await browser.close() }
+})
+
+test('a message sent while agents build waits its turn, then goes on from the best result', async () => {
+  const t = await app(), file = (name, text) => ({ name, data: Buffer.from(text).toString('base64') })
+  await t.post('build', { request: 'first' })
+  assert.equal((await t.post('wait', { request: ' ' })).status, 400)
+  let s = (await t.post('wait', { request: 'make it green', files: [file('a.txt', 'one')] })).state
+  assert.deepEqual(s.next, { request: 'make it green', files: ['a.txt'] })
+  s = (await t.post('wait', { request: 'and add a map', files: [file('a.txt', 'two')] })).state // there's only ever one
+  assert.deepEqual(s.next, { request: 'make it green\nand add a map', files: ['a.txt', 'a (2).txt'] })
+  assert.equal(await (await fetch(`${t.url}/api/waiting/${s.chat}/a%20(2).txt`)).text(), 'two')
+  assert.equal((await fetch(`${t.url}/api/waiting/${s.chat}/message.json`)).status, 404)
+  const { chat } = s
+  await t.post('fresh') // you look at something else, and that stays as it is
+  await t.until((x) => !x.building && x.chats[0].count === 2)
+  assert.deepEqual([(await t.state()).chat, (await t.state()).project], [null, null])
+  s = (await t.post('reopen', { id: chat })).state
+  assert.deepEqual([s.next, s.turns.map((x) => x.request), s.turns[1].files, s.turns[0].continued], [null, ['first', 'make it green\nand add a map'], ['a.txt', 'a (2).txt'], 'claude'])
+})
+
+test('a waiting message stays put when there is no clear best, or the build failed or was stopped', async () => {
+  const t = await app()
+  await t.post('build', { request: 'SPLIT' })
+  await t.post('wait', { request: 'make it green' })
+  let s = await t.until((x) => !x.live)
+  assert.deepEqual([s.next.request, s.turns.length], ['make it green', 1])
+  assert.equal((await t.post('sendnow')).status, 400) // it needs to know which version
+  t.child.kill(); await t.start() // and it's still there after a restart
+  assert.equal((await t.state()).next.request, 'make it green')
+  s = (await t.post('sendnow', { change: { run: s.id, name: 'codex' } })).state
+  assert.equal(s.next, null)
+  s = await t.until((x) => !x.live)
+  assert.equal(s.turns[0].continued, 'codex')
+  // Stopped: it waits for you.
+  await t.post('build', { request: 'SLOW-claude SLOW-codex', change: { run: s.id, name: 'claude' } })
+  await t.post('wait', { request: 'and a map' })
+  s = (await t.post('cancel')).state
+  assert.deepEqual([s.live, s.next.request, s.turns.length], [null, 'and a map', 2])
+  assert.equal((await t.post('unwait')).state.next, null)
+  assert.equal((await t.post('unwait')).status, 409)
+  // Cut short to see what's finished: nothing else starts by itself.
+  await t.post('build', { request: 'SLOW-codex', change: { run: s.id, name: 'claude' } })
+  await t.post('wait', { request: 'and a map' })
+  await t.until((x) => x.live?.steps.claude === 'Finished')
+  await t.post('finish')
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([s.next?.request, s.turns.length], ['and a map', 3])
+  // Deleting the conversation takes it along, files and all.
+  await t.post('delete', { id: s.chat })
+  assert.deepEqual(fs.readdirSync(path.join(t.root, 'runs', 'up-next')), [])
+})
+
+test('Up next in the chat: add, edit, remove, stop, and pick a version', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(async () => { ${code} })()`, returnByValue: true, awaitPromise: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 120; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  const send = (text) => on(`const box = document.getElementById('ask'); box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event('input')); document.getElementById('send').click()`)
+  const click = (id) => on(`document.getElementById('${id}').click()`), waiting = `document.querySelector('#up-next .asked')?.textContent`, label = `document.querySelector('#up-next [role=status]')?.textContent`, box = `document.getElementById('ask').value`
+  try {
+    await t.post('internet', { allow: false })
+    await browser.go(t.url)
+    await until(`document.getElementById('send')`)
+    await send('SLOW-claude SLOW-codex')
+    await until(`document.getElementById('stop')`)
+    await send('green')
+    await until(`${waiting} === 'green'`)
+    assert.deepEqual([await on(`return ${label}`), await on(`return ${box}`)], ['Up next', ''])
+    await send('and a map')
+    await until(`${waiting} === 'green\\nand a map'`)
+    await click('next-edit')
+    await until(`!document.getElementById('up-next') && ${box} === 'green\\nand a map'`)
+    await send('blue')
+    await until(`${waiting} === 'blue'`)
+    await click('next-remove')
+    await until(`!document.getElementById('up-next')`)
+    await send('red')
+    await until(waiting)
+    await click('stop') // the first request leaves nothing behind, so both come back
+    await until(`document.body.className.includes('on-home') && ${box} === 'SLOW-claude SLOW-codex\\nred'`)
+    await send('SPLIT')
+    await until(`document.getElementById('stop')`)
+    await send('make it green')
+    await until(`${label} === 'Up next, once you’ve picked a version'`)
+    await send('and a map') // still only one
+    await until(`${waiting} === 'make it green\\nand a map'`)
+    await on(`const pick = document.querySelectorAll('.go input')[1]; pick.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); pick.click()`)
+    await until(`!document.getElementById('up-next')`)
+    const s = await t.until((x) => !x.live && x.turns?.length === 2)
+    assert.deepEqual([s.turns[1].request, s.next], ['make it green\nand a map', null])
+  } finally { await browser.close() }
+})
+
 test('any folder from the folder window works, and Git is set up when it has none', async () => {
   const t = await app()
   const picks = (line) => fs.writeFileSync(t.window, `#!/bin/sh\n${line}\n`, { mode: 0o755 })
@@ -1049,6 +1323,17 @@ test('a vague first request in an empty folder gets one question, and the answer
   assert.match(t.read('told.txt'), /make me a website\n\nWhen asked “What’s the website for\?”, they answered: my bakery\n/)
   assert.equal(fs.readFileSync(path.join(t.home, 'asked'), 'utf8'), 'claude\n') // asked once, by one agent
   assert.equal((await t.post('answer', { run, text: 'again' })).status, 409)
+})
+
+test('a waiting message holds on while Standout asks something, and goes out after your answer', async () => {
+  const t = await empty()
+  await t.post('build', { request: 'VAGUE' })
+  await t.post('wait', { request: 'make it green' })
+  let s = await t.until((x) => !x.live)
+  assert.deepEqual([!!s.paused.question, s.next.request], [true, 'make it green'])
+  await t.post('answer', { run: s.paused.id, text: 'my bakery' })
+  s = await t.until((x) => !x.live && x.turns.length === 2)
+  assert.deepEqual([s.next, s.turns[1].request, s.turns[0].continued], [null, 'make it green', 'claude'])
 })
 
 test('you can skip the question, or cancel after answering it', async () => {

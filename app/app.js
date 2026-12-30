@@ -4,7 +4,6 @@ const ALL = Object.keys(AGENTS), NAMES = Object.fromEntries(ALL.map((n) => [n, A
 const list = (names) => new Intl.ListFormat('en').format(names.map((n) => NAMES[n]))
 const theirs = (names) => `${list(names)}’s ${names.length > 1 ? 'versions' : 'version'}`
 // Says exactly who builds it, while that still fits.
-const crew = (names) => (names.length > 2 ? `${names.length} agents` : list(names))
 const LEVELS = { best: 'Most capable', fast: 'Faster' }, USES = { best: 'Complex tasks', fast: 'Everyday tasks' }
 // The names people know, from the ids both.mjs saves.
 const MODEL_NAMES = Object.fromEntries(ALL.flatMap((n) => Object.values(AGENTS[n].models).map((m) => [m.id, m.name])))
@@ -164,7 +163,7 @@ let next = null
 function askedInternet(then) {
   if (state.internet !== null) return true // you've answered
   next = then; ui.panel = 'internet'; draw()
-  document.querySelector('.panel .levels button')?.focus()
+  document.getElementById('packages-yes')?.focus()
   return false
 }
 async function setInternet(allow) {
@@ -177,19 +176,48 @@ async function send() {
   if (state.paused?.question) return sendAnswer()
   const text = draft, files = attached
   if (!text.trim()) { say('Type what you want first.'); return focusAsk() }
-  if (busy()) return say(working() ? 'Wait for this one to finish, or cancel it.' : 'Another conversation is still building. Wait for it, or cancel it there.')
+  if (working() || (state.next && !state.building && goingOn() === null)) return sendLater()
+  if (busy()) return say('Another conversation is still building. Wait for it, or stop it there.')
   if (goingOn() === null) return askPick()
   askToNotify()
-  if (!state.project && !await chooseProject()) return
+  if (!state.project) {
+    if (state.recent?.length) { next = send; ui.panel = 'places'; draw(); say('Choose a project first.'); return document.querySelector('.places button')?.focus() }
+    if (!await chooseProject()) return
+  }
   if (!askedInternet(send)) return
   draft = ''; attached = []
   if (await act('build', { request: text, files: toSend(files), change: ui.change ?? goingOn() })) { reset(); write(draft) } else write(text, files)
+}
+// While your agents work, your message waits its turn. Another one is added to it.
+async function sendLater() {
+  const text = draft, files = attached
+  draft = ''; attached = []
+  if (!await act('wait', { request: text, files: toSend(files) })) return write(text, files)
+  document.getElementById('up-next')?.scrollIntoView({ block: 'nearest' })
+  focusAsk()
+}
+const sendNow = async () => { askToNotify(); if (await act('sendnow', { change: goingOn() ?? undefined })) reset(), draw() }
+// Its files come back into the box as if you'd just added them.
+const waitingFiles = () => state.next.files.map((name) => ({ name, src: `/api/waiting/${state.chat}/${encodeURIComponent(name)}` }))
+const loaded = (list) => Promise.all(list.map(async (f) => { const blob = await (await fetch(f.src)).blob(); return { name: f.name, picture: isPicture(f.name), src: URL.createObjectURL(blob), data: (await readFile(blob, 'readAsDataURL')).split(',')[1] ?? '' } }))
+async function editNext() {
+  const { request } = state.next, files = await loaded(waitingFiles())
+  if (await act('unwait')) write([request, draft].filter((x) => x.trim()).join('\n'), [...files, ...attached].slice(0, MOST))
+}
+async function dropNext() { if (await act('unwait')) focusAsk() }
+function upNext() {
+  const { next, paused, turns } = state, pick = !working() && !paused && goingOn() === null
+  return h('section.next', { id: 'up-next', 'aria-label': 'Up next' }, attachments(waitingFiles()), h('p.asked', { tabindex: '0' }, next.request),
+    h('.row', {}, h('span.small', { role: 'status' }, `Up next${pick ? ', once you’ve picked a version' : paused?.question ? ', once you’ve answered' : ''}`),
+      !busy() && !paused && !pick && !state.live && turns.length > 0 && button('Send now', sendNow, 'link'),
+      h('button.icon', { type: 'button', id: 'next-edit', 'aria-label': 'Edit this message', title: 'Edit', onclick: editNext }, svg(ICONS.pencil, 17)),
+      h('button.icon', { type: 'button', id: 'next-remove', 'aria-label': 'Remove this message', title: 'Remove', onclick: dropNext }, svg(ICONS.close, 17))))
 }
 // Standout asked something back. What you type next answers it, and nothing at all means: just build it.
 async function sendAnswer(skip) {
   const text = draft, files = attached
   if (!skip && !text.trim() && !files.length) { say('Type your answer, or choose Just build it.'); return focusAsk() }
-  if (busy()) return say('Another conversation is still building. Wait for it, or cancel it there.')
+  if (busy()) return say('Another conversation is still building. Wait for it, or stop it there.')
   askToNotify()
   draft = ''; attached = []
   if (await act('answer', { run: state.paused.id, text: skip ? '' : text, files: skip ? [] : toSend(files) })) { reset(); write(draft) } else write(text, files)
@@ -204,7 +232,7 @@ function goingOn() {
 // Your message stays in the box, and goes out as soon as you pick.
 function askPick(waiting = true) {
   const { run } = state.choose
-  ui.waiting = waiting
+  ui.waiting = waiting; ui.picking = run
   if (state.turns.at(-1).id !== run && !ui.open.includes(run)) ui.open = [...ui.open, run]
   draw()
   document.getElementById(`go-${run}`)?.scrollIntoView({ block: 'center' })
@@ -212,20 +240,21 @@ function askPick(waiting = true) {
 }
 let arrows = false // looking through the versions with the arrow keys mustn't send anything yet
 function goOnWith(run, name) {
+  const first = goingOn() === null
   ui.picks[run] = name
-  if (ui.waiting && !arrows) send(); else draw()
+  if (ui.waiting && !arrows) send(); else if (state.next && first && !arrows && !busy()) sendNow(); else draw()
 }
 async function again(request, who, change, files = []) { if (busy()) return; if (!change && goingOn() === null) { write(request, files); return setTimeout(askPick) } askToNotify(); if (!askedInternet(() => again(request, who, change, files))) return; if (await act('build', { request, who, files: toSend(files), change: change ?? goingOn() })) { reset(); draw() } }
-async function resume(run) { if (busy()) return say('Another conversation is still building. Wait for it, or cancel it there.'); askToNotify(); if (await act('resume', { run })) { reset(); draw() } }
-async function cancel() { ui.cancelling = false; const { added, change } = state.live, request = inFull(state.live), back = sentWith(state.live), typed = draft || attached.length; if (!await act('cancel')) return; if (!typed && !added && change?.fix) ui.change = change; if (typed || added) write(draft); else write(request, back) }
+async function resume(run) { if (busy()) return say('Another conversation is still building. Wait for it, or stop it there.'); askToNotify(); if (await act('resume', { run })) { reset(); draw() } }
+// A first request you stop leaves no conversation behind, so what was waiting comes back into the box with it.
+async function cancel() { ui.cancelling = false; const { added, change } = state.live, request = inFull(state.live), back = sentWith(state.live), typed = draft || attached.length, first = state.next && !state.turns.length && { ...state.next, files: await loaded(waitingFiles()) }; if (!await act('cancel')) return; if (first) return write([typed ? '' : request, first.request, draft].filter((x) => x.trim()).join('\n'), [...(typed ? [] : back), ...first.files, ...attached].slice(0, MOST)); if (!typed && !added && change?.fix) ui.change = change; if (typed || added) write(draft); else write(request, back) }
 // In the first minute there's little to lose, so it stops at once.
 function askCancel() {
   if (Date.now() - Math.min(...Object.values(state.live.started)) < 60_000) return cancel()
   ui.cancelling = true; draw()
   document.getElementById('keep-building')?.focus({ preventScroll: true })
-  document.querySelector('.asking')?.scrollIntoView({ block: 'nearest' })
 }
-function keepBuilding() { ui.cancelling = false; draw(); document.getElementById('cancel')?.focus() }
+function keepBuilding() { ui.cancelling = false; draw(); document.getElementById('stop')?.focus() }
 function closePanel() { const name = ui.panel; ui.panel = null; next = null; draw(); document.getElementById(`pick-${name}`)?.focus() }
 async function tickAgent(name, by) {
   const now = by.includes(name) ? by.filter((n) => n !== name) : [...by, name]
@@ -233,7 +262,6 @@ async function tickAgent(name, by) {
   ui.change = null
   await act('who', { who: now })
 }
-async function pick(what, data) { closePanel(); const id = document.activeElement?.id; await act(what, data); document.getElementById(id)?.focus() }
 const changes = {} // which version each of those drafts is for, if you've said
 const drafts = {} // what you typed in each conversation but haven't sent
 async function go(what, id) {
@@ -339,7 +367,7 @@ async function showCode(run, name, file) {
 
 function openButton(t, name, kind = '') {
   const key = `${t.id}/${name}`, starting = ui.opening.includes(key)
-  return t.versions[name].page && h(`button${kind && `.${kind}`}`, { type: 'button', id: `open-${key}`, disabled: starting, onclick: () => openPage(t.id, name) }, starting ? 'Starting…' : 'Open it')
+  return t.versions[name].page && !t.versions[name].packages && h(`button${kind && `.${kind}`}`, { type: 'button', id: `open-${key}`, disabled: starting, onclick: () => openPage(t.id, name) }, starting ? 'Starting…' : 'Open it')
 }
 const canFix = (t) => state.turns?.at(-1)?.id === t?.id && !t?.lost && !state.live
 const noteFor = (key, t, name) => {
@@ -425,22 +453,31 @@ function matches(t, name) {
   return others.length > 0 && h('p', {}, `${list(others)} made exactly the same change.`)
 }
 
+// "chart.js, date-fns and 3 more", with the names in bold.
+function packageNames(names) {
+  const shown = names.length > 4 ? names.slice(0, 3) : names, more = names.length - shown.length
+  if (!names.length) return ['a few packages']
+  return [...shown.flatMap((n, i) => [i ? (i === shown.length - 1 && !more ? ' and ' : ', ') : '', h('b', {}, n)]), more ? ` and ${more} more` : '']
+}
+
 // Every version side by side. One of them is where your next message starts, and picking it changes nothing in your project.
 // Without a picture of each, they are plain rows.
 function goOn(t) {
   const { outcome: o, versions: v } = t, names = Object.keys(v).filter((n) => v[n].changed && !v[n].failed && !o.same?.[n]).toSorted((a, b) => (o.kind === 'best') * ((b === o.winner) - (a === o.winner)))
-  const open = state.choose?.run === t.id && !state.live, picked = open ? pickedOf(t) : t.continued, pictures = names.every((n) => v[n].shot)
+  // Before they've been compared there is nothing to choose between, unless you want to go on anyway.
+  const open = state.choose?.run === t.id && !state.live && (!o.packages || ui.picking === t.id)
+  const picked = open ? pickedOf(t) : t.continued, pictures = names.every((n) => v[n].shot)
   const option = (n) => {
     const broken = v[n].crash !== undefined && canFix(t), id = `go-${t.id}-${n}`
     return h(`.option${n === picked ? '.on' : ''}`, {},
       h('label', { for: open ? id : null }, pictures && h('img.shot', { src: v[n].shot, alt: `Screenshot of ${NAMES[n]}’s version` }),
         h('span.name', {}, open && h('input', { type: 'radio', name: `go-${t.id}`, id, checked: n === picked, onchange: () => goOnWith(t.id, n) }), face(n), `${NAMES[n]}’s`,
           bestTag(o, n) && !crashed(t, n) && h('span.tag', {}, bestTag(o, n)))),
-      h('.more', {}, matches(t, n), !pictures && !o.advice && v[n].points.good[0] && h('p.small', {}, v[n].points.good[0]),
+      h('.more', {}, matches(t, n), v[n].packages && h('p.small.soft', {}, 'Needs ', ...packageNames(v[n].packages)), !pictures && !o.advice && v[n].points.good[0] && h('p.small', {}, v[n].points.good[0]),
         broken && [h('p.small', {}, 'Needs a fix before it opens.'), h('div', {}, h('button', { type: 'button', id: `fix-${t.id}/${n}`, onclick: () => askFix(t.id, n, v[n].crash) }, 'Ask for a fix'))],
         h('.links', {}, !broken && openButton(t, n, 'link'), button('See what changed', () => showCode(t.id, n), 'link')), noteFor(`${t.id}/${n}`, t, n)))
   }
-  return names.length > 0 && h('fieldset.go', { id: `go-${t.id}`, onpointerdown: () => { arrows = false }, onkeydown: (e) => { arrows = e.key.startsWith('Arrow'); if (e.key === 'Enter' && e.target.type === 'radio' && ui.waiting && goingOn()) { e.preventDefault(); send() } } },
+  return names.length > 0 && h('fieldset.go', { id: `go-${t.id}`, onpointerdown: () => { arrows = false }, onkeydown: (e) => { arrows = e.key.startsWith('Arrow'); if (e.key === 'Enter' && e.target.type === 'radio' && (ui.waiting || state.next) && goingOn() && !busy()) { e.preventDefault(); ui.waiting ? send() : sendNow() } } },
     h(`legend${names.length > 1 ? '' : '.hidden'}`, {}, open ? 'Go on with' : 'The versions'), h(`.options${pictures ? '' : '.rows'}`, {}, names.map(option)))
 }
 
@@ -459,7 +496,7 @@ function readyNow(live) {
   return h(`.card${live.versions[names[0]].shot ? '.split' : '.stack'}`, {}, card(names[0]))
 }
 
-const OUTCOMES = { best: (x) => (x.unchanged ? 'Nothing to change' : `${x.broken ? 'Closest' : x.judges === 1 ? 'Recommended' : 'Best result'}: ${NAMES[x.winner]}`), near: () => 'No clear best', equal: (x) => (x.broken ? 'The versions need more work' : 'The versions are about the same'), only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, same: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
+const OUTCOMES = { best: (x) => (x.unchanged ? 'Nothing to change' : `${x.broken ? 'Closest' : x.judges === 1 ? 'Recommended' : 'Best result'}: ${NAMES[x.winner]}`), near: () => 'No clear best', equal: (x) => (x.broken ? 'The versions need more work' : 'The versions are about the same'), only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, same: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.packages ? 'Almost there' : x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
 // Past conversations, on the left. Always there on a wide window, and one click away on a narrow one.
 const wide = matchMedia('(min-width: 1000px)')
 const chatList = () => state.chats ?? state.history ?? []
@@ -482,7 +519,7 @@ addEventListener('keydown', (e) => {
 // A click anywhere else closes an open panel, once that click has done its own job.
 addEventListener('click', (e) => {
   const open = ui.panel
-  if (!open || open === 'path' || e.target.closest?.('.panel, .picker, .where, .changes, #pick-changes')) return
+  if (!open || open === 'path' || e.target.closest?.('.panel, .menu, .picker, .changes, #pick-changes')) return
   setTimeout(() => { if (ui.panel === open) { ui.panel = null; next = null; draw() } })
 })
 
@@ -501,49 +538,102 @@ function side() {
 
 // ---------- Ideas in the empty box ----------
 
-const IDEAS = ['Build a habit tracker I can use on my phone', 'Add dark mode to my site', 'Make a quiz game about world capitals', 'Fix the menu that won’t close on mobile', 'Turn my notes into a searchable page', 'Redesign the pricing page', 'Build a booking page from my notes']
+const IDEAS = ['Build a habit tracker I can use on my phone', 'Make a quiz game about world capitals', 'Turn my notes into a searchable page', 'Build a booking page for a hair salon', 'Make a recipe box I can search', 'Build a portfolio site for my photos']
 let hint = IDEAS[0]
-// Many tries, one that stands out. It moves on with each new idea.
-let spot = 9
-const place = (pick) => { pick?.style.setProperty('--x', spot % 6); pick?.style.setProperty('--y', Math.floor(spot / 6)); return pick }
-const field = () => h('.field', { 'aria-hidden': 'true' }, Array.from({ length: 18 }, () => h('i')), place(h('.pick', {}, svg(ICONS.tick, 30))))
 async function showIdeas() {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms))
   const still = matchMedia('(prefers-reduced-motion: reduce)')
   const show = (text) => { hint = text; const box = document.getElementById('ask'); if (box) box.placeholder = text }
   for (let i = 1; ; i++) {
     await wait(2500)
-    while (still.matches || draft || document.hidden || state?.screen !== 'home') await wait(500)
+    while (still.matches || draft || document.hidden || state?.screen !== 'home' || state.started) await wait(500)
     const idea = IDEAS[i % IDEAS.length]
-    spot = (spot + 7) % 18; place(document.querySelector('.pick'))
-    for (let n = 1; n <= idea.length && !draft && state?.screen === 'home'; n++) { show(idea.slice(0, n)); await wait(35) }
-    if (state?.screen === 'home') show(idea)
+    for (let n = 1; n <= idea.length && !draft && state?.screen === 'home' && !state.started; n++) { show(idea.slice(0, n)); await wait(35) }
+    if (state?.screen === 'home' && !state.started) show(idea)
   }
 }
 showIdeas()
 
 // ---------- Screens ----------
 
-// Where the work goes. It sits outside the box, because it isn't part of what you ask.
+// Your ticked agents sit on the box and read along as you type. The same characters stay on the page through every
+// redraw, so one you untick can drop behind the box.
+let perch, resting
+const seats = () => (perch ??= h('.perch', { 'aria-hidden': 'true' }, ALL.map((n) => h('span.away', { 'data-name': n }, face(n, 26)))))
+function seat() {
+  void perch.offsetWidth // start from where they were
+  ;[...perch.children].forEach((x, i) => { x.style.setProperty('--blink', `-${(Date.now() + i * 1700) % BLINK}ms`); x.classList.toggle('away', !state.who.includes(x.dataset.name)) })
+}
+// Where the cursor is on the page: the same text in a hidden copy of the box shows where it ends.
+function cursorAt(box) {
+  const s = getComputedStyle(box), copy = h('div', {}, box.value.slice(0, box.selectionEnd)), end = h('span', {}, '\u200b'), at = box.getBoundingClientRect()
+  copy.style.cssText = `position:absolute;visibility:hidden;top:0;left:0;white-space:pre-wrap;overflow-wrap:break-word;width:${box.clientWidth}px;font:${s.font};letter-spacing:${s.letterSpacing}`
+  copy.append(end); document.body.append(copy)
+  const x = at.left + end.offsetLeft, y = at.top + end.offsetTop + end.offsetHeight / 2 - box.scrollTop
+  copy.remove()
+  return [x, y]
+}
+function readAlong() {
+  const box = document.getElementById('ask')
+  if (!perch?.isConnected || !box || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const [x, y] = cursorAt(box)
+  for (const one of perch.children) {
+    const r = one.getBoundingClientRect(), dx = x - r.left - r.width / 2, dy = y - r.top - r.height / 2, far = Math.max(1, Math.hypot(dx, dy))
+    one.style.setProperty('--ex', `${(dx / far * 2.1).toFixed(2)}px`); one.style.setProperty('--ey', `${(dy / far * 2.3).toFixed(2)}px`)
+  }
+  clearTimeout(resting)
+  resting = setTimeout(() => { for (const one of perch.children) { one.style.removeProperty('--ex'); one.style.removeProperty('--ey') } }, 1600)
+}
+
+// Where the work goes.
+const projectName = () => state.project?.split('/').pop()
 function folder() {
-  const project = state.project?.split('/').pop()
-  return h('button.picker.place', { type: 'button', 'aria-label': project ? `Project: ${project}. Change project` : 'Choose a project', onclick: chooseProject }, svg(ICONS.folder), h('span', {}, project ?? 'Choose a project'), svg(ICONS.down, 16))
+  const project = projectName(), some = state.recent?.length > 0, open = ui.panel === 'places'
+  return h('span.goes', {},
+    h('button.picker.place', { type: 'button', id: 'pick-places', 'aria-label': project ? `Project: ${project}. Change project` : 'Choose a project', 'aria-expanded': some ? String(open) : null,
+      onclick: () => { if (!some) return chooseProject(); next = null; ui.panel = open ? null : 'places'; draw() } }, svg(ICONS.folder), h('span', {}, project ?? 'Choose a project'), svg(ICONS.down, 16)),
+    open && h('.menu.places', { role: 'group', 'aria-label': 'Recent projects' }, h('p.small.soft', {}, 'Recent projects'),
+      state.recent.map((p) => h('button', { type: 'button', 'aria-current': p.folder === state.project ? 'true' : null, onclick: () => goIn(p.folder) }, svg(ICONS.folder), h('span', {}, h('b', {}, p.name), h('span.small.soft', {}, p.where)), p.folder === state.project && svg(ICONS.tick, 16))),
+      h('button.other', { type: 'button', onclick: () => goIn() }, 'Choose another folder…')))
+}
+// If you were sending something when it asked, that goes on.
+async function goIn(folder) {
+  const then = next
+  next = null; ui.panel = null
+  if (!folder) { if (!await chooseProject()) return } else {
+    const r = await act('project', { folder })
+    if (!r) return
+    if (r.setUp) say(`Git was set up in ${r.chosen}.`)
+  }
+  if (then) then(); else focusAsk()
+}
+// Who builds it, and with which models. It stays open, so you can tick more than one.
+function whoBuilds(by, first) {
+  const open = ui.panel === 'agents', label = by.length > 1 ? `${by.length} agents · ${LEVELS[state.level]}` : `${NAMES[by[0]]} · ${AGENTS[by[0]].models[state.level].name}`
+  const line = (id, on, mark, name, more, props) => h('button', { type: 'button', id, ...props }, h(`span.box${on ? '.on' : ''}`, { 'aria-hidden': 'true' }, mark), name, h('span.small.soft', {}, more))
+  return h('span.builds', {},
+    h('button.picker', { type: 'button', id: 'pick-agents', 'aria-label': `Who builds it: ${label}`, 'aria-expanded': String(open), onclick: () => { ui.panel = open ? null : 'agents'; next = null; draw() } }, !first && faces(by), h('span', {}, label), svg(ICONS.down, 16)),
+    open && h('.menu.crew', {}, h('p.small.soft', { id: 'crew-title' }, 'Who builds it'),
+      h('.some', { role: 'group', 'aria-labelledby': 'crew-title' }, ALL.map((n) => line(`who-${n}`, by.includes(n), by.includes(n) && svg(ICONS.tick, 14), h('b', {}, face(n, 20), NAMES[n]), AGENTS[n].models[state.level].name, { role: 'checkbox', 'aria-checked': String(by.includes(n)), onclick: () => tickAgent(n, by) }))),
+      h('.some', { role: 'group', 'aria-label': 'Models' }, Object.entries(LEVELS).map(([k, name]) => line(`level-${k}`, state.level === k, null, h('b', {}, name), USES[k], { 'aria-pressed': String(state.level === k), onclick: () => act('level', { level: k }) })))))
 }
 // The box you type in: large on the start page, at the bottom of a conversation.
 function composer(first) {
   const by = ui.change ? [ui.change.name] : state.who
   return h('form.card.stack.composer', { onsubmit: (e) => { e.preventDefault(); send() } },
-    h(`label${first ? '' : '.hidden'}`, { for: 'ask' }, first ? 'What should we build?' : state.paused?.question ? state.paused.question.question : 'Ask for a change'),
+    !first && h('label.hidden', { for: 'ask' }, state.paused?.question ? state.paused.question.question : 'What’s next?'),
     attachments(attached, (p) => h('button', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => write(draft, attached.filter((x) => x !== p)) }, svg(ICONS.cross, 14))),
-    h('textarea', { id: 'ask', placeholder: first ? hint : !state.paused?.question ? 'Ask for a change' : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
+    h('textarea', { id: 'ask', placeholder: first ? (state.started ? 'Describe a change, or paste an error' : hint) : !state.paused?.question ? 'What’s next?' : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (working()) document.getElementById('send').hidden = !draft.trim() && !attached.length; if (first) readAlong(); if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
       onpaste: (e) => { const files = [...e.clipboardData.files]; if (files.length && !e.clipboardData.getData('text/plain')) { e.preventDefault(); addFiles(files) } }, // copied text can bring a picture of itself along
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!e.repeat) send() } } }),
     h('.tools', {},
       h('input', { id: 'files', type: 'file', multiple: true, hidden: true, onchange: (e) => addFiles([...e.target.files]) }),
       h('button.picker.attach', { type: 'button', id: 'add-files', 'aria-label': 'Add files', title: 'Add files', onclick: () => document.getElementById('files').click() }, svg(ICONS.clip, 20)),
-      picker('agents', faces(by), crew(by)),
-      picker('models', null, by.length > 1 ? LEVELS[state.level] : AGENTS[by[0]].models[state.level].name),
-      h('button.main', { type: 'submit', disabled: busy() }, first ? 'Build it' : 'Send')))
+      first && folder(),
+      whoBuilds(by, first),
+      // While your agents work, Stop is where you'd look for it. Send joins it once you've typed something.
+      !first && working() && h('button.stop', { type: 'button', id: 'stop', 'aria-label': 'Stop', onclick: () => (ui.cancelling ? keepBuilding() : askCancel()) }, svg(ICONS.stop, 14), h('span', {}, 'Stop')),
+      h('button.main', { type: 'submit', id: 'send', disabled: busy() && !working(), hidden: !first && working() && !draft.trim() && !attached.length }, first ? 'Build it' : 'Send')))
 }
 
 // Running times tick on their own, without redrawing the page.
@@ -574,7 +664,7 @@ async function listen() {
 const did = {}
 function lines(list) {
   if (!list?.length) return [h('p.soft', {}, 'Nothing to show yet.')]
-  return list.map((x) => h(`.did${x.step ? '.stage' : ''}`, {}, h('span.time', { 'data-to': '' }, clock(x.at)), h('p', {}, x.step ? stepName(x.step) : x.text, x.code && [' ', h('code', {}, x.code)])))
+  return list.map((x) => h(`.did${x.step ? '.stage' : ''}`, {}, h('span.time', { 'data-to': '' }, clock(x.at)), x.out ? h('pre.out', {}, x.out) : h('p', {}, x.step ? stepName(x.step) : x.text, x.code && [' ', h('code', {}, x.code)])))
 }
 const feed = (n) => h('.feed', { id: `feed-${n}`, tabindex: '0', role: 'region', 'aria-label': `What ${NAMES[n]} is doing` }, lines(did[n]))
 async function follow() {
@@ -594,11 +684,11 @@ async function follow() {
 }
 
 // Stopping one agent only makes sense while another can still give you a result.
-const canStop = (live, n) => !live.added && !['Finished', 'Stopped', 'Not available'].includes(live.steps[n]) && live.names.some((x) => x !== n && !['Stopped', 'Not available'].includes(live.steps[x]))
+const canStop = (live, n) => !live.added && !live.recheck && !['Finished', 'Stopped', 'Not available'].includes(live.steps[n]) && live.names.some((x) => x !== n && !['Stopped', 'Not available'].includes(live.steps[x]))
 function confirmCancel(live) {
-  const done = live.judging ? live.names : live.added ? [] : live.names.filter((n) => live.steps[n] === 'Finished')
-  const text = live.judging ? 'Every version is finished, so you can choose one yourself instead of waiting.' : done.length ? `${list(done)} ${done.length > 1 ? 'have finished, so you can look at those versions' : 'has finished, so you can look at that version'} now.` : 'The work so far will be lost.'
-  return h('.stack.asking', { role: 'group', 'aria-label': 'Stop this build?' }, h('div', {}, h('p', {}, h('b', {}, 'Stop this build?')), h('p.small', {}, text)),
+  const done = live.judging ? live.names : live.added || live.recheck ? [] : live.names.filter((n) => live.steps[n] === 'Finished')
+  const text = live.judging ? 'Every version is finished, so you can choose one yourself instead of waiting.' : done.length ? `${list(done)} ${done.length > 1 ? 'have finished, so you can look at those versions' : 'has finished, so you can look at that version'} now.` : live.recheck ? 'Your versions stay as they are.' : 'The work so far will be lost.'
+  return h('.card.stack.asking', { role: 'group', 'aria-label': 'Stop this build?' }, h('div', {}, h('p', {}, h('b', {}, 'Stop this build?')), h('p.small', {}, text)),
     h('.row', {}, done.length > 0 && button('See what’s finished', async () => { ui.cancelling = false; await act('finish') }, 'main'),
       h(`button${done.length ? '' : '.main'}`, { type: 'button', id: 'keep-building', onclick: keepBuilding }, 'Keep building'), button('Stop it', cancel)))
 }
@@ -624,15 +714,14 @@ function progress(live) {
   const at = (n) => (live.judging ? 5 : Math.max(order.indexOf(live.steps[n]), 0)), all = live.names.length > 1
   return [h('.card.stack', {},
     h('.row', {}, all && stage(live, at),
-      h('div', {}, heading(live.judging ? 'Finding the one that stands out' : all ? 'Your agents are building this' : `${NAMES[live.names[0]]} is working on it`),
+      h('div', {}, heading(live.judging ? 'Finding the one that stands out' : live.recheck ? 'Getting your versions ready' : all ? 'Your agents are building this' : `${NAMES[live.names[0]]} is working on it`),
         h('p.small.soft', {}, live.judgingSince ? [changing(COMPARING, live.judgingSince), ' · ', time(live.judgingSince)] : 'Your project doesn’t change until you choose.'))),
     live.names.map((n) => [h('.lane', {}, who(n, NAMES[n]),
-      h('p', { 'aria-live': 'polite' }, [STEPS[live.steps[n]] ? changing(STEPS[live.steps[n]], (live.started?.[n] ?? Date.now()) - live.names.indexOf(n) * 12_000) : live.steps[n], live.whys?.[n] && `: ${live.whys[n]}`]),
+      h('p', { 'aria-live': 'polite' }, [live.installing?.[n] ? `Installing ${live.installing[n]}` : STEPS[live.steps[n]] ? changing(STEPS[live.steps[n]], (live.started?.[n] ?? Date.now()) - live.names.indexOf(n) * 12_000) : live.steps[n], live.whys?.[n] && `: ${live.whys[n]}`]),
       h('.stages', { 'aria-hidden': 'true' }, !['Stopped', 'Not available'].includes(live.steps[n]) && order.map((_, i) => h(`i${i < at(n) || at(n) >= 4 ? '.done' : i === at(n) ? '.now' : ''}`, i === at(n) ? { style: inStep(1800) } : {}))),
       live.started?.[n] && live.steps[n] !== 'Not available' && time(live.started[n], live.ended[n]),
       live.started?.[n] && live.steps[n] !== 'Not available' && h('button.link', { type: 'button', id: `watch-${n}`, 'aria-expanded': String(ui.watch.includes(n)), 'aria-label': `${ui.watch.includes(n) ? 'Hide' : 'View'} what ${NAMES[n]} is doing`, onclick: () => { toggle('watch', n); follow() } }, ui.watch.includes(n) ? 'Hide' : 'View'),
-      ), ui.watch.includes(n) && live.started?.[n] && [feed(n), canStop(live, n) && h('div', {}, button(`Stop only ${NAMES[n]}`, () => act('stop', { name: n }), 'link'))]]),
-    ui.cancelling ? confirmCancel(live) : h('div', {}, h('button.link', { type: 'button', id: 'cancel', onclick: askCancel }, 'Cancel'))), readyNow(live)]
+      ), ui.watch.includes(n) && live.started?.[n] && [feed(n), canStop(live, n) && h('div', {}, button(`Stop only ${NAMES[n]}`, () => act('stop', { name: n }), 'link'))]])), readyNow(live)]
 }
 
 // What the agents answered.
@@ -659,6 +748,12 @@ function reply(t, latest) {
       h('.row', {}, t.canUndo && button('Undo', () => undo(t.id)), openButton(t, t.used), button('See what changed', () => showCode(t.id, t.used), 'link')), noteFor(`${t.id}/${t.used}`, t, t.used))
   }
   if (t.lost) return h('.card.stack', {}, heading('This builds on a version you took out'), h('p', {}, 'Add the earlier change again to get this one back, or just ask for something new.'))
+  if (o.packages) {
+    const built = finished.filter((n) => v[n].changed), one = built.length === 1, all = new Set(built.flatMap((n) => v[n].packages ?? [])), it = all.size === 1
+    return results(heading('Almost there'), h('p', {}, `${one ? `${NAMES[built[0]]}’s version is` : built.length === 2 ? 'Both versions are' : 'All versions are'} built. To open and ${one ? 'check it' : 'compare them'}, we need to install ${it ? 'one package' : 'a few packages'} first.`),
+      latest && !busy() && [h('div', {}, h('button.main', { type: 'button', id: 'install-compare', onclick: () => { askToNotify(); act('compare', { run: t.id }) } }, `Install ${it ? 'it' : 'them'} and ${one ? 'check' : 'compare'}`)),
+        state.internet !== true && h('p.small.soft', {}, 'This also lets agents access the internet for this project.')])
+  }
   const kinds = {
     best: () => {
       const n = o.winner
@@ -758,10 +853,10 @@ function goTo(run) {
 }
 
 const screens = {
-  home: () => h('.home', {}, h('.hero', {}, title('Describe it once. Get the best result.'), field()), composer(true),
-    h('.under', {}, folder(), state.who.length > 1 && h('p.small.soft', {}, `${list(state.who)} each build it, and you get the best one.`)),
+  home: () => [h('.home', {}, h('h1', { tabindex: '-1' }, h('label', { for: 'ask' }, state.started ? `What’s next for ${projectName()}?` : 'What should we build?')), h('.sit', {}, seats(), composer(true)),
+    h('p.small.soft.line', {}, state.who.length > 1 && 'Each agent gives it their best. You get the one that stands out.'),
     ui.panel && panels[ui.panel]?.(), elsewhere(),
-    state.last && h('.row.between', {}, h('p.small.soft.last', {}, `${NAMES[state.last.name]}’s version is in ${state.last.project}: “${state.last.request.slice(0, 90)}${state.last.request.length > 90 ? '…' : ''}”`), button('Undo it', () => undo(state.last.id)))),
+    state.last && h('.row.between', {}, h('p.small.soft.last', {}, `${NAMES[state.last.name]}’s version is in ${state.last.project}: “${state.last.request.slice(0, 90)}${state.last.request.length > 90 ? '…' : ''}”`), button('Undo it', () => undo(state.last.id)))), seat],
 
   chat() {
     const { live, paused } = state, parts = live && !live.error ? progress(live) : []
@@ -772,7 +867,8 @@ const screens = {
       live && h('section.turn', { id: 't-live' }, asked(live), parts.filter((p) => typeof p !== 'function'),
         live.error && h('.card.stack', {}, heading('It couldn’t start'), h('p', {}, live.error),
           h('.row', {}, button('Try again', () => again(inFull(live), undefined, live.change, sentWith(live)), 'main'), button('Edit the request', () => write(inFull(live), sentWith(live)))))),
-      h('.dock', {}, ui.panel && panels[ui.panel]?.(), elsewhere(),
+      state.next && upNext(),
+      h('.dock', {}, ui.cancelling && working() && confirmCancel(state.live), ui.panel && panels[ui.panel]?.(), elsewhere(),
         startsFrom(), notAdded(), composer(false)),
       ...parts.filter((p) => typeof p === 'function')]
   },
@@ -805,10 +901,12 @@ const screens = {
 
 const svg = (body, size = 18) => new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`, 'image/svg+xml').documentElement
 const ICONS = {
+  stop: '<rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor"/>',
+  pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4"/><path d="m13 7 4 4"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
   clip: '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7l-8.500 8.500a1.700 1.700 0 0 1-2.400-2.400L14.500 7"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
-  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5.5 5 12.5 0 18M12 3c-5 5.5-5 12.5 0 18"/>',
   list: '<path d="M4 6h16M4 12h16M4 18h10"/>',
   bin: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
   terminal: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7 9 3 3-3 3M13 15h4"/>',
@@ -820,18 +918,13 @@ const ICONS = {
 }
 // A button that opens a panel under the request box.
 const faces = (names) => h('span.faces', { 'aria-hidden': 'true' }, names.map((n) => face(n)))
-const picker = (panel, icon, label) => h('button.picker', { type: 'button', 'aria-label': `${{ agents: 'Who builds it', models: 'Model' }[panel]}: ${label}`, 'aria-expanded': String(ui.panel === panel), id: `pick-${panel}`, onclick: () => { ui.panel = ui.panel === panel ? null : panel; draw() } }, icon, h('span', {}, label), svg(ICONS.down, 16))
 
 function top() {
   return [h('.row', {}, chatList().length > 0 && h('button.icon', { type: 'button', id: 'list', title: 'Conversations', 'aria-expanded': String(listShown()), 'aria-controls': 'side', onclick: toggleList }, svg(ICONS.list), h('span', {}, 'Conversations')), h('.logo', {}, svg(ICONS.mark, 26), 'Standout')),
-    h('.row', {}, typeof state.internet === 'boolean' ? h('button.where', { type: 'button', id: 'pick-internet', 'aria-expanded': String(ui.panel === 'internet'), 'aria-label': `${state.project.split('/').pop()}: internet ${state.internet ? 'allowed' : 'off'}. Change`,
-      onclick: () => { ui.panel = ui.panel === 'internet' ? null : 'internet'; draw() } }, svg(ICONS.globe), h('span', {}, `${state.project.split('/').pop()} · Internet ${state.internet ? 'on' : 'off'}`)) : state.screen === 'chat' && h('span.small.soft.where', {}, state.project?.split('/').pop()),
+    h('.row', {}, state.screen === 'chat' && h('span.small.where', {}, state.project?.split('/').pop()),
     state.screen === 'chat' && button('New request', fresh))].filter(Boolean)
 }
 
-const choice = (label, options, current, pick) => h('.levels', { role: 'group', 'aria-label': label }, options.map(([k, name, ...lines]) =>
-  h('button', { type: 'button', 'aria-pressed': String(current === k), onclick: () => pick(k) }, h('b', {}, name), lines.map((l) => h('span.small.soft', {}, l)))))
-const panel = (name, ...content) => h('.card.stack.panel', {}, h('.row.between', {}, h('h2', {}, name), button('Close', closePanel, 'link')), ...content)
 
 const panels = {
   changes: () => state.notAdded?.length > 1 && !state.live && h('.card.changes', {}, h('ol', { 'aria-label': 'Changes not in your project yet' }, state.notAdded.map(({ run, name }) => {
@@ -844,16 +937,9 @@ const panels = {
     if (r?.chosen) { ui.panel = null; draw(); if (r.setUp) say(`Git was set up in ${r.chosen}.`) }
   } }, h('label', { for: 'folder' }, 'Project folder'), h('input', { id: 'folder', placeholder: '~/my-project', required: true, spellcheck: false, autocomplete: 'off' }),
     h('.row', {}, h('button.main', { type: 'submit' }, 'Use this folder'), button('Close', () => { ui.panel = null; draw() }, 'link'))),
-  internet: () => panel('Can agents use the internet for this project?', choice('Internet', [[true, 'Allow', 'They can install packages and look things up. Versions you open can load online content.'], [false, 'Keep offline', 'Nothing goes in or out. Fonts, maps and live data may be missing when you open a version.']], state.internet, setInternet),
-    h('p.small.soft', {}, 'Either way, your other files and private keys stay out of reach.')),
-  models: () => { const by = state.who, one = by.length === 1 && by[0]; return panel(one ? `${NAMES[one]}’s model` : 'Models', choice('Model', Object.entries(LEVELS).map(([k, name]) => [k, name, one ? AGENTS[one].models[k].use : USES[k], by.map((n) => h('span.model', {}, faces([n]), AGENTS[n].models[k].name))]), state.level, (level) => pick('level', { level }))) },
-  // Tick as many as you like. It stays open, so you can tick more than one.
-  agents: () => {
-    const by = ui.change ? [ui.change.name] : state.who
-    return panel('Who builds it', h('.levels', { role: 'group', 'aria-label': 'Who builds it' }, ALL.map((n) => h('button.tickable', { type: 'button', role: 'checkbox', id: `who-${n}`, 'aria-checked': String(by.includes(n)), onclick: () => tickAgent(n, by) },
-      h('b', {}, h('span.box', { 'aria-hidden': 'true' }, by.includes(n) && svg(ICONS.tick, 14)), faces([n]), NAMES[n]), h('span.small.soft', {}, AGENTS[n].models[state.level].name)))),
-      h('p.small.soft', {}, by.length > 1 ? 'Each builds its own version, and you get the best one. Every extra agent uses more of your subscriptions.' : `Only ${NAMES[by[0]]} builds it. Tick another to get the best of several versions.`))
-  },
+  internet: () => h('.card.stack.panel', {}, h('h2', {}, 'Okay to install the packages this needs?'),
+    h('p', {}, 'This also lets agents access the internet. We’ll only ask once for this project.'),
+    h('.row', {}, h('button.main', { type: 'button', id: 'packages-yes', onclick: () => setInternet(true) }, 'Yes'), h('button', { type: 'button', id: 'packages-no', onclick: () => setInternet(false) }, 'Not now'))),
 }
 
 // ---------- Drawing ----------

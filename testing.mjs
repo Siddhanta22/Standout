@@ -18,22 +18,34 @@ export function keptFrom(text) {
   return lines.some(data) ? 'a database' : lines.some((l) => /EPERM|not permitted/i.test(l)) ? 'another program that runs on this computer' : null
 }
 
-// What a finished test command means. `ready` is false if the packages it needs couldn't be installed first.
-export function readTests(r, ready = true, online = true) {
-  const text = `${r.out}\n${r.err}`
+const OFFLINE = /no such host|could ?n[o’']t resolve|could not resolve|getaddrinfo|\bENOTFOUND\b|EAI_AGAIN|network is unreachable|name resolution|dial tcp|failed to (download|fetch)|could not transfer artifact|unable to load the service index/i
+const NOT_THERE = /no required module provides|missing go\.sum entry|no matching package named|can't find crate|could not find .+ in (locally installed|any of the sources)|GemNotFound|vendor\/autoload\.php|NETSDK1004|\bNU1101\b|package \S+ does not exist|unchecked dependencies|no such module '/i
+export const NEEDS_PACKAGES = 'they need packages that aren’t installed yet'
+// What failed because a package isn't there, by name where that's known. Null if it didn't. A part of the project itself that can't be found is a real failure.
+function lacking(text, files) {
+  const own = (name) => /^[./]/.test(name) || files.some((f) => [name.split('.')[0], `${name.split('.')[0]}.py`].includes(f.replace(/^src\//, '').split('/')[0]))
+  const names = [...text.matchAll(/(?:No module named|Cannot find (?:module|package)|cannot load such file --) ?['"]?([^\s'"]+)/gi)].map((m) => m[1])
+  const missing = [...new Set(names.filter((n) => !own(n)).map((n) => n.replace(/[.,:;]+$/, '')))]
+  return OFFLINE.test(text) || NOT_THERE.test(text) || missing.length ? missing : null
+}
+
+// What a finished test command means. `ready` is false if what it needs wasn't installed first. `files` are the project's own.
+export function readTests(r, ready = true, online = true, files = []) {
+  const text = `${r.out}\n${r.err}`, testOutput = text.trim().slice(-1500)
   const unchecked = (why) => ({ test: 'unchecked', testWhy: why })
+  const packages = () => ({ ...unchecked(online ? 'the packages they need couldn’t be installed' : NEEDS_PACKAGES), testOutput, ...(!online && { packages: lacking(text, files) ?? [] }) })
   if (r.timedOut) return unchecked('they took too long')
-  if (r.code === 127) { const tool = missingTool(text); return unchecked(tool ? `${NAMES[tool] ?? tool} isn’t installed` : 'something they need isn’t installed') }
+  if (r.code === 127) { const tool = missingTool(text); if (!ready && (!tool || tool === 'pytest')) return packages(); return unchecked(tool ? `${NAMES[tool] ?? tool} isn’t installed` : 'something they need isn’t installed') }
   if (/unable to locate a java runtime/i.test(text)) return unchecked('Java isn’t installed')
   if (/no such module 'XCTest'/.test(text)) return unchecked('Xcode isn’t installed')
-  if (/No module named '?pytest'?/.test(text)) return unchecked('pytest isn’t installed')
+  if (ready && /No module named '?pytest'?/.test(text)) return unchecked('pytest isn’t installed')
   if (/no tests? (found|ran|to run|collected|files?)|\bran 0 tests|\b0 tests? (ran|executed)/i.test(text) && !/[1-9]\d* (passed|failed)|\bran [1-9]/i.test(text) && !/^(ok|FAIL)\s+\S/m.test(text)) return { test: 'no tests' } // Go names every package without tests, even when others ran
   if (r.ok) return { test: 'passed' }
   const needs = keptFrom(text)
-  if (needs) return { ...unchecked(`they need ${needs}`), testOutput: text.trim().slice(-1500) } // judges still see it, because other tests may have failed too
-  if (!ready) return unchecked('the packages they need couldn’t be installed')
-  if (!online && /no such host|could ?n[o’']t resolve|could not resolve|getaddrinfo|ENOTFOUND|EAI_AGAIN|network is unreachable|name resolution|dial tcp|failed to (download|fetch)|could not transfer artifact|unable to load the service index/i.test(text)) return unchecked('they need packages, and the internet is off')
-  return { test: 'failed', testOutput: text.trim().slice(-1500) }
+  if (needs) return { ...unchecked(`they need ${needs}`), testOutput } // judges still see it, because other tests may have failed too
+  if (!ready && lacking(text, files)) return packages()
+  if (!online && OFFLINE.test(text)) return packages()
+  return { test: 'failed', testOutput }
 }
 
 export const looksTested = (files) => files.some((f) => /(^|[/_.-])(tests?|specs?)([/_.-]|$)|tests?\.\w+$/i.test(f))

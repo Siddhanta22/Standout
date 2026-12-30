@@ -14,14 +14,14 @@ import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { AGENTS, NAMES, agentsOf } from './agents.mjs'
 import { DEMO, changedFiles, git, hasKeys, hash, leaveOut, must, onlyLooks, snapshot } from './files.mjs'
-import { activity, ending } from './activity.mjs'
+import { activity, ending, spoken } from './activity.mjs'
 import { answer, antigravity, conversation, tooEarly } from './antigravity.mjs'
 import { after, awake } from './awake.mjs'
 import { contenders, decide } from './outcome.mjs'
 import { askPrompt, askSchema, readAsk } from './asking.mjs'
 import { inFull, lastWord, readNote, withoutSample } from './conversation.mjs'
 import { findPostgres, needsPostgres, notSetUp, readSettings, settingsPrompt, settingsSchema, startPostgres } from './database.mjs'
-import { CantOpen, PORT_TAKEN, canStart, isPage, openCopy } from './open.mjs'
+import { CantOpen, PORT_TAKEN, TALKATIVE, canStart, installer, isPage, notInstalled, openCopy } from './open.mjs'
 import { FOLDER as FILES, described, toBuild, toCompare, unpackPdfs } from './attached.mjs'
 import { adviceSchema, advicePrompt, callThem, readAdvice } from './advice.mjs'
 import { isPicture } from './app/kinds.js'
@@ -69,7 +69,7 @@ process.on('message', ({ stop: name }) => {
   for (const [child, agent] of running) if (agent === name) stop(child)
 })
 
-function run(cmd, args, { cwd, input = '', limit = TIME_LIMIT, extraEnv = {}, agent, onLine }) {
+function run(cmd, args, { cwd, input = '', limit = TIME_LIMIT, extraEnv = {}, agent, onLine, onText }) {
   if (stopped.has(agent)) return Promise.resolve({ ok: false, out: '', err: '', timedOut: false })
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { cwd, env: { ...env, ...extraEnv }, detached: true })
@@ -81,12 +81,13 @@ function run(cmd, args, { cwd, input = '', limit = TIME_LIMIT, extraEnv = {}, ag
     let line = ''
     child.stdout.on('data', (d) => {
       out += d
+      onText?.(d)
       if (!onLine) return
       const lines = (line + d).split('\n')
       line = lines.pop()
       lines.forEach(onLine)
     })
-    child.stderr.on('data', (d) => (err += d))
+    child.stderr.on('data', (d) => { err += d; onText?.(d) })
     child.on('error', (e) => { err += e.message; done(1) })
     child.on('close', (code) => { stop(child); done(code) }) // also ends anything it left behind
     child.stdin.on('error', () => {})
@@ -237,10 +238,26 @@ function build(name, bin, copy, prompt, limit, shots = []) {
   return start('build', name, bin, { copy: real, downloads, pictures: shots }, { cwd: copy, input: prompt, limit, agent: name, onLine, ...more })
 }
 
+// Tells the page about an install while it happens. `agent` is whose version it's for.
+const installing = (agent) => ({ names, text, done }) => {
+  if (names) tell({ by: agent, did: { text: `Installing ${spoken(names)}`, code: '', installing: spoken(names) } })
+  else if (done) tell({ by: agent, did: { text: '', code: '', installed: true } })
+  else if (text.trim()) tell({ by: agent, did: { text: '', code: '', out: text.trim().slice(-3000) } })
+}
+// Installs what a version lists but the agent didn't install, in the spare copy it's checked in.
+async function installIn(copy, agent) {
+  const names = online && agent ? notInstalled(copy) : []
+  if (!names.length) return
+  const { command, args } = installer(copy), say = installing(agent)
+  say({ names })
+  await run(...sandboxed(copy, PRIVATE, [command, ...args, ...(command === 'npm' ? TALKATIVE : [])], { internet: true, block: process.env.STANDOUT_PORT, apart: true }), { cwd: copy, limit: 300_000, agent, extraEnv: caches(cache), onText: (text) => say({ text }) })
+  say({ done: true })
+}
+
 // Some projects insist on one port, which the other version may be using right now. So wait a while for it.
 async function openFor(agent, copy, db) {
   for (const until = Date.now() + 120_000; ;) {
-    try { return await openCopy(copy, { internet: online, apart: true, db, block: Number(process.env.STANDOUT_PORT) || undefined, limit: 60_000, signal: quit[agent].signal }) } catch (e) {
+    try { return await openCopy(copy, { internet: online, apart: true, db, block: Number(process.env.STANDOUT_PORT) || undefined, limit: 60_000, signal: quit[agent].signal, onInstall: installing(agent) }) } catch (e) {
       if (e.message !== PORT_TAKEN || Date.now() > until || stopped.has(agent)) throw e
       tell({ portTaken: true }) // maybe by a version you opened
       await new Promise((r) => setTimeout(r, 2000))
@@ -310,7 +327,7 @@ async function quick(name, bin, prompt, schema, dir, limit = 60_000) {
 
 // What to try, decided once from the request alone and the same for every version.
 async function makePlan(names, bins, copy, request, runDir) {
-  const file = path.join(runDir, 'plan.json'), earlier = job?.resume ?? job?.also, old = earlier && path.join(earlierRun(earlier), 'plan.json')
+  const file = path.join(runDir, 'plan.json'), earlier = job?.resume ?? job?.also ?? job?.recheck, old = earlier && path.join(earlierRun(earlier), 'plan.json')
   if (old && fs.existsSync(old)) fs.copyFileSync(old, file)
   else {
     let answer = null
@@ -411,6 +428,7 @@ process.on('exit', () => cache && fs.rmSync(cache, { recursive: true, force: tru
 async function check(copy, agent, how, tests = true) {
   const scripts = scriptsIn(copy)
   cache ??= fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-cache-${process.pid}-`))
+  await installIn(copy, agent)
   let db = null
   const go = (...command) => run(...sandboxed(copy, PRIVATE, command, { localhost: true, internet: online, block: process.env.STANDOUT_PORT, apart: true, mine: db ? [db.port] : [] }), { // it runs code the agents wrote
     cwd: copy, limit: JUDGE_TIME_LIMIT, agent, extraEnv: { ...caches(cache), ...db?.env } })
@@ -423,7 +441,7 @@ async function check(copy, agent, how, tests = true) {
   }
   const missingFrom = (r) => (r.ok ? null : keptFrom(r.out + r.err) ?? (db && notSetUp(r.out + r.err) ? 'a database that is set up' : null))
   const tested = async (command, ready) => {
-    const r = await withDatabase(...command), result = readTests(r, ready, online), needs = missingFrom(r)
+    const r = await withDatabase(...command), result = readTests(r, ready, online, ready ? [] : filesIn(copy)), needs = missingFrom(r)
     return result.test === 'failed' && needs ? { ...result, test: 'unchecked', testWhy: `they need ${needs}` } : result
   }
   const results = {}
@@ -546,13 +564,13 @@ function startingPoint(project, runDir, dest) {
     for (const f of ['start.json', 'carried.json']) optional(path.join(earlier, f), path.join(runDir, f))
     return
   }
-  const id = job?.also ?? job?.from?.run
+  const same = job?.also ?? job?.recheck, id = same ?? job?.from?.run
   if (!id) return fs.writeFileSync(path.join(runDir, 'start.json'), JSON.stringify(copyProject(project, dest)))
   const earlier = earlierRun(id), { copies } = readJson(earlier, 'result.json')
-  copyFolder(job.also ? copies.before : copies[job.from.name], dest)
+  copyFolder(same ? copies.before : copies[job.from.name], dest)
   fs.copyFileSync(path.join(earlier, 'start.json'), path.join(runDir, 'start.json')) // still what the real project looked like
   optional(path.join(earlier, 'carried.json'), path.join(runDir, 'carried.json'))
-  if (job.also) return
+  if (same) return
   const files = [...(fs.existsSync(path.join(runDir, 'carried.json')) ? Object.keys(readJson(runDir, 'carried.json')) : []),
     ...changedFiles(path.join(earlier, `${job.from.name}.git`), copies[job.from.name]).map((f) => f.path)]
   fs.writeFileSync(path.join(runDir, 'carried.json'), JSON.stringify(Object.fromEntries(files.map((f) => [f, hash(path.join(dest, f))]))))
@@ -560,22 +578,24 @@ function startingPoint(project, runDir, dest) {
 
 // A finished version is written down right away, so it can be used early and outlives an interruption.
 const keep = (runDir, name, copy, result) => fs.writeFileSync(path.join(runDir, `ready-${name}.json`), JSON.stringify({ copy, result }))
-function keptIn(earlier, name) {
-  try { return readJson(earlier, `ready-${name}.json`) } catch {}
+function keptIn(earlier, name, all = false) {
+  if (!all) try { return readJson(earlier, `ready-${name}.json`) } catch {}
   try { const { copies, results } = readJson(earlier, 'result.json'); return { copy: copies[name], result: results[name] } } catch { return null } // saved before versions were written down
 }
 
 // When a second agent tries the same request, or an interrupted build goes on, what was finished is kept as it is.
+// Versions that waited for packages are kept too, but checked again: that gives 'check'.
 function reuse(name, runDir, dest, results) {
-  const [earlier, old] = [job.resume, job.also].filter(Boolean).map((id) => [earlierRun(id), keptIn(earlierRun(id), name)]).find(([, x]) => x?.result && !x.result.failed) ?? []
-  if (!old) return false
-  copyFolder(old.copy, dest)
-  copyFolder(path.join(earlier, `${name}.git`), path.join(runDir, `${name}.git`))
+  const [earlier, old] = [job.resume, job.also].filter(Boolean).map((id) => [earlierRun(id), keptIn(earlierRun(id), name)]).find(([, x]) => x?.result && !x.result.failed) ?? (job.recheck ? [earlierRun(job.recheck), keptIn(earlierRun(job.recheck), name, true)] : [])
+  if (!old) return null
+  if (old.copy && fs.existsSync(old.copy)) copyFolder(old.copy, dest)
+  if (fs.existsSync(path.join(earlier, `${name}.git`))) copyFolder(path.join(earlier, `${name}.git`), path.join(runDir, `${name}.git`))
   const shots = old.result.shots.map((f) => path.join(runDir, 'screens', path.basename(f)))
   old.result.shots.forEach((f, i) => { fs.mkdirSync(path.dirname(shots[i]), { recursive: true }); fs.copyFileSync(f, shots[i]) })
   results[name] = { ...old.result, shots }
+  if (earlier === (job.recheck && earlierRun(job.recheck))) return results[name].failed ? 'done' : 'check'
   keep(runDir, name, dest, results[name])
-  return true
+  return 'done'
 }
 
 const EMPTY = (name) => ({ diff: '', note: '', model: `${modelOf(name)}, ${EFFORT}`, minutes: '', checks: {}, shots: [], files: 0 })
@@ -609,10 +629,15 @@ async function main() {
     tidy(name)
   }
   process.on('exit', () => Object.keys(folders).forEach((name) => { try { tidy(name) } catch {} }))
+  const again = new Set() // versions that only have to be checked again
   for (const name of ['before', ...names]) {
+    let kept
     copies[name] = path.join(runDir, randomBytes(4).toString('hex')) // a random name gives nothing away
     if (name === 'before') startingPoint(project, runDir, copies.before)
-    else if ((job?.also || job?.resume) && reuse(name, runDir, copies[name], results)) step(name, 'Finished')
+    else if ((job?.also || job?.resume || job?.recheck) && (kept = reuse(name, runDir, copies[name], results))) {
+      if (kept === 'check') again.add(name)
+      else step(name, results[name].unavailable ? 'Not available' : results[name].failed ? 'Stopped' : 'Finished', results[name].failed)
+    }
     else if (!bins[name]) { // the others carry on
       delete copies[name]
       results[name] = { ...EMPTY(name), failed: 'it isn’t installed', unavailable: true }
@@ -647,6 +672,20 @@ async function main() {
     copyFolder(copies.before, spare)
     beforeChecks = planned.then((plan) => check(spare, undefined, plan)).finally(() => tidy('spare'))
   }
+  const checkVersion = async (name) => {
+    const { diff, note, demo } = results[name], gitDir = path.join(runDir, `${name}.git`)
+    looks[name] = onlyLooks(changedFiles(gitDir, copies[name]).map((f) => f.path))
+    step(name, 'Checking that it works')
+    const [{ packages, ...checks }, tryResult] = await Promise.all([checkCopy(name, await planned, !looks[name]), diff ? tryOut(name, copies[name], await planned, { bins, project, request, note, demo, runDir, original: copies.before, testers }) : null])
+    // What it can't be opened or tested without, when nothing may be installed.
+    const lacks = !online && diff && (canStart(copies[name]) || scriptsIn(copies[name]).build || scriptsIn(copies[name]).test) ? notInstalled(copies[name]) : []
+    Object.assign(results[name], { checks, packages: lacks.length ? lacks : diff && packages ? packages : null, ...tryResult })
+  }
+  await Promise.all([...again].map(async (name) => {
+    try { await checkVersion(name) } catch (e) { console.log(`  (couldn't check ${NAMES[name]}'s version again: ${e.message})`) }
+    keep(runDir, name, copies[name], results[name])
+    step(name, 'Finished')
+  }))
   await Promise.all(names.filter((n) => !results[n]).map(async (name) => {
     const started = awake()
     step(name, 'Building')
@@ -662,10 +701,7 @@ async function main() {
       results[name] = { failed, unavailable: !!failed && !stopped.has(name) && !r.timedOut && UNAVAILABLE.test(failed), diff, note, start, demo, model: `${modelOf(name)}, ${EFFORT}`, minutes, checks: {}, shots: [], files: failed ? 0 : changedFiles(gitDir, copies[name]).length }
       if (!failed) {
         git(gitDir, copies[name], 'commit', '-qm', 'finished', '--allow-empty', '--no-verify')
-        looks[name] = onlyLooks(changedFiles(gitDir, copies[name]).map((f) => f.path))
-        step(name, 'Checking that it works')
-        const [checks, tryResult] = await Promise.all([checkCopy(name, await planned, !looks[name]), diff ? tryOut(name, copies[name], await planned, { bins, project, request, note, demo, runDir, original: copies.before, testers }) : null])
-        Object.assign(results[name], { checks, ...tryResult })
+        await checkVersion(name)
       }
     } catch (e) { // one agent's trouble must not cost you the others' work
       results[name] = { ...EMPTY(name), failed: `something went wrong: ${e.message.slice(0, 300)}` }
@@ -709,7 +745,7 @@ async function main() {
     tell({ judging: true })
     save({ advice: await advise(finished.filter((n) => bins[n]), bins, request, results, before, known, {}, copies, runDir) })
     report(known, {})
-  } else if (known.kind !== 'unjudged' || known.unopened) { // nothing to judge, so nobody waits for it
+  } else if (known.kind !== 'unjudged' || known.unopened || known.packages) { // nothing to judge, so nobody waits for it
     save({})
     report(known, {})
   } else if (contenders(results, before).some((n) => results[n].diff.length > MAX_DIFF)) {
