@@ -139,6 +139,14 @@ export function sweep() {
 export const lockedAway = (copy) => [fs.realpathSync(os.homedir()), '/Volumes', ...(SYSTEM === 'mac' ? [...list('/Users').filter((p) => p !== SHARED_ROOT), ...list(SHARED_ROOT)] : [])]
   .filter((p, i, all) => all.indexOf(p) === i && !(p.startsWith(`${SHARED_ROOT}/`) && `${copy}/`.startsWith(`${p}/`)))
 
+// Folders like these can also be made later, by another build. As patterns, for a lock that lets a pattern win from everything else:
+// every name that differs from this copy's own somewhere.
+export function lockedLater(copy) {
+  if (SYSTEM !== 'mac') return []
+  const start = path.join(SHARED_ROOT, '.standout-'), own = copy.startsWith(start) ? copy.slice(start.length).split('/')[0] : ''
+  return own ? [...own].map((c, i) => `${start}${own.slice(0, i)}[!${c}]*/**`) : [`${start}*/**`]
+}
+
 // Databases, wherever they are. A password written in the code would open them.
 export const DATABASES = [1433, 1521, 3306, 5432, 5984, 6379, 6380, 6543, 7687, 9042, 26257, 27017, 27018, 27019, 33060]
 // The ports of everything running on this computer right now, also what other users of it started.
@@ -159,7 +167,7 @@ export function sandboxed(copy, hidden, command, { localhost = false, internet =
     return ['/usr/bin/sandbox-exec', ['-p', `(version 1)(allow default)
     (deny file-write*)
     (allow file-write* ${[copy, ...also, os.tmpdir()].map((p) => `(subpath ${q(real(p))})`).join(' ')} (subpath "/dev"))
-    (deny file-read* ${[...lockedAway(real(copy)), ...hidden].map((p) => `(subpath ${q(p)})`).join(' ')})
+    (deny file-read* ${[...lockedAway(real(copy)), ...hidden].map((p) => `(subpath ${q(p)})`).join(' ')} (regex #"^${SHARED_ROOT}/\\.standout-"))
     (allow file-read-metadata (subpath "/Users") (subpath ${q(home)}))
     (allow file-read* ${[copy, ...also, ...tools].map((p) => `(subpath ${q(real(p))})`).join(' ')})
     ${internet ? '' : '(deny network*)'}

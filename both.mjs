@@ -30,7 +30,7 @@ import { screenshots } from './screenshots.mjs'
 import { caches, keptFrom, looksTested, readHow, readTests, testsPrompt, testsSchema } from './testing.mjs'
 import { filesIn, needsSetting, overview, planPrompt, planSchema, readPlan, tryAll, tryPrompt } from './trying.mjs'
 import { ranOut, readUsage } from './usage.mjs'
-import { SYSTEM, cleanEnv, copyFolder, findAgent, lockedAway, missing, sandboxed, sweep, toolsIn, workFolder } from './system.mjs'
+import { SYSTEM, cleanEnv, copyFolder, findAgent, lockedAway, lockedLater, missing, sandboxed, sweep, toolsIn, workFolder } from './system.mjs'
 
 const JUDGE_TIME_LIMIT = 5 * 60_000
 const ADVICE_TIME_LIMIT = 2 * 60_000
@@ -201,7 +201,7 @@ const claudeSettings = (downloads) => JSON.stringify({
 const claudeArgs = ['-p', '--safe-mode', '--strict-mcp-config', '--no-session-persistence']
 const codexArgs = ['exec', '--ignore-user-config', '--ignore-rules', '--ephemeral', '--skip-git-repo-check', '-c', 'approval_policy="never"']
 const codexLimits = (copy, downloads, net = online) => {
-  const q = JSON.stringify, places = { ':root': 'read', ...Object.fromEntries(lockedAway(copy).map((p) => [p, 'deny'])), ...Object.fromEntries(toolsIn().map((p) => [p, 'read'])), [copy]: 'write', [downloads]: 'write', ':tmpdir': 'write' }
+  const q = JSON.stringify, places = { ':root': 'read', ...Object.fromEntries([...lockedAway(copy), ...lockedLater(copy)].map((p) => [p, 'deny'])), ...Object.fromEntries(toolsIn().map((p) => [p, 'read'])), [copy]: 'write', [downloads]: 'write', ':tmpdir': 'write' }
   return ['default_permissions="own"', `permissions.own.filesystem={${Object.entries(places).map(([p, may]) => `${q(p)}=${q(may)}`).join(', ')}}`, `permissions.own.network={enabled=${net}}`,
     ...(net ? ['features.network_proxy=true', 'permissions.own.network.domains={"*"="allow"}'] : [])].flatMap((c) => ['-c', c])
 }

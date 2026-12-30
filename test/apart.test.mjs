@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { openCopy } from '../open.mjs'
-import { SYSTEM, sandboxed } from '../system.mjs'
+import { SYSTEM, lockedLater, sandboxed, workFolder } from '../system.mjs'
 import { keptFrom, readTests } from '../testing.mjs'
 
 const folder = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'standout-apart-')))
@@ -26,6 +26,21 @@ test('checks can’t reach what already runs on this computer, but can use what 
     assert.equal(await run({}), 'reached reached reached reached')
     for (const internet of [true, false]) assert.equal(await run({ apart: true, internet }), 'EPERM EPERM EPERM reached')
   } finally { yours.forEach((s) => s.close()); fs.rmSync(dir, { recursive: true }) }
+})
+
+test('work on one project can’t read a folder another build makes later', { skip: SYSTEM !== 'mac' || !fs.existsSync('/Users/Shared') }, async () => {
+  const mine = workFolder(os.tmpdir()), copy = path.join(mine, 'copy')
+  fs.mkdirSync(copy); fs.writeFileSync(path.join(copy, 'a.txt'), 'mine')
+  const [cmd, args] = sandboxed(copy, [], ['/bin/sh', '-c', 'cat a.txt; read later; cat "$later" 2>&1'])
+  const child = spawn(cmd, args, { cwd: copy }), other = workFolder(os.tmpdir()), theirs = path.join(other, 'b.txt')
+  let out = ''; child.stdout.on('data', (d) => (out += d))
+  fs.writeFileSync(theirs, 'theirs'); child.stdin.end(`${theirs}\n`)
+  await new Promise((ok) => child.on('close', ok))
+  const locks = (file) => lockedLater(copy).some((p) => path.matchesGlob(file, p.replaceAll('[!', '[^')))
+  try {
+    assert.match(out, /^mine/); assert.doesNotMatch(out, /theirs$/); assert.match(out, /not permitted/)
+    assert.deepEqual([locks(path.join(copy, 'a.txt')), locks(theirs)], [false, true])
+  } finally { for (const dir of [mine, other]) fs.rmSync(dir, { recursive: true }) }
 })
 
 test('needing a database is not a failure', () => {
