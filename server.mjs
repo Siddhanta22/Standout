@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { ALL, agentsOf, forPage } from './agents.mjs'
-import { base, lostBase, remember, readNote } from './conversation.mjs'
+import { base, cameWith, lostBase, notAdded, readNote, remember } from './conversation.mjs'
 import { contenders, decide, points } from './outcome.mjs'
 import { alongside, changedFiles, fileDiff, hasKeys, undo, useVersion } from './files.mjs'
 import { CantOpen, PORT_TAKEN, TYPES, canStart, installer, isPage, newPackages, openCopy } from './open.mjs'
@@ -58,7 +58,7 @@ function readRun(id) {
       request: r.request, project: r.project, copies: r.copies, outcome: r.outcome.winner && !r.results[r.outcome.winner].diff ? { ...r.outcome, unchanged: true } : r.outcome, points: Object.fromEntries(Object.keys(results).map((n) => [n, points(r.verdicts, n, contenders(r.results, r.before))])), results, at: startedAt(id) })
   }
   const used = readJson(path.join(dirOf(id), 'restore.json'))?.name ?? null, choice = readJson(path.join(dirOf(id), 'choice.json'))
-  return { ...cache.get(id), used, undone: !used && !!choice, skipped: used ? choice?.skipped ?? [] : [] }
+  return { ...cache.get(id), used, undone: used ? null : choice?.used ?? null, skipped: used ? choice?.skipped ?? [] : [] }
 }
 const allRuns = () => fs.readdirSync(RUNS).filter((id) => /^\d{4}-/.test(id)).sort().map(readRun).filter(Boolean)
 const turnsOf = (chat) => (chat ? allRuns().filter((t) => t.chat === chat) : [])
@@ -185,7 +185,7 @@ function resume(id) {
   const cut = pausedIn(settings.chat)
   if (!cut || cut.id !== id) throw new Problem('That build can’t be resumed any more.', 409)
   if (cut.question) return answer(id, '')
-  if (cut.lost) throw new Problem('This builds on a version you’ve since undone. Use that one again first.', 409)
+  if (cut.lost) throw new Problem('This builds on a change you’ve since undone. Add that one again first.', 409)
   const { job } = cut, begun = fs.existsSync(path.join(dirOf(id), 'begun.json'))
   start({ request: job.request, asked: job.asked, project: job.project, files: sameAs(id, job.files), change: job.change, who: job.who, ticked: job.ticked, from: job.from, also: job.also, added: job.added, memory: job.memory, on: job.on, level: job.level,
     internet: !!job.internet && allowed(job.project) !== false, resume: begun ? id : job.resume ?? null, done: begun ? cut.kept : [] })
@@ -294,7 +294,7 @@ async function use(id, name, force) {
   idle(t.project)
   if (t.used) throw new Problem('A version is already in your project. Undo it first.', 409)
   if (!fs.existsSync(t.project)) throw new Problem('The project folder has moved or was deleted.')
-  if (lostBase(t, turnsOf(t.chat))) throw new Problem('This version builds on an earlier one that you’ve since undone. Use that one first.', 409)
+  if (lostBase(t, turnsOf(t.chat))) throw new Problem('This version builds on a change you’ve since undone. Add that one again first.', 409)
   const done = useVersion(t.project, dirOf(id), name, copy, { force })
   if (done.conflicts.length) return done
   save({ applied: [...(settings.applied ?? []).filter((dir) => dir !== dirOf(id)), dirOf(id)] })
@@ -370,8 +370,9 @@ function deleteChat(id) {
 // One version as the page shows it.
 const version = (id, n, copy, { diff, shot, note, ...v }) => ({ ...v, note: readNote(note).said, start: v.start ?? readNote(note).start, changed: diff, shot: shot ? `/api/shot/${id}/${n}` : null, page: !v.failed && (isPage(copy) || canStart(copy)) })
 function show(t, turns, undoable) {
+  const user = turns.find((x) => cameWith(x, turns).some((y) => y.run === t.id))
   const versions = Object.fromEntries(Object.entries(t.results).map(([n, v]) => [n, { ...version(t.id, n, t.copies[n], v), points: t.points[n] }]))
-  return { id: t.id, request: t.request, files: t.files, asked: t.asked, added: t.added, versions, outcome: t.outcome, used: t.used, undone: t.undone, skipped: t.skipped,
+  return { id: t.id, request: t.request, files: t.files, asked: t.asked, added: t.added, versions, outcome: t.outcome, used: t.used, undone: t.undone, cameWith: cameWith(t, turns), inProject: t.used ?? (user ? cameWith(user, turns).find((y) => y.run === t.id).name : null), skipped: t.skipped,
     canUndo: !!t.used && canUndo(t, undoable), needs: t.used && canUndo(t, undoable) ? needs(t) : [], continued: turns.find((x) => x.from?.run === t.id)?.from.name ?? null, compared: turns.find((x) => x.also === t.id)?.added ?? null, includes: !!t.from, lost: !t.used && lostBase(t, turns) }
 }
 
@@ -385,7 +386,7 @@ function state() {
     return { ...common, chat: null, screen: 'home', last: last ? { id: last.id, request: last.request, name: last.used, project: path.basename(last.project) } : null }
   }
   const undoable = applied(), { from, choose } = base(turns)
-  return { ...common, screen: 'chat', from: from?.name ?? null, choose: choose ?? null, turns: turns.map((t) => show(t, turns, undoable)),
+  return { ...common, screen: 'chat', from: from?.name ?? null, choose: choose ?? null, notAdded: notAdded(turns), turns: turns.map((t) => show(t, turns, undoable)),
     paused: paused && { id: paused.id, request: paused.job.request, files: paused.job.files ?? [], asked: paused.job.asked ?? null, question: paused.question, added: paused.job.added ?? null, names: paused.names, kept: paused.kept, lost: paused.lost },
     live: here && { id: here.id, versions: Object.fromEntries(here.names.filter(early).map((n) => [n, version(here.id, n, here.ready[n].copy, brief(here.ready[n].result))])), whys: here.whys, closed: here.closed, request: here.request, files: here.files, asked: here.asked, change: here.change, added: here.added, names: here.names, steps: here.steps, judging: here.judging, error: here.error, started: here.started, ended: here.ended, judgingSince: here.judgingSince } }
 }

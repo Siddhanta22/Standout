@@ -14,9 +14,9 @@ It runs on your own computer, in your browser. This is an early prototype.
 4. A version that fails something another one does can't win. The agents then judge what's left, without being told who made which.
 5. The version most judges choose is the **Best result**. One judge then reads all the reviews and writes why it's the best, and why not the others. It can't change who won. If there's a tie, it says which one suits what instead. If there's no real difference, it says so and gives you the smaller change.
 6. Under **Go on with**, every version sits side by side: open one to try it, or see what changed, in words and in code. Your next message goes on from the one that's picked, which is the best result unless you pick another. When there's no clear best, you pick.
-7. Choose **Use this** to put a version in your project. You then see what's needed to get started, such as the command that runs it.
+7. Above the message box you see how many changes aren't in your project yet. **Add to my project** puts them all in. You then see what's needed to get started, such as the command that runs it.
 
-You don't have to wait for every agent: a finished version can be opened or used while the others still build. If one agent isn't available, the others carry on. If a build is cut off, such as by a restart, it waits for you to press **Resume**, and what was finished is kept.
+You don't have to wait for every agent: a finished version can be opened or added while the others still build. If one agent isn't available, the others carry on. If a build is cut off, such as by a restart, it waits for you to press **Resume**, and what was finished is kept.
 
 You can also choose which agents build, or just one, and ask for changes in the same conversation.
 
@@ -48,7 +48,7 @@ Claude and Codex build unless you choose otherwise, and Antigravity joins when y
 
 ## Your files
 
-- **Your project changes only when you say so.** That means **Use this**, **Undo** or **Install it**. If you edited the same files in the meantime, Standout warns you first.
+- **Your project changes only when you say so.** That means **Add to my project**, **Undo** or **Install it**. If you edited the same files in the meantime, Standout warns you first.
 - **Undo** puts the files back the way they were. You make your own commits.
 - **Private keys stay out.** Files such as `.env` are never copied for the agents, and can't be added to a request.
 - **Agents are kept inside their copies.** The rest of your home folder is blocked while they work.

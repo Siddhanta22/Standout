@@ -130,7 +130,7 @@ function putFiles(copy) {
   return fs.readdirSync(dir).filter(isPicture).map((f) => path.join(dir, f))
 }
 
-// Shown to the person after Use this, so they aren't left guessing.
+// Shown to the person after a version is in their project, so they aren't left guessing.
 const GET_STARTED = `
 If the person has to do or know something before they can use the result, end your final message with a line that says only "To get started:" and then 1 to 5 short bullets in plain words: the command that starts it, any sign-in you made up and where it is kept, any key or setting they must add. Otherwise leave that line out.`
 

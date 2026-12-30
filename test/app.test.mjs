@@ -100,6 +100,30 @@ test('typing goes on from the best result, and with no clear best your message w
   } finally { await browser.close() }
 })
 
+test('the line above the message box counts what isn’t in your project, and adds it all at once', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app()
+  await t.post('internet', { allow: false })
+  await t.build('do it')
+  await t.build('SECOND')
+  const browser = await openBrowser({ internet: true }), on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const line = () => on(`return document.querySelector('.waiting span')?.textContent ?? null`)
+  const until = async (want) => { for (let i = 0; i < 100; i++) { if (await line() === want) return; await new Promise((r) => setTimeout(r, 100)) } throw new Error(await line()) }
+  try {
+    await browser.go(t.url)
+    await until('2 changes not in your project yet')
+    await on(`document.getElementById('pick-changes').click()`)
+    assert.deepEqual(await on(`return [...document.querySelectorAll('.changes li')].map((x) => [...x.children].map((y) => y.textContent))`), [['do it', 'Claude', 'Best result'], ['SECOND', 'Claude', 'Best result']])
+    assert.equal(t.read('made.txt'), null)
+    await on(`document.getElementById('add-all').click()`)
+    await until(null)
+    assert.deepEqual([t.read('made.txt'), t.read('second.txt')], ['<b>by claude</b>\n', 'second by claude\n'])
+    assert.match(await on(`return document.querySelector('.turn:last-of-type').textContent`), /Both changes are in your project/)
+    await on(`[...document.querySelectorAll('button')].find((b) => b.textContent === 'Undo').click()`)
+    await until('2 changes not in your project yet')
+    assert.deepEqual([t.read('made.txt'), t.read('second.txt')], [null, null])
+  } finally { await browser.close() }
+})
+
 test('one judge writes the advice, without knowing whose version is whose', async () => {
   const t = await app(), advised = () => fs.readFileSync(path.join(t.home, 'advised'), 'utf8').trim().split('\n')
   let s = await t.build('COUNT')

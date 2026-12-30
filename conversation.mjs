@@ -12,10 +12,10 @@ export const lostBase = (t, turns) => t.on.some((id) => !turns.find((x) => x.id 
 // `choose` means there is more than one version, and only the person can say which one to go on with.
 export function base(turns) {
   for (const t of turns.toReversed()) {
-    if (t.used || t.undone) return {}
+    if (t.used) return {}
     if (lostBase(t, turns) || t.outcome.stopped) continue // you stopped it, so you're back where you were
     if (!finished(t).length) { // nothing came of it, so you're still on the version it started from
-      if (t.from) return { from: t.from }
+      if (t.from && !turns.find((x) => x.id === t.from.run)?.used) return { from: t.from }
       continue
     }
     const names = finished(t), suggested = names.includes(t.outcome.winner) ? t.outcome.winner : null
@@ -24,6 +24,20 @@ export function base(turns) {
   }
   return {}
 }
+
+// A version and the ones it was built on, oldest first, back to what the project had by then.
+function chain(at, turns) {
+  const list = []
+  for (let t; at && (t = turns.find((x) => x.id === at.run)) && !t.used; at = t.from) list.unshift(at)
+  return list
+}
+// Changes that aren't in the project yet, as { run, name }. The newest has no name while only the person can pick one.
+export function notAdded(turns) {
+  const { from, choose } = base(turns)
+  return chain(from ?? (choose && { run: choose.run, name: null }), turns)
+}
+// The earlier changes that came along with a version in the project.
+export const cameWith = (t, turns) => (t.used ? chain(t.from, turns) : [])
 
 // What someone asked for, with what they answered when Standout asked back.
 export const inFull = ({ request, asked }) => (asked ? `${request}\n\nWhen asked “${asked.question}”, they answered: ${asked.answer}` : request)
