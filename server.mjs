@@ -17,6 +17,7 @@ import { needsSetting } from './trying.mjs'
 import { BODY_LIMIT, readFiles, saveFiles } from './attached.mjs'
 import { mightBeVague } from './asking.mjs'
 import { isPicture } from './app/kinds.js'
+import { canOpen, spareCopy } from './reading.mjs'
 import { editor, findAgent, folderWindows, fromWindow, holdsHome, missing, signInScript, tooWide } from './system.mjs'
 
 const HERE = import.meta.dirname
@@ -41,7 +42,7 @@ const dirOf = (id) => path.join(RUNS, id)
 // What the page needs to know about one version.
 // What a version said when it couldn't start, for the agent that has to fix it.
 const crashOf = (v) => { const t = v.tried?.find((x) => x.what === 'It opens' && x.worked === 'no'); return t && t.saw.replace(/^It couldn’t start\.\s*/, '') }
-const brief = (v) => ({ failed: v.failed, crash: crashOf(v), unavailable: !!v.unavailable, diff: !!v.diff, note: v.said ?? v.note, start: v.start, model: v.model, minutes: v.minutes, files: v.files, packages: v.packages ?? null, build: v.checks.build, test: v.checks.test, testWhy: v.checks.testWhy, buildWhy: v.checks.buildWhy, shot: v.shots?.length ? (v.shots.some((f) => f.endsWith('-used.png')) ? 'used' : 'desktop') : null, tried: v.tried ?? [] })
+const brief = (v) => ({ failed: v.failed, crash: crashOf(v), unavailable: !!v.unavailable, diff: !!v.diff, note: v.said ?? v.note, start: v.start, model: v.model, minutes: v.minutes, files: v.files, packages: v.packages ?? null, build: v.checks.build, test: v.checks.test, testWhy: v.checks.testWhy, buildWhy: v.checks.buildWhy, file: v.file ?? null, made: v.made ?? [], shot: v.file ? (v.file.picture ? 'file' : null) : v.shots?.length ? (v.shots.some((f) => f.endsWith('-used.png')) ? 'used' : 'desktop') : null, tried: v.tried ?? [] })
 
 // A finished request never changes, so the big file is read once. What was used or undone is read every time.
 const cache = new Map()
@@ -458,7 +459,7 @@ function deleteChat(id) {
 }
 
 // One version as the page shows it.
-const version = (id, n, copy, { diff, shot, note, ...v }) => ({ ...v, note: readNote(note).said, start: v.start ?? readNote(note).start, changed: diff, shot: shot ? `/api/shot/${id}/${n}` : null, page: !v.failed && (isPage(copy) || canStart(copy)) })
+const version = (id, n, copy, { diff, shot, note, made, file, ...v }) => ({ ...v, file: file && { name: file.name, more: file.more }, note: readNote(note).said, start: v.start ?? readNote(note).start, changed: diff, shot: shot ? `/api/shot/${id}/${n}` : null, page: !v.failed && !file && (isPage(copy) || canStart(copy)) })
 function show(t, turns, undoable) {
   const user = turns.find((x) => cameWith(x, turns).some((y) => y.run === t.id))
   const versions = Object.fromEntries(Object.entries(t.results).map(([n, v]) => [n, { ...version(t.id, n, t.copies[n], v), points: t.points[n] }]))
@@ -596,6 +597,17 @@ const openEditor = (id, name) => new Promise((resolve, reject) => {
   execFile(...editor(folder), (e) => (e ? reject(new Problem('VS Code didn’t open. Is it installed?')) : resolve({})))
 })
 
+// Opens a document in whatever app you use for it, or the folder if there are more. Until it's in your project that's a spare copy.
+const openFile = (id, name) => new Promise((resolve, reject) => {
+  const { t, copy } = finished(id, name), { file, made } = t.results[name]
+  if (!file) throw new Problem('This version has no file to open.')
+  const real = t.used === name && path.join(t.project, file.path)
+  if (real && !fs.existsSync(real)) throw new Problem(`${file.name} has moved or was deleted.`)
+  const target = real || spareCopy(copy, made.map((m) => m.path))
+  if (!target || !canOpen(file.path)) throw new Problem(`${file.name} isn’t there any more.`)
+  execFile(process.env.OPEN_WINDOW || 'open', real && file.more ? ['-R', real] : [target], (e) => (e ? reject(new Problem(`${file.name} didn’t open. You may not have an app for it.`)) : resolve({})))
+})
+
 // Your real project, whatever versions there are of it.
 const showProject = (how) => new Promise((resolve, reject) => {
   const { project } = state()
@@ -648,6 +660,7 @@ const actions = {
   use: ({ run, name, force }) => use(run, name, force === true),
   undo: ({ run, force }) => takeBack(run, force === true),
   open: ({ run, name }) => openVersion(run, name),
+  openfile: ({ run, name }) => openFile(run, name),
   install: ({ run }) => install(run),
   show: ({ how }) => showProject(how),
   signin: ({ name }) => signIn(name),
@@ -682,14 +695,19 @@ const server = http.createServer(async (req, res) => {
       if (!live || !Object.hasOwn(live.did, run)) throw new Problem('Nothing to show.', 404)
       return send(200, live.did[run])
     }
-    if (api === 'api' && what === 'shot') { const { t } = finished(run, name); return send(200, fs.readFileSync(path.join(dirOf(run), 'screens', `${name}-${url.searchParams.has('first') ? 'desktop' : t.results[name].shot}.png`)), 'image/png', 'private, max-age=86400') }
+    if (api === 'api' && what === 'shot') { const { t } = finished(run, name), { file } = t.results[name]; return send(200, fs.readFileSync(file?.picture ? path.join(dirOf(run), 'made', name, file.picture) : path.join(dirOf(run), 'screens', `${name}-${url.searchParams.has('first') ? 'desktop' : t.results[name].shot}.png`)), 'image/png', 'private, max-age=86400') }
+    if (api === 'api' && what === 'made') { // one picture of a file that isn't text
+      const { t } = finished(run, name), picture = t.results[name].made.find((m) => m.path === url.searchParams.get('file'))?.pictures?.[+url.searchParams.get('n')]
+      if (!picture) throw new Problem('Not found.', 404)
+      return send(200, fs.readFileSync(path.join(dirOf(run), 'made', name, picture)), 'image/png', 'private, max-age=86400')
+    }
     if (api === 'api' && ['file', 'waiting'].includes(what)) { // shown, never run: a page someone added opens as its text
       const file = decodeURIComponent(name ?? ''), type = isPicture(file) ? TYPES[path.extname(file)] : file.endsWith('.pdf') ? 'application/pdf' : 'text/plain; charset=utf-8'
       return send(200, fs.readFileSync(what === 'file' ? fileAt(run, file) : waitingFile(run, file)), type, 'private, max-age=86400')
     }
     if (api === 'api' && what === 'code') {
-      const { copy, gitDir } = finished(run, name)
-      const files = changedFiles(gitDir, copy)
+      const { t, copy, gitDir } = finished(run, name), { made } = t.results[name]
+      const files = changedFiles(gitDir, copy).map((f) => ({ ...f, pictures: made.find((m) => m.path === f.path && !m.byMaker)?.pictures?.length ?? 0 }))
       const file = url.searchParams.get('file')
       if (file === null) return send(200, files)
       if (!files.some((f) => f.path === file)) throw new Problem('Not found.', 404)

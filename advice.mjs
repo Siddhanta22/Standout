@@ -24,7 +24,7 @@ ${request}
 
 ${names.length} versions were made separately, called ${all.join(', ')}.${reviews.length ? ` ${reviews.length > 1 ? 'Reviewers' : 'A reviewer'} compared them:\n${reviews.map(review).join('\n')}` : ''}
 
-${versions.map((v) => `<version_${called[v.name]}>\n${v.tried}\nFiles it changed: ${v.files}\nIts maker's note, a claim and not proof: ${v.note}\n</version_${called[v.name]}>`).join('\n')}
+${versions.map((v) => `<version_${called[v.name]}>\n${v.tried}\nFiles it changed: ${v.files}\n${v.made ? `What is in the files that aren't plain text (→ marks what a formula works out to, and "shown as" how a number looks, whatever a picture shows):\n${v.made}\n` : ''}Its maker's note, a claim and not proof: ${v.note}\n</version_${called[v.name]}>`).join('\n')}
 
 The folders ${all.join(', ')} hold the versions, and before holds the project as it was. Don't look outside the current folder.
 

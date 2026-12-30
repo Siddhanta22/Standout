@@ -1599,3 +1599,57 @@ test('only known agents can be chosen, and never none', async () => {
   for (const who of [[], ['nobody'], ['claude', 'nobody'], null, 7]) assert.equal((await t.post('who', { who })).status, 400)
   assert.deepEqual((await t.state()).who, ['claude', 'codex', 'extra'])
 })
+
+// ---------- Results that are files ----------
+
+const onMac = { skip: process.platform !== 'darwin' || !findBrowser() }
+test('a Word file: judges read it, the card shows it, and Open it opens a spare copy in the same format', onMac, async () => {
+  const t = await app(), opened = path.join(t.root, 'opened')
+  fs.writeFileSync(path.join(t.root, 'open'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${opened}'\n`, { mode: 0o700 })
+  const s = await t.build('DOCUMENT'), v = s.versions.claude
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, v.file, v.page], ['best', 'claude', { name: 'menu.docx', more: 0 }, false]) // the stand-in only finds Claude's by the words inside
+  assert.match(s.outcome.advice, /by claude/)
+  const picture = await fetch(t.url + v.shot)
+  assert.deepEqual([picture.status, picture.headers.get('content-type')], [200, 'image/png'])
+  const [file] = await t.code('claude')
+  assert.deepEqual([file.path, file.pictures], ['menu.docx', 1])
+  assert.equal((await fetch(`${t.url}/api/made/${s.turns.at(-1).id}/claude?file=menu.docx&n=0`)).status, 200)
+  assert.equal((await fetch(`${t.url}/api/made/${s.turns.at(-1).id}/claude?file=../turn.json&n=0`)).status, 404)
+  assert.equal((await t.post('openfile', { name: 'claude' })).status, 200)
+  const spare = fs.readFileSync(opened, 'utf8').trim()
+  assert.ok(spare.endsWith('/menu.docx') && !spare.startsWith(t.root))
+  await t.post('use', { name: 'claude' })
+  await t.post('openfile', { name: 'claude' }) // now it's yours, so it's the real one
+  assert.equal(fs.readFileSync(opened, 'utf8').trim(), path.join(t.project, 'menu.docx'))
+  assert.equal((await t.post('openfile', { name: 'codex' })).status, 200)
+})
+
+test('several files open as a folder', onMac, async () => {
+  const t = await app(), opened = path.join(t.root, 'opened')
+  fs.writeFileSync(path.join(t.root, 'open'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${opened}'\n`, { mode: 0o700 })
+  const s = await t.build('DOCUMENT LABELS menu')
+  assert.deepEqual(s.versions.codex.file, { name: 'menu.docx', more: 1 })
+  await t.post('openfile', { name: 'codex' })
+  assert.deepEqual(fs.readdirSync(fs.readFileSync(opened, 'utf8').trim()).sort(), ['label.docx', 'menu.docx'])
+})
+
+test('a file nobody can look inside: its maker makes a readable copy, or else no best is named', async () => {
+  const t = await app()
+  let s = await t.build('SEALED COUNT')
+  assert.deepEqual([s.outcome, s.choose.suggested], [{ kind: 'unjudged', unread: ['poster.pages'] }, null])
+  assert.equal(fs.existsSync(path.join(t.home, 'judged')), false) // nobody guessed
+  fs.writeFileSync(path.join(t.home, 'copies'), '')
+  await t.post('fresh')
+  s = await t.build('SEALED COUNT')
+  assert.deepEqual([s.outcome.kind, s.outcome.winner], ['best', 'claude'])
+  assert.deepEqual((await t.code('claude')).map((f) => f.path), ['poster.pages']) // neither the copy nor anything else it left behind
+})
+
+test('a judge that didn’t get to see every version has no vote', async () => {
+  const t = await app()
+  let s = await t.build('SPLIT UNSEEN-codex')
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.outcome.judges], ['best', 'claude', 1])
+  await t.post('fresh')
+  s = await t.build('UNSEEN-codex UNSEEN-claude')
+  assert.equal(s.outcome.kind, 'unjudged')
+})

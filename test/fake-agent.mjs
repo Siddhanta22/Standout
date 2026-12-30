@@ -4,12 +4,16 @@ import fs from 'node:fs'
 import { execFileSync } from 'node:child_process'
 const args = process.argv.slice(2), me = args[0] === 'exec' ? 'codex' : process.argv[1].endsWith('extra-agent.mjs') ? 'extra' : 'claude'
 const prompt = fs.readFileSync(0, 'utf8'), request = /<request>([\s\S]*?)<\/request>/.exec(prompt)?.[1] ?? '', says = (word) => request.includes(word)
+const codes = Object.fromEntries([...prompt.matchAll(/This is the end of ([A-Z])\. Its code is (\w+)\./g)].map(([, l, code]) => [l, says(`UNSEEN-${me}`) ? '' : code]))
 const page = args[args.indexOf('--mcp-config') + 1]?.startsWith?.('{"mcpServers') ? JSON.parse(args[args.indexOf('--mcp-config') + 1]).mcpServers.page.args : JSON.parse(args.find((a) => a.startsWith('mcp_servers.page.args='))?.slice(22) ?? 'null')
 if (page) { // the tester: it asks the running version whose it is, and the request says what it should find
   const job = JSON.parse(page[1]), whose = /by (claude|codex|extra)/.exec(await (await fetch(job.url)).text())?.[1]
   const worked = says(`FAILS-${whose}`) || (says(`FLAKY-${whose}`) && me === 'claude') ? 'no' : 'yes'
   fs.writeFileSync(job.picture, 'after trying it')
   fs.writeFileSync(job.out, JSON.stringify(Object.fromEntries([...prompt.matchAll(/^(\d)\. /gm)].map((m) => [m[1], { worked, saw: `${me} saw it` }]))))
+} else if (prompt.includes('Save a copy they can read')) { // only when the test wants one
+  if (fs.existsSync(`${process.env.HOME}/copies`)) { fs.mkdirSync('both-readable'); fs.writeFileSync('both-readable/poster.pages.txt', `A poster by ${me}`) }
+  fs.writeFileSync('extra.txt', 'must never reach the version')
 } else if (prompt.includes('too vague to build')) {
   if (says('ASKSTUCK')) process.exit(1)
   fs.appendFileSync(`${process.env.HOME}/asked`, `${me}\n`)
@@ -30,7 +34,7 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   if (says('PAUSE-advice')) await new Promise((r) => setTimeout(r, 60_000))
   if (says(`WORDLESS-${me}`)) process.exit(1)
   fs.writeFileSync(`${process.env.HOME}/advice-prompt`, prompt)
-  const names = [...prompt.matchAll(/<version_(\w+)>/g)].map((m) => m[1]), best = /^(\w+) was chosen/m.exec(prompt)?.[1], by = (n) => /by (\w+)/.exec(fs.readFileSync(`${n}/made.txt`, 'utf8'))?.[1]
+  const names = [...prompt.matchAll(/<version_(\w+)>/g)].map((m) => m[1]), best = /^(\w+) was chosen/m.exec(prompt)?.[1], by = (n) => /by (\w+)/.exec(fs.existsSync(`${n}/made.txt`) ? fs.readFileSync(`${n}/made.txt`, 'utf8') : prompt.split(`<version_${n}>`)[1])?.[1]
   const advice = best ? `The ${best} version is by ${by(best)}. ${names.filter((n) => n !== best).map((n) => `${n}'s is by ${by(n)}.`).join(' ')}\n\nYou still **must do this**.` : names.map((n) => `Pick the ${n} version if you like ${by(n)}.`).join('\n\n')
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify({ advice }))
   else console.log(JSON.stringify({ structured_output: { advice } }))
@@ -46,7 +50,7 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   if (says(`DEAF-${me}`)) process.exit(1)
   fs.writeFileSync(`${process.env.HOME}/replies-${me}`, prompt)
   const wanted = says('SPLIT') ? { claude: 'blue', codex: 'green' }[me] : 'blue', at = [...prompt.matchAll(/<answer_([A-Z])>\n(\w*)/g)], even = says('EVEN')
-  const answer = { asked: says('QUESTION'), winner: even ? 'same' : (at.find(([, , colour]) => colour === wanted) ?? at[0])[1], reasons: even ? [] : ['this answer is better'], concern: '', ...(at.length > 2 ? { differences: Object.fromEntries(at.map(([, l]) => [l, ''])) } : { difference: '' }) }
+  const answer = { codes, asked: says('QUESTION'), winner: even ? 'same' : (at.find(([, , colour]) => colour === wanted) ?? at[0])[1], reasons: even ? [] : ['this answer is better'], concern: '', ...(at.length > 2 ? { differences: Object.fromEntries(at.map(([, l]) => [l, ''])) } : { difference: '' }) }
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
   else console.log(JSON.stringify({ structured_output: answer }))
 } else if (args.includes('--output-schema') || args.includes('--json-schema')) {
@@ -58,7 +62,7 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   if (says('COUNT')) fs.appendFileSync(`${process.env.HOME}/judged`, `${me}: ${versions.map((v) => v.whose)}\n`)
   const wanted = says('SPLIT') ? me : says('OUTVOTED') ? (me === 'claude' ? 'claude' : 'extra') : 'claude'
   const even = says('EVEN-all') || says(`EVEN-${me}`)
-  const answer = { winner: even ? 'same' : (versions.find((v) => v.whose === wanted) ?? versions.at(-1)).letter, reasons: even ? [] : [`${me} judge says so`], concern: '',
+  const answer = { codes, winner: even ? 'same' : (versions.find((v) => v.whose === wanted) ?? versions.at(-1)).letter, reasons: even ? [] : [`${me} judge says so`], concern: '',
     ...(versions.length > 2 ? { differences: Object.fromEntries(versions.map((v) => [v.letter, `It is like ${v.whose}.`])) } : { difference: 'It is shorter.' }) }
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
   else console.log(JSON.stringify({ structured_output: answer }))
@@ -92,7 +96,9 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
     if (again) fs.writeFileSync(`${process.env.HOME}/again-${me}`, prompt)
     console.log(JSON.stringify(me === 'claude' ? { type: 'result', result: text } : { type: 'item.completed', item: { type: 'agent_message', text } }))
   }
-  if (says('MATCH')) fs.writeFileSync('made.txt', 'the same for everyone\n')
+  if (says('DOCUMENT')) { fs.writeFileSync('.draft.html', `<h1>Menu by ${me}</h1>`); execFileSync('/usr/bin/textutil', ['-convert', 'docx', '.draft.html', '-output', 'menu.docx']); fs.rmSync('.draft.html'); if (says('LABELS')) fs.copyFileSync('menu.docx', 'label.docx') }
+  else if (says('SEALED')) fs.writeFileSync('poster.pages', Buffer.from([0, 1, 2, me.length]))
+  else if (says('MATCH')) fs.writeFileSync('made.txt', 'the same for everyone\n')
   else if (says('REBUILD')) fs.writeFileSync('second.txt', fs.existsSync('dist') ? 'leftovers' : 'no leftovers')
   else if (says(`STYLES-${me}`) || says('STYLES-all')) fs.writeFileSync('style.css', `h1 { color: red } /* ${me} */`)
   else if (says('SECOND')) fs.writeFileSync('second.txt', `second by ${me}\n`)

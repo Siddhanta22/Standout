@@ -1,0 +1,385 @@
+// Turns the files a version made into something judges can read and a person can see: Word, Excel, PowerPoint, PDFs,
+// pictures and a few more. The files themselves are never changed. macOS does the converting, and the hidden browser the pictures.
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { readPdf } from './attached.mjs'
+import { openBrowser } from './browser.mjs'
+import { copyFolder } from './system.mjs'
+
+const MOST_PICTURES = 16, MOST_PER_FILE = 4, MOST_WORDS = 400_000, MOST_INLINE = 60_000, TALLEST = 1600
+export const RESULTS = 'both-results', READABLE = 'both-readable' // removed or thrown away afterwards, never part of a version
+
+const ext = (file) => path.extname(file).slice(1).toLowerCase()
+const is = (list) => (file) => list.split(' ').includes(ext(file))
+const picture = is('png jpg jpeg gif webp svg heic tif tiff bmp')
+const document = is('docx doc rtf odt xlsx xls pptx ppt pdf csv tsv pages numbers key epub')
+// Text to Git, but a person sees something else in it.
+const drawn = is('csv tsv rtf svg')
+// Parts of something bigger. They can't be shown, and no result hangs on them.
+const support = (file) => is('ttf otf woff woff2 eot ico icns pyc wasm so dylib o a class jar node bin map lock')(file) || /(^|\/)\.DS_Store$/.test(file)
+// What a click may open. Never anything that would run.
+export const canOpen = (file) => picture(file) || document(file)
+
+const run = (cmd, args, options = {}) => new Promise((ok, no) => execFile(cmd, args, { timeout: 30_000, maxBuffer: 50 << 20, ...options }, (e, out) => (e ? no(e) : ok(out))))
+const plain = (xml) => xml.replace(/<[^>]*>/g, '').replace(/&(lt|gt|quot|apos|#\d+|#x[\da-f]+);/gi, (_, c) => ({ lt: '<', gt: '>', quot: '"', apos: "'" })[c.toLowerCase()] ?? String.fromCodePoint(Math.min(/^#x/i.test(c) ? parseInt(c.slice(2), 16) : +c.slice(1), 0x10ffff))).replace(/&amp;/g, '&')
+const escaped = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const inOrder = (a, b) => a.localeCompare(b, 'en', { numeric: true })
+const partsOf = async (file) => (await run('/usr/bin/unzip', ['-Z1', file])).split('\n').filter(Boolean)
+const part = (file, name) => run('/usr/bin/unzip', ['-p', file, name.replace(/[[\]*?\\]/g, '\\$&')])
+
+// ---------- Spreadsheets ----------
+
+const column = (letters) => [...letters].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0)
+const lettersOf = (n) => (n ? lettersOf(Math.floor((n - 1) / 26)) + String.fromCharCode(65 + ((n - 1) % 26)) : '')
+
+// Excel works a formula out when it opens the file, so one an agent just wrote has no result yet, and looks like a 0.
+// This does the common ones. Undefined for anything else, and then only the formula is shown.
+const DIVIDED = '#DIV/0!', WRONG = '#VALUE!', isError = (v) => v === DIVIDED || v === WRONG
+const numbers = (all) => all.filter((v) => typeof v === 'number'), add = (all) => numbers(all).reduce((a, b) => a + b, 0)
+const round = (how) => ([v, places = 0]) => { const by = 10 ** places; return Math.sign(v) * how(+(Math.abs(v) * by).toPrecision(14)) / by }
+const meets = (v, rule) => { const [, how, to] = /^(<=|>=|<>|<|>|=)?([\s\S]*)$/.exec(String(rule)), n = to.trim() !== '' && !Number.isNaN(+to); return COMPARE[how ?? '='](n ? (typeof v === 'number' ? v : NaN) : String(v ?? '').toLowerCase(), n ? +to : to.toLowerCase()) }
+const COMPARE = { '=': (a, b) => a === b, '<>': (a, b) => a !== b, '<': (a, b) => a < b, '>': (a, b) => a > b, '<=': (a, b) => a <= b, '>=': (a, b) => a >= b }
+const DOES = { // each gets every value it was given, and `parts`: the same, one list for each argument
+  SUM: add, COUNT: (x) => numbers(x).length, COUNTA: (x) => x.filter((v) => v !== undefined).length, AVERAGE: (x) => (numbers(x).length ? add(x) / numbers(x).length : DIVIDED),
+  MIN: (x) => Math.min(...(numbers(x).length ? numbers(x) : [0])), MAX: (x) => Math.max(...(numbers(x).length ? numbers(x) : [0])),
+  ROUND: round(Math.round), ROUNDUP: round(Math.ceil), ROUNDDOWN: round(Math.floor), ABS: ([v]) => Math.abs(v),
+  AND: (x) => x.every(Boolean), OR: (x) => x.some(Boolean), NOT: ([v]) => !v, ISNUMBER: ([v]) => typeof v === 'number', ISBLANK: ([v]) => v === undefined,
+  SUMPRODUCT: (_, parts) => parts[0].reduce((sum, _, i) => sum + parts.reduce((v, p) => v * (typeof p[i] === 'number' ? p[i] : 0), 1), 0),
+  COUNTIF: (_, [cells, [rule]]) => cells.filter((v) => meets(v, rule)).length, SUMIF: (_, [cells, [rule], from = cells]) => add(from.filter((_, i) => meets(cells[i], rule))),
+}
+export function workOut(formula, valueAt, sheet) {
+  const tokens = formula.match(/"(?:[^"]|"")*"|'[^']+'!|[A-Za-z_][\w.]*!|\$?[A-Z]{1,3}\$?\d+(?![\w(])|[A-Z]+(?=\()|TRUE|FALSE|\d+(?:\.\d+)?|<=|>=|<>|\S/g) ?? []
+  let i = 0
+  const fail = () => { throw new Error() }, take = (t) => (tokens[i] === t ? ++i : fail())
+  const at = () => /^\$?([A-Z]{1,3})\$?(\d+)$/.exec(tokens[i++] ?? '')?.slice(1) ?? fail()
+  const cells = () => { // one, or a range
+    let on = sheet
+    if (tokens[i]?.endsWith('!')) on = tokens[i++].slice(0, -1).replace(/^'|'$/g, '')
+    const known = (ref) => { const v = valueAt(on, ref); return Number.isNaN(v) ? fail() : v }, [c, r] = at()
+    if (tokens[i] !== ':') return [known(`${c}${r}`)]
+    i++
+    const [c2, r2] = at(), all = []
+    if ((column(c2) - column(c) + 1) * (r2 - r + 1) > 100_000) fail()
+    for (let y = +r; y <= +r2; y++) for (let x = column(c); x <= column(c2); x++) all.push(known(`${lettersOf(x)}${y}`))
+    return all
+  }
+  const isCell = () => /!$|^\$?[A-Z]{1,3}\$?\d+$/.test(tokens[i] ?? '')
+  const maths = (does) => (a, b) => { const e = [a, b].find(isError); if (e) return e; const [x, y] = [a, b].map((v) => (v === undefined ? 0 : +v)); return Number.isNaN(x) || Number.isNaN(y) || a === '' || b === '' ? WRONG : does(x, y) }
+  const argument = () => { // a whole range only when it stands alone
+    if (isCell()) { const start = i, all = cells(); if ([',', ')'].includes(tokens[i])) return all; i = start }
+    return [compare()]
+  }
+  const single = () => {
+    const t = tokens[i++]
+    let v
+    if (t === '-') return maths((a, b) => a - b)(0, single())
+    if (t === '+') return single()
+    if (t === '(') { v = compare(); take(')') }
+    else if (t?.startsWith('"')) v = t.slice(1, -1).replaceAll('""', '"')
+    else if (t === 'TRUE' || t === 'FALSE') v = t === 'TRUE'
+    else if (/^\d/.test(t ?? '')) v = +t
+    else if (tokens[--i] && isCell()) { const all = cells(); v = all.length === 1 ? all[0] : fail() }
+    else if (tokens[i + 1] === '(' && (Object.hasOwn(DOES, t) || t === 'IF' || t === 'IFERROR')) {
+      i += 2
+      const parts = []
+      if (tokens[i] !== ')') do parts.push(argument()); while (tokens[i] === ',' && ++i)
+      take(')')
+      const all = parts.flat(), error = all.find(isError)
+      if (t === 'IF') v = isError(all[0]) ? all[0] : all[0] ? all[1] : all.length > 2 ? all[2] : false
+      else if (t === 'IFERROR') v = isError(all[0]) ? all[1] : all[0]
+      else v = t === 'ISNUMBER' ? DOES[t](all) : error ?? DOES[t](all, parts)
+    } else fail()
+    while (tokens[i] === '%') { i++; v = maths((a, b) => a / b)(v, 100) }
+    return v
+  }
+  const chain = (next, does) => () => { let v = next(); while (Object.hasOwn(does, tokens[i] ?? '')) v = does[tokens[i++]](v, next()); return v }
+  const power = chain(single, { '^': maths((a, b) => a ** b) }), product = chain(power, { '*': maths((a, b) => a * b), '/': maths((a, b) => (b ? a / b : DIVIDED)) }), sum = chain(product, { '+': maths((a, b) => a + b), '-': maths((a, b) => a - b) })
+  const joined = chain(sum, { '&': (a, b) => [a, b].find(isError) ?? `${a ?? ''}${b ?? ''}` }), like = (a, b) => (a === undefined ? (typeof b === 'string' ? '' : 0) : typeof a === 'string' ? a.toLowerCase() : a)
+  const compare = chain(joined, Object.fromEntries(Object.entries(COMPARE).map(([k, does]) => [k, (a, b) => [a, b].find(isError) ?? does(like(a, b), like(b, a))])))
+  try {
+    const v = compare()
+    if (i !== tokens.length) return undefined
+    if (typeof v === 'number') return Number.isFinite(v) ? +v.toPrecision(12) : undefined
+    return typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : v ?? 0
+  } catch { return undefined }
+}
+
+// How a number looks with its format, such as £22.50 for 22.5. Undefined for formats this doesn't know.
+const BUILT_IN = { 1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%' }
+export function dressed(value, code) {
+  if (typeof value !== 'number' || !code || code === 'General') return undefined
+  const parts = code.split(';'), part = value < 0 && parts[1] ? parts[1] : value === 0 && parts[2] ? parts[2] : parts[0], own = part !== parts[0] || value >= 0
+  const text = part.replace(/\[\$([^\]-]*)[^\]]*\]/g, '"$1"').replace(/\[[^\]]*\]|_.|\*./g, ''), pieces = text.match(/"[^"]*"|\\.|[#0,.?]+|[^"\\#0,.?]+/g) ?? [], at = pieces.findIndex((p) => /^[#0,.?]+$/.test(p) && /[#0?]/.test(p))
+  if (at < 0 || pieces.some((p, i) => i !== at && !/^["\\]/.test(p) && /[a-z@/?#0]/i.test(p))) return undefined
+  const digits = pieces[at], [whole, after = ''] = digits.split('.'), least = (after.match(/0/g) ?? []).length
+  const number = (Math.abs(value) * (/%/.test(text) ? 100 : 1)).toLocaleString('en-US', { useGrouping: whole.includes(','), minimumFractionDigits: least, maximumFractionDigits: after.length })
+  return `${own ? '' : '-'}${pieces.map((p, i) => (i === at ? number : p.startsWith('"') ? p.slice(1, -1) : p.startsWith('\\') ? p[1] : p)).join('')}`.trim()
+}
+
+const attribute = (tag, name) => { const v = new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1]; return v === undefined ? v : plain(v) }
+async function readSheets(file) {
+  const parts = await partsOf(file), get = async (name) => (parts.includes(name) ? part(file, name) : '')
+  const [book, links, strings, styles] = await Promise.all(['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/sharedStrings.xml', 'xl/styles.xml'].map(get))
+  const shared = [...strings.matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => plain(m[1].replace(/<rPh[\s\S]*?<\/rPh>/g, '')))
+  const own = Object.fromEntries([...styles.matchAll(/<numFmt\s[^>]*>/g)].map(([t]) => [attribute(t, 'numFmtId'), attribute(t, 'formatCode')]))
+  const ids = [...(/<cellXfs[\s\S]*?<\/cellXfs>/.exec(styles)?.[0] ?? '').matchAll(/<xf\s[^>]*>/g)].map(([t]) => attribute(t, 'numFmtId')), dates = ids.map((id) => (id >= 14 && id <= 17) || id === '22' || /[dy]/i.test((own[id] ?? '').replace(/"[^"]*"|\[[^\]]*\]|\\./g, '')))
+  const target = Object.fromEntries([...links.matchAll(/<Relationship\s[^>]*>/g)].map(([t]) => [attribute(t, 'Id'), attribute(t, 'Target').replace(/^\/?(xl\/)?/, 'xl/')]))
+  const sheets = await Promise.all([...book.matchAll(/<sheet\s[^>]*>/g)].map(async ([t]) => ({ name: attribute(t, 'name'), hidden: /hidden/i.test(attribute(t, 'state') ?? ''), part: target[attribute(t, 'r:id')], cells: new Map() })))
+  for (const s of sheets) {
+    s.xml = await get(s.part)
+    for (const [whole, tag, inside = ''] of s.xml.matchAll(/<c(\s[^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      const at = attribute(tag, 'r'), type = attribute(tag, 't'), raw = /<v[^>]*>([\s\S]*?)<\/v>/.exec(inside)?.[1], formula = /<f[^>]*>([\s\S]+?)<\/f>/.exec(inside)?.[1]
+      const value = type === 'inlineStr' ? plain(inside) : raw === undefined || raw === '' ? undefined : type === 's' ? shared[+raw] : type === 'b' ? (raw === '1' ? 'TRUE' : 'FALSE') : ['str', 'e', 'd'].includes(type) ? plain(raw) : +raw
+      if (at && (formula || value !== undefined)) s.cells.set(at, { whole, tag, value, formula: formula && plain(formula), date: dates[+(attribute(tag, 's') ?? 0)], format: own[ids[+(attribute(tag, 's') ?? 0)]] ?? BUILT_IN[ids[+(attribute(tag, 's') ?? 0)]] })
+    }
+  }
+  const byName = Object.fromEntries(sheets.map((s) => [s.name, s])), busy = new Set()
+  const valueAt = (name, at) => {
+    const c = byName[name]?.cells.get(at)
+    if (!c || c.value !== undefined || !c.formula || c.tried) return c?.formula && c.value === undefined ? NaN : c?.value
+    if (busy.has(c) || busy.size > 500) return NaN // goes round in a circle, or on for ever
+    busy.add(c); c.value = workOut(c.formula, valueAt, name); busy.delete(c)
+    c[c.value === undefined ? 'tried' : 'ours'] = true
+    return c.value ?? NaN
+  }
+  for (const s of sheets) for (const at of s.cells.keys()) valueAt(s.name, at)
+  const charts = await Promise.all(parts.filter((p) => /^xl\/charts\/chart\d*\.xml$/.test(p)).sort(inOrder).map(async (p) => {
+    const xml = await part(file, p), title = plain(/<(?:c:)?title>[\s\S]*?<\/(?:c:)?title>/.exec(xml)?.[0] ?? '').trim(), from = [...new Set([...xml.matchAll(/<(?:c:)?f>([^<]*)</g)].map((m) => plain(m[1])))]
+    return `${/<(?:c:)?(\w+)Chart>/.exec(xml)?.[1] ?? 'other'} chart${title ? ` "${title}"` : ''} of ${from.join(', ') || 'nothing'}`
+  }))
+  return { sheets, charts, styles }
+}
+const looksLike = (c) => { const shown = dressed(c.value, c.format); return shown === undefined || shown === String(c.value) ? '' : ` (shown as ${shown})` }
+const shownIn = (c) => (c.date && typeof c.value === 'number' ? new Date(Math.round((c.value - 25569) * 86_400_000)).toISOString().replace(/T00:00.*|:\d\d\.\d+Z$/, '').replace('T', ' ') : `${c.value}${looksLike(c)}`)
+const sheetWords = ({ sheets, charts }) => `${sheets.map((s) => {
+  const rows = Object.groupBy([...s.cells], ([at]) => /\d+/.exec(at)[0])
+  return `Sheet "${s.name}"${s.hidden ? ' (hidden)' : ''}\n${Object.values(rows).map((row) => row.map(([at, c]) => `${at}: ${c.formula ? `=${c.formula}${c.value === undefined ? '' : ` → ${shownIn(c)}`}` : shownIn(c)}`).join(' | ')).join('\n') || '(empty)'}`
+}).join('\n\n')}${charts.length ? `\n\nCharts:\n${charts.join('\n')}\nExcel draws them when the file opens. Empty space where one belongs in a picture is no mistake.` : ''}`
+// A copy whose formulas have their results filled in, only for its picture.
+async function filledIn(file, { sheets, styles }, dir) {
+  const quoted = styles.replace(/formatCode="([^"]*)"/g, (_, code) => `formatCode="${code.split(/(&quot;.*?&quot;|\[[^\]]*\])/).map((p, i) => (i % 2 ? p : p.replace(/[£€¥₹₩₽]/g, '&quot;$&&quot;'))).join('')}"`) // or macOS leaves the sign out
+  const changed = sheets.filter((s) => [...s.cells.values()].some((c) => c.ours || c.tried))
+  if (!changed.length && quoted === styles) return file
+  const copy = path.join(dir, path.basename(file)), parts = path.join(dir, 'parts')
+  fs.copyFileSync(file, copy)
+  if (quoted !== styles) { fs.mkdirSync(path.join(parts, 'xl'), { recursive: true }); fs.writeFileSync(path.join(parts, 'xl/styles.xml'), quoted) }
+  for (const s of changed) {
+    const to = path.resolve(parts, s.part), cells = new Map([...s.cells.values()].filter((c) => c.ours || c.tried).map((c) => [c.whole, c]))
+    if (!to.startsWith(parts + path.sep)) throw new Error('outside')
+    fs.mkdirSync(path.dirname(to), { recursive: true })
+    fs.writeFileSync(to, s.xml.replace(/<c(\s[^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g, (whole) => {
+      const c = cells.get(whole), tag = c?.tag.replace(/\st="[^"]*"/, '')
+      return !c ? whole : c.ours && typeof c.value === 'number' ? `<c${tag}><v>${c.value}</v></c>` : `<c${tag} t="inlineStr"><is><t>${c.ours ? escaped(c.value) : '=…'}</t></is></c>`
+    }))
+  }
+  await run('/usr/bin/zip', ['-q', copy, ...changed.map((s) => s.part), ...(quoted === styles ? [] : ['xl/styles.xml'])], { cwd: parts })
+  return copy
+}
+
+// ---------- Words ----------
+
+const paragraphs = (xml, tag) => [...xml.matchAll(new RegExp(`<${tag}:p[ >][\\s\\S]*?</${tag}:p>`, 'g'))].map(([p]) => plain(p.replace(new RegExp(`<${tag}:(br|tab)[^>]*/>`, 'g'), ' '))).filter((t) => t.trim()).join('\n')
+async function wordWords(file) {
+  const body = await run('/usr/bin/textutil', ['-convert', 'txt', '-stdout', file])
+  if (ext(file) !== 'docx') return body
+  const parts = await partsOf(file), more = []
+  for (const p of parts.filter((x) => /^word\/(header|footer|footnotes|comments)\d*\.xml$/.test(x)).sort(inOrder)) { const text = paragraphs(await part(file, p), 'w'); if (text) more.push(`${/(\w+?)\d*\.xml$/.exec(p)[1]}: ${text}`) }
+  return [body.trim(), ...new Set(more)].join('\n\n')
+}
+async function slideWords(file) {
+  const parts = await partsOf(file), slides = parts.filter((p) => /^ppt\/slides\/slide\d+\.xml$/.test(p)).sort(inOrder)
+  if (!slides.length) throw new Error('no slides')
+  return (await Promise.all(slides.map(async (p, i) => {
+    const links = parts.includes(p.replace('slides/', 'slides/_rels/') + '.rels') ? await part(file, p.replace('slides/', 'slides/_rels/') + '.rels') : '', notes = /notesSlides\/(notesSlide\d+\.xml)/.exec(links)?.[1]
+    const said = notes && parts.includes(`ppt/notesSlides/${notes}`) ? paragraphs(await part(file, `ppt/notesSlides/${notes}`), 'a') : ''
+    return `Slide ${i + 1}\n${paragraphs(await part(file, p), 'a') || '(no words)'}${said ? `\nNotes: ${said}` : ''}`
+  }))).join('\n\n')
+}
+async function bookWords(file) {
+  const pages = (await partsOf(file)).filter((p) => /\.x?html?$/i.test(p)).slice(0, 200)
+  return (await Promise.all(pages.map((p) => part(file, p)))).map((x) => plain(x.replace(/<head[\s\S]*?<\/head>/i, '').replace(/<\/(p|h\d|li|div)>/g, '\n')).trim()).join('\n\n')
+}
+
+// ---------- Pictures ----------
+
+// Saves what the hidden browser shows of one address, in pieces if it's long. The first piece is also what the person sees.
+async function photograph(browser, url, to, from, room, least) {
+  const size = async (width) => { await browser.send('Emulation.setDeviceMetricsOverride', { width, height: Math.round(width * 0.704), deviceScaleFactor: 2, mobile: false }); return (await browser.send('Page.getLayoutMetrics')).cssContentSize }
+  await size(least)
+  await browser.go(url)
+  const { width: wide } = await size(least), width = Math.min(Math.max(Math.ceil(wide), least), 2400), { height } = await size(width), names = []
+  for (let y = 0; y < height && names.length < room; y += TALLEST) {
+    const { data } = await browser.send('Page.captureScreenshot', { captureBeyondViewport: true, clip: { x: 0, y, width, height: Math.min(TALLEST, Math.max(height - y, 1)), scale: 1 } })
+    names.push(`${to}-${from + names.length}.png`)
+    fs.writeFileSync(names.at(-1), Buffer.from(data, 'base64'))
+  }
+  return { names, all: names.length * TALLEST >= height }
+}
+// The pages macOS draws for a preview, one for each sheet.
+async function previewPages(file, dir) {
+  await run('/usr/bin/qlmanage', ['-p', '-o', dir, file])
+  const made = path.join(dir, `${path.basename(file)}.qlpreview`), first = path.join(made, 'Preview.html')
+  if (!fs.existsSync(first)) return []
+  for (const f of fs.readdirSync(made).filter((n) => n.endsWith('.pdf'))) { // charts, which a browser doesn't show inside a page
+    await run('/usr/bin/sips', ['-s', 'format', 'png', path.join(made, f), '--out', path.join(made, `${f}.png`)]).catch(() => {})
+    if (fs.existsSync(path.join(made, `${f}.png`))) for (const page of fs.readdirSync(made).filter((n) => n.endsWith('.html'))) fs.writeFileSync(path.join(made, page), fs.readFileSync(path.join(made, page), 'utf8').replaceAll(`"${f}"`, `"${f}.png"`))
+  }
+  const sheets = [...fs.readFileSync(first, 'utf8').matchAll(/<a href="(Attachment\d+\.html)"/g)].map((m) => path.join(made, m[1]))
+  return sheets.length ? sheets : [first]
+}
+
+// ---------- One file, and all of them ----------
+
+// { words, pictures, all }: its text, its pictures (saved as `to`-1.png and so on), and whether those show all of it. Null if it can't be read.
+async function readFile(file, to, room, look) {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-cache-${process.pid}-`)), kind = ext(file)
+  try {
+    if (picture(file)) {
+      const out = `${to}-1.png`
+      if (!room) return { words: '', pictures: [], all: false }
+      if (kind === 'svg') { // as a picture, so nothing in it can run
+        const browser = await look(), page = path.join(dir, 'page.html')
+        fs.copyFileSync(file, path.join(dir, 'it.svg'))
+        fs.writeFileSync(page, '<body style="margin:0;background:#fff"><img src="it.svg" style="display:block;width:100%;max-height:100vh;object-fit:contain">')
+        const { names } = await photograph(browser, pathToFileURL(page).href, to, 1, 1, 640)
+        return { words: '', pictures: names, all: true }
+      }
+      await run('/usr/bin/sips', ['-s', 'format', 'png', '-Z', '1600', file, '--out', out])
+      return fs.existsSync(out) ? { words: '', pictures: [out], all: true } : null
+    }
+    if (kind === 'pdf') {
+      const pages = readPdf(file, to, Math.min(room, MOST_PER_FILE)), words = fs.existsSync(`${to}.txt`) ? fs.readFileSync(`${to}.txt`, 'utf8') : ''
+      fs.rmSync(`${to}.txt`, { force: true })
+      const pictures = Array.from({ length: MOST_PER_FILE }, (_, i) => `${to}-page-${i + 1}.png`).filter((f) => fs.existsSync(f)).map((f, i) => { fs.renameSync(f, `${to}-${i + 1}.png`); return `${to}-${i + 1}.png` })
+      return words.trim() || pictures.length ? { words, pictures, all: pictures.length >= pages } : null
+    }
+    if (/^SQLite format 3/.test(fs.readFileSync(file).subarray(0, 16).toString('latin1'))) return { words: await run('/usr/bin/sqlite3', ['-readonly', file, '.dump']), pictures: [], all: true }
+    if (kind === 'zip') return { words: `It holds:\n${(await partsOf(file)).join('\n')}`, pictures: [], all: true }
+    if (!document(file) || ['pages', 'numbers', 'key'].includes(kind)) return null // only a small picture of the first page can be had, and that isn't all of it
+    const sheets = kind === 'xlsx' ? await readSheets(file) : null
+    let words = sheets ? sheetWords(sheets) : kind === 'pptx' ? await slideWords(file) : ['docx', 'doc', 'rtf', 'odt'].includes(kind) ? await wordWords(file) : kind === 'epub' ? await bookWords(file) : ''
+    const pictures = []
+    let all = true
+    if (room) try {
+      const pages = await previewPages(sheets ? await filledIn(file, sheets, dir) : file, dir), browser = pages.length ? await look() : null
+      for (const page of browser ? pages : []) {
+        const left = Math.min(room, MOST_PER_FILE) - pictures.length
+        if (!left) { all = false; break }
+        const shot = await photograph(browser, pathToFileURL(page).href, to, pictures.length + 1, left, ['xlsx', 'xls', 'csv', 'tsv'].includes(kind) ? 340 : 520)
+        pictures.push(...shot.names); all &&= shot.all
+        if (!words && !drawn(file)) words = (await browser.send('Runtime.evaluate', { expression: 'document.body.innerText', returnByValue: true })).result.value ?? ''
+      }
+    } catch (e) { console.log(`  (no picture of ${path.basename(file)}: ${e.message})`) }
+    return words.trim() || pictures.length ? { words, pictures, all: all && pictures.length > 0 } : null
+  } catch { return null } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }) }
+}
+
+const regular = (file) => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ?? false // never where a link leads
+// Reads every file in `files` that a text comparison can't show. What it finds goes in `out`.
+// `hasPage` says that the version is a page, which can be seen running, so no judgement hangs on a sound or a font. A document always counts.
+export async function readMade(copy, files, out, { hasPage = false, from = 1 } = {}) {
+  const which = files.filter((f) => (f.add === null || drawn(f.path)) && regular(path.join(copy, f.path))).map((f) => f.path)
+    .sort((a, b) => document(b) - document(a) || a.split('/').length - b.split('/').length || inOrder(a, b)), made = []
+  if (!which.length) return made
+  fs.mkdirSync(out, { recursive: true })
+  let browser, room = MOST_PICTURES
+  const look = async () => { browser ??= await openBrowser({ limit: 180_000 }); if (!browser) throw new Error('no browser'); return browser }
+  try {
+    for (const [i, file] of which.entries()) {
+      const r = support(file) ? null : await readFile(path.join(copy, file), path.join(out, String(from + i)), room, look)
+      if (!r) { made.push({ path: file, unread: !support(file) && (document(file) || !hasPage) }); continue }
+      room -= r.pictures.length
+      const words = r.words.trim()
+      if (words) fs.writeFileSync(path.join(out, `${from + i}.txt`), words.slice(0, MOST_WORDS))
+      made.push({ path: file, ...(words && { words: `${from + i}.txt` }), pictures: r.pictures.map((f) => path.basename(f)), all: r.all && words.length <= MOST_WORDS })
+    }
+  } finally { await browser?.close() }
+  return made
+}
+export const unreadIn = (made = []) => made.filter((m) => m.unread).map((m) => m.path)
+
+// The words of the documents a project already had, because judges can't open those either.
+export async function readProject(copy, files, to) {
+  let left = 20
+  for (const f of files.filter((n) => document(n) && !drawn(n))) {
+    const file = path.join(copy, f)
+    if (!left || !regular(file) || fs.statSync(file).size > 10 << 20) continue
+    left--
+    const r = await readFile(file, path.join(to, `${flat(f)}-picture`), 0, null)
+    if (r?.words.trim()) { fs.mkdirSync(to, { recursive: true }); fs.writeFileSync(path.join(to, `${flat(f)}.txt`), r.words.slice(0, MOST_WORDS)) }
+  }
+}
+const flat = (file) => file.replaceAll('/', '__')
+
+// Puts what was read of one version where a judge can open it, without a hint of whose it is. Returns the pictures.
+export function lay(made = [], from, to) {
+  const pictures = []
+  if (made.some((m) => m.words || m.pictures?.length)) fs.mkdirSync(to, { recursive: true })
+  for (const m of made) {
+    if (m.words) fs.copyFileSync(path.join(from, m.words), path.join(to, `${flat(m.path)}.txt`))
+    m.pictures?.forEach((p, i) => { const file = path.join(to, `${flat(m.path)}-${i + 1}.png`); fs.copyFileSync(path.join(from, p), file); pictures.push(file) })
+  }
+  return pictures
+}
+// The same for the words of a judge: what is in every one of those files. `folder` is where `lay` put them.
+export function tellMade(made = [], from, folder) {
+  let left = MOST_INLINE
+  return made.map((m) => {
+    if (!m.words && !m.pictures?.length) return `- ${m.path}: nobody could look inside this file. Say nothing about what is in it.`
+    const text = m.words ? fs.readFileSync(path.join(from, m.words), 'utf8') : '', shown = text.slice(0, left)
+    left -= shown.length
+    const seen = m.pictures?.length ? ` How it looks: ${m.pictures.map((_, i) => `${folder}/${flat(m.path)}-${i + 1}.png`).join(', ')}${m.all ? '' : ', which show only part of it'}.` : ' There is no picture of it, so say nothing about how it looks.'
+    return `- ${m.path}${m.byMaker ? ' (from a readable copy its maker made)' : ''}:${seen}${text ? `\n<file name="${m.path}">\n${shown}${shown.length < text.length ? `\n… The rest is in ${folder}/${flat(m.path)}.txt. Read it.` : ''}\n</file>` : ''}`
+  }).join('\n')
+}
+
+// ---------- When a file can't be read ----------
+
+export const readablePrompt = (files) => `You made ${files.length === 1 ? 'this file' : 'these files'} in the current folder: ${files.join(', ')}.
+
+Someone has to look at ${files.length === 1 ? 'it' : 'each of them'}, but can't open that kind of file. Save a copy they can read in a new folder called ${READABLE}. Name it after the file and add .pdf, .png or .txt, whichever shows it best: ${files.map((f) => `${READABLE}/${flat(f)}.pdf`).join(', ')}, for example. The copy has to show everything that is in the file, exactly as it is, mistakes included. Make it from the file itself, and add nothing. If you can't, make no copy. Don't change anything else.`
+
+// Reads the copies its maker made. A file without one stays unread.
+export async function readCopies(folder, made, out) {
+  const dir = path.join(folder, READABLE), there = fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() ? fs.readdirSync(dir).sort(inOrder) : []
+  let from = made.length + 1
+  for (const m of made.filter((x) => x.unread)) {
+    const own = there.find((f) => f.startsWith(`${flat(m.path)}.`) && /\.(pdf|png|jpe?g|txt|md|csv)$/i.test(f) && regular(path.join(dir, f)))
+    if (!own) continue
+    if (/\.(txt|md|csv)$/i.test(own)) {
+      const words = fs.readFileSync(path.join(dir, own), 'utf8').trim()
+      if (!words) continue
+      fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, `${from}.txt`), words.slice(0, MOST_WORDS))
+      Object.assign(m, { unread: false, byMaker: true, words: `${from++}.txt`, pictures: [], all: true })
+    } else {
+      const [r] = await readMade(dir, [{ path: own, add: null }], out, { from: from++ })
+      if (r && !r.unread) Object.assign(m, { ...r, path: m.path, unread: false, byMaker: true })
+    }
+  }
+  return made
+}
+
+// ---------- For the person ----------
+
+// What the card shows: the main file, how many there are, and the picture of it. Null if there is none to open, or if the
+// result is a page: then that's what to look at. `changed` is every file it changed.
+const forPage = is('html htm css scss sass less js mjs cjs jsx ts tsx vue svelte astro php erb ejs hbs')
+export function toShow(made = [], changed = [], hasPage = false, request = '') {
+  const files = made.filter((m) => canOpen(m.path))
+  if (!files.length || (hasPage && (changed.some(forPage) || !files.some((m) => document(m.path))))) return null
+  const said = request.toLowerCase().split(/[^\p{L}\p{N}]+/u), named = (m) => path.basename(m.path, path.extname(m.path)).toLowerCase().split(/[^\p{L}\p{N}]+/u).every((w) => said.includes(w))
+  const byName = files.filter(named).sort((a, b) => path.basename(b.path).length - path.basename(a.path).length) // "a menu" means menu.docx, not a.docx
+  const main = byName.find((m) => document(m.path)) ?? files.find((m) => document(m.path)) ?? byName[0] ?? files[0]
+  return { name: path.basename(main.path), path: main.path, more: files.length - 1, picture: (!main.byMaker && main.pictures?.[0]) || null }
+}
+// A spare copy to open, so typing in it by accident can't change the version. Returns the file, or the folder if there are more.
+export function spareCopy(copy, paths) {
+  const files = paths.filter((f) => canOpen(f) && regular(path.join(copy, f)))
+  if (!files.length) return null
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-open-${process.pid}-`))
+  for (const f of files) { const to = path.join(dir, f); fs.mkdirSync(path.dirname(to), { recursive: true }); copyFolder(path.join(copy, f), to) }
+  return files.length === 1 ? path.join(dir, files[0]) : dir
+}
