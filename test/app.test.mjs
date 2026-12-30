@@ -598,6 +598,7 @@ test('a version with its own server opens in a spare copy, and says why when it 
   assert.ok((await t.state()).versions.claude.shot && (await t.state()).versions.codex.shot) // pictures of the running app
   fs.writeFileSync(path.join(t.project, '.env'), 'KEY=1')
   const [a, b] = await Promise.all([t.post('open', { name: 'claude' }), t.post('open', { name: 'codex' })])
+  assert.deepEqual([a.error, b.error], [undefined, undefined])
   assert.equal(a.keys, true)
   const page = await fetch(a.url)
   assert.match(await page.text(), /served by claude, host localhost:/)
@@ -730,6 +731,12 @@ test('tests run in any language, and say so when they can’t', async () => {
   await t.build('NOTOOL')
   v = (await t.state()).versions
   assert.deepEqual([v.claude.test, v.claude.testWhy], ['unchecked', 'nosuchtool isn’t installed'])
+  // With the internet off nothing is installed first, but a test that fails still counts as failed.
+  await t.post('fresh')
+  await t.post('internet', { allow: false })
+  await t.build('OTHERTEST SETUP')
+  v = (await t.state()).versions
+  assert.deepEqual([v.claude.test, v.codex.test], ['passed', 'failed'])
 })
 
 test('the internet question is asked per project, and agents are told the answer', async () => {

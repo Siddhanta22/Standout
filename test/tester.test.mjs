@@ -87,6 +87,23 @@ test('a plan is cleaned up, and nothing private is in the overview', () => {
   fs.rmSync(dir, { recursive: true })
 })
 
+test('a real test failure is never blamed on packages that weren’t installed', () => {
+  const files = ['app/__init__.py', 'app/prices.py', 'tests/test_prices.py', 'src/store/cart.py']
+  const read = (out, { code = 1, online = false } = {}) => { const r = readTests({ ok: false, code, out, err: '' }, false, online, files); assert.ok(code === 127 || r.testOutput); return r.testWhy ?? r.test }
+  for (const out of ['1 failed, 3 passed', 'AssertionError: 12 != 10\n\nRan 4 tests in 0.002s\n\nFAILED (failures=1)', '--- FAIL: TestAdd (0.00s)\nFAIL\tex/lib\t0.2s\nFAIL',
+    "ModuleNotFoundError: No module named 'app.helpers'", "No module named 'store.basket'", "Error: Cannot find module './cart.js'", 'cannot load such file -- ./cart', 'SyntaxError: invalid syntax']) {
+    assert.equal(read(out), 'failed', out)
+    assert.equal(read(out, { online: true }), 'failed', out)
+  }
+  for (const out of ["ModuleNotFoundError: No module named 'requests'", '/usr/bin/python3: No module named pytest', "Error: Cannot find module 'express'", "Cannot find package 'zod' imported from /x/a.mjs", 'cannot load such file -- rspec', 'Could not find rake-13.0 in locally installed gems',
+    'main.go:3:8: no required module provides package github.com/x/y', 'error: no matching package named `serde` found', 'warning: Failed to open stream: vendor/autoload.php', "error NETSDK1004: Assets file 'project.assets.json' not found", 'error: package org.junit does not exist', 'Could not resolve dependencies for project']) {
+    assert.equal(read(out), 'they need packages, and the internet is off', out)
+    assert.equal(read(out, { online: true }), 'the packages they need couldn’t be installed', out)
+  }
+  assert.equal(read('sh: .venv/bin/python: No such file or directory', { code: 127 }), 'they need packages, and the internet is off')
+  assert.equal(read('sh: go: command not found', { code: 127 }), 'Go isn’t installed')
+})
+
 test('what a test command says is read the same way in any language', () => {
   const read = (code, out, ready, more) => { const r = readTests({ ok: code === 0, code, out, err: '', timedOut: false, ...more }, ready); return r.testWhy ?? r.test }
   assert.equal(read(0, '4 passed in 0.1s'), 'passed')
@@ -103,6 +120,7 @@ test('what a test command says is read the same way in any language', () => {
   assert.equal(read(1, "error: no such module 'XCTest'"), 'Xcode isn’t installed')
   assert.equal(read(null, '', true, { timedOut: true }), 'they took too long')
   assert.equal(readTests({ ok: false, code: 1, out: 'dial tcp: lookup proxy.golang.org: no such host\nFAIL ex/lib [setup failed]', err: '' }, true, false).testWhy, 'they need packages, and the internet is off')
+  assert.equal(readTests({ ok: false, code: 1, out: "ModuleNotFoundError: No module named 'app.helpers'", err: '' }, true, false).test, 'failed') // not the network's ENOTFOUND
   assert.deepEqual(readHow({ setup: 'sudo apt install x', test: ' pytest ' }), { setup: '', test: 'pytest' })
 })
 

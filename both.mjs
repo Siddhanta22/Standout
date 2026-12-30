@@ -423,7 +423,7 @@ async function check(copy, agent, how, tests = true) {
   }
   const missingFrom = (r) => (r.ok ? null : keptFrom(r.out + r.err) ?? (db && notSetUp(r.out + r.err) ? 'a database that is set up' : null))
   const tested = async (command, ready) => {
-    const r = await withDatabase(...command), result = readTests(r, ready, online), needs = missingFrom(r)
+    const r = await withDatabase(...command), result = readTests(r, ready, online, ready ? [] : filesIn(copy)), needs = missingFrom(r)
     return result.test === 'failed' && needs ? { ...result, test: 'unchecked', testWhy: `they need ${needs}` } : result
   }
   const results = {}
