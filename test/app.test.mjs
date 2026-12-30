@@ -192,7 +192,7 @@ test('the notes on how to get started are there after Use this', async () => {
 test('one agent fails, or both do, or neither changes anything', async () => {
   const t = await app()
   let s = await t.build('BREAK-codex')
-  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.versions.codex.failed], ['only', 'claude', 'usage limit reached'])
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.versions.codex.failed], ['only', 'claude', 'service unavailable'])
   assert.equal((await t.post('use', { name: 'codex' })).status, 404)
   await t.post('fresh')
   assert.equal((await t.build('BREAK-codex BREAK-claude')).outcome.kind, 'failed')
@@ -1691,4 +1691,89 @@ test('opening a file says what went wrong when it can’t', onMac, async () => {
   await t.post('fresh'); await t.build('do it')
   assert.match((await t.post('openfile', { name: 'claude' })).error, /no file to open/)
   assert.equal((await t.post('openfile', { name: '__proto__' })).status, 404)
+})
+
+test('one runs out while the others build: you still get a result, and it sits out until it’s back', async () => {
+  const extra = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'extra-')), 'extra-agent.mjs')
+  fs.symlinkSync(fake, extra)
+  const t = await app({ EXTRA_BIN: extra })
+  await t.post('who', { who: ['claude', 'codex', 'extra'] })
+  await t.post('build', { request: 'do it DRY-claude-2h SLOW-extra' })
+  let s = await t.until((s) => s.live?.out?.claude && s.live.steps.codex === 'Finished')
+  assert.ok(Math.abs(s.live.out.claude.back - Date.now() - 7_200_000) < 90_000)
+  await t.post('stop', { name: 'extra' })
+  s = await t.until((s) => !s.live)
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.versions.claude.out, s.versions.claude.back > Date.now()], ['only', 'codex', true, true])
+  assert.deepEqual([s.usage.claude.out, s.usage.claude.back], [true, s.versions.claude.back])
+  assert.deepEqual(s.who, ['claude', 'codex', 'extra']) // still ticked
+  s = await t.build('again COUNT')
+  assert.deepEqual([Object.keys(s.versions), s.who], [['codex', 'extra'], ['claude', 'codex', 'extra']])
+})
+
+test('the only agent runs out: it waits if you say so, and goes on from what it had done', async () => {
+  const t = await app()
+  await t.post('who', { who: ['claude'] })
+  let s = await t.build('do it DRY-claude-6s')
+  assert.deepEqual([s.outcome.kind, s.outcome.out, s.versions.claude.isBack], ['failed', ['claude'], false])
+  s = (await t.post('holdon')).state
+  assert.equal(s.waiting.name, 'claude')
+  assert.equal(s.chats[0].waiting.name, 'claude')
+  assert.equal((await t.post('dontwait')).state.waiting, null)
+  await t.post('holdon')
+  t.child.kill(); await t.start() // it still waits after a restart
+  assert.equal((await t.state()).waiting.name, 'claude')
+  await t.until((s) => s.live)
+  s = await t.until((s) => !s.live)
+  assert.deepEqual([s.turns.length, s.outcome.kind, s.outcome.winner, s.waiting], [1, 'single', 'claude', null])
+  assert.deepEqual((await t.code('claude')).map((f) => f.path), ['half.txt', 'made.txt', 'readme.txt'])
+  assert.match(fs.readFileSync(path.join(t.home, 'went-on'), 'utf8'), /so far is in this folder: half\.txt\./)
+})
+
+test('all of them run out: the first one back goes on alone', async () => {
+  const t = await app()
+  let s = await t.build('do it DRY-claude-3h DRY-codex-1s')
+  assert.deepEqual([s.outcome.out, s.chats[0].out], [['codex', 'claude'], ['codex', 'claude']])
+  s = await t.until((s) => s.versions.codex.isBack)
+  assert.equal((await t.post('goon')).status, 200)
+  s = await t.until((s) => !s.live)
+  assert.deepEqual([s.turns.length, s.outcome.kind, s.outcome.winner, s.who], [1, 'single', 'codex', ['claude', 'codex']])
+  assert.equal((await t.post('also', { name: 'claude' })).status, 200)
+  await t.until((s) => !s.live)
+})
+
+test('stopping it while it goes on, or sending something else instead, loses nothing', async () => {
+  const t = await app()
+  await t.post('who', { who: ['claude'] })
+  await t.build('do it DRY-claude SLOW-claude')
+  assert.equal((await t.post('goon')).status, 200)
+  await t.until((s) => s.live?.steps.claude === 'Building')
+  let s = (await t.post('cancel')).state
+  assert.deepEqual([s.turns.length, s.outcome.out], [1, ['claude']])
+  s = await t.build('do it DRY-claude-9s')
+  await t.post('holdon')
+  s = await t.build('something else')
+  assert.deepEqual([s.turns.at(-2).waiting, s.outcome.kind], [null, 'single'])
+  assert.equal((await t.post('goon', { run: s.turns.at(-2).id })).status, 409)
+})
+
+test('what each agent has left comes from its own program', async () => {
+  const t = await app(), resets = Math.ceil(Date.now() / 60_000) * 60 + 3600
+  fs.writeFileSync(path.join(t.home, 'usage-codex'), JSON.stringify({ used: 38, resets }))
+  assert.deepEqual((await t.post('usage')).state.usage, { codex: { left: 62, out: false, back: null } }) // Claude doesn't say, so nothing is shown
+  const u = await app()
+  fs.writeFileSync(path.join(u.home, 'usage-codex'), JSON.stringify({ used: 100, resets }))
+  fs.writeFileSync(path.join(u.home, 'usage-claude'), JSON.stringify({ used: 20, resets: 'Jan 1, 2030 at 11am' }))
+  assert.deepEqual((await u.post('usage')).state.usage, { claude: { left: 80, out: false, back: null }, codex: { left: 0, out: true, back: resets * 1000 } })
+  assert.deepEqual(Object.keys((await u.build('do it')).versions), ['claude'])
+})
+
+test('one goes quiet: you’re told, and nothing stops by itself', async () => {
+  const t = await app({ QUIET_AFTER: '1500' })
+  await t.post('build', { request: 'do it SLOW-codex' })
+  let s = await t.until((s) => s.live?.quiet.codex)
+  assert.deepEqual([s.live.quiet, s.live.steps.codex], [{ codex: 1 }, 'Building'])
+  assert.deepEqual((await t.post('calm', { name: 'codex' })).state.live.quiet, {})
+  s = await t.until((s) => s.live.quiet.codex)
+  await t.post('stop', { name: 'codex' })
+  assert.equal((await t.until((s) => !s.live)).outcome.kind, 'only')
 })

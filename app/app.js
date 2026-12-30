@@ -128,6 +128,20 @@ async function act(what, data = {}) {
   } finally { ui.busy = false; draw() }
 }
 
+// ---------- Out of usage ----------
+
+// 'at 4:30 PM', 'tomorrow at 9:00 AM', 'on Monday at 9:00 AM'
+function whenAt(ms) {
+  const d = new Date(ms), days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86_400_000)
+  const day = days === 0 ? '' : days === 1 ? 'tomorrow ' : days < 7 ? `on ${d.toLocaleDateString('en-US', { weekday: 'long' })} ` : `on ${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })} `
+  return `${day}at ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
+}
+const until = (ms) => whenAt(ms).replace(/^(at|on) /, '')
+const isOut = (n) => !!state.usage?.[n]?.out
+// Who builds next: everyone you ticked, except whoever is out. If they all are, it's still up to you.
+const able = (names) => { const can = names.filter((n) => !isOut(n)); return can.length ? can : names }
+const checkUsage = () => post('usage', {}).then((r) => { if (!ui.busy) { state = r.state; draw() } }).catch(() => {}) // only nice to know
+
 // ---------- What the buttons do ----------
 
 const reset = () => Object.assign(ui, { panel: null, watch: [], open: [], waiting: false, code: null, warn: null, cancelling: false, using: null, change: null })
@@ -253,9 +267,11 @@ function goOnWith(run, name) {
   if (ui.waiting && !arrows) send(); else if (state.next && first && !arrows && !busy()) sendNow(); else draw()
 }
 async function again(request, who, change, files = []) { if (busy()) return; if (!change && goingOn() === null) { write(request, files); return setTimeout(askPick) } askToNotify(); if (!askedInternet(() => again(request, who, change, files))) return; if (await act('build', { request, who, files: toSend(files), change: change ?? goingOn() })) { reset(); draw() } }
+async function keepGoing(run) { askToNotify(); if (await act('goon', { run })) { reset(); draw() } }
+async function holdOn(run) { askToNotify(); if (await act('holdon', { run })) { draw(); document.getElementById('dont-wait')?.focus({ preventScroll: true }) } }
 async function resume(run) { if (busy()) return say('Another conversation is still building. Wait for it, or stop it there.'); askToNotify(); if (await act('resume', { run })) { reset(); draw() } }
 // A first request you stop leaves no conversation behind, so what was waiting comes back into the box with it.
-async function cancel() { ui.cancelling = false; const { added, change } = state.live, request = inFull(state.live), back = sentWith(state.live), typed = draft || attached.length, first = state.next && !state.turns.length && { ...state.next, files: await loaded(waitingFiles()) }; if (!await act('cancel')) return; if (first) return write([typed ? '' : request, first.request, draft].filter((x) => x.trim()).join('\n'), [...(typed ? [] : back), ...first.files, ...attached].slice(0, MOST)); if (!typed && !added && change?.fix) ui.change = change; if (typed || added) write(draft); else write(request, back) }
+async function cancel() { ui.cancelling = false; const { change } = state.live, added = state.live.added || state.live.continues, request = inFull(state.live), back = sentWith(state.live), typed = draft || attached.length, first = state.next && !state.turns.length && { ...state.next, files: await loaded(waitingFiles()) }; if (!await act('cancel')) return; if (first) return write([typed ? '' : request, first.request, draft].filter((x) => x.trim()).join('\n'), [...(typed ? [] : back), ...first.files, ...attached].slice(0, MOST)); if (!typed && !added && change?.fix) ui.change = change; if (typed || added) write(draft); else write(request, back) }
 // In the first minute there's little to lose, so it stops at once.
 function askCancel() {
   if (Date.now() - Math.min(...Object.values(state.live.started)) < 60_000) return cancel()
@@ -266,7 +282,7 @@ function keepBuilding() { ui.cancelling = false; draw(); document.getElementById
 function closePanel() { const name = ui.panel; ui.panel = null; next = null; draw(); document.getElementById(`pick-${name}`)?.focus() }
 async function tickAgent(name, by) {
   const now = by.includes(name) ? by.filter((n) => n !== name) : [...by, name]
-  if (!now.length) return say('At least one agent has to build it.')
+  if (!now.length || (now.every(isOut) && !by.every(isOut))) return say('At least one agent has to build it.')
   ui.change = null
   await act('who', { who: now })
 }
@@ -558,7 +574,7 @@ function readyNow(live) {
   return h(`.card${live.versions[names[0]].shot ? '.split' : '.stack'}`, {}, card(names[0]))
 }
 
-const OUTCOMES = { best: (x) => (x.broken ? `Closest: ${NAMES[x.winner]}` : x.judges === 1 ? `Recommended: ${NAMES[x.winner]}` : `${NAMES[x.winner]}’s stands out`), near: () => 'A close call', equal: (x) => (x.answers ? 'They agree' : x.broken ? 'The versions need more work' : 'The versions are about the same'), only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, same: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.answers ? 'Answered' : x.packages ? 'Almost there' : x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
+const OUTCOMES = { best: (x) => (x.broken ? `Closest: ${NAMES[x.winner]}` : x.judges === 1 ? `Recommended: ${NAMES[x.winner]}` : `${NAMES[x.winner]}’s stands out`), near: () => 'A close call', equal: (x) => (x.answers ? 'They agree' : x.broken ? 'The versions need more work' : 'The versions are about the same'), only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, same: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.answers ? 'Answered' : x.packages ? 'Almost there' : x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.out ? (x.out.length > 1 ? 'Out of usage' : `${NAMES[x.out[0]]} ran out of usage`) : x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
 // Past conversations, on the left. Always there on a wide window, and one click away on a narrow one.
 const wide = matchMedia('(min-width: 1000px)')
 const chatList = () => state.chats ?? state.history ?? []
@@ -587,7 +603,7 @@ addEventListener('click', (e) => {
 
 function side() {
   const when = (at) => new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-  const about = (x) => (x.building ? 'Building…' : x.question ? 'Waiting for your answer' : x.paused ? 'Interrupted' : x.used ? `${NAMES[x.used]}’s version is in your project` : OUTCOMES[x.kind](x))
+  const about = (x) => (x.building ? 'Building…' : x.question ? 'Waiting for your answer' : x.paused ? 'Interrupted' : x.waiting ? `${NAMES[x.waiting.name]} goes on ${whenAt(x.waiting.at)}` : x.used ? `${NAMES[x.used]}’s version is in your project` : OUTCOMES[x.kind](x))
   return [h('.row.between', {}, h('h2', {}, 'Conversations'), h('button.link.narrow-only', { type: 'button', id: 'close-list', onclick: toggleList }, 'Close')),
     h('ul.chats', {}, chatList().map((x) => h(`li${x.id === state.chat ? '.current' : ''}`, {}, ui.deleting === x.id
       ? h('.confirm', { role: 'group', 'aria-label': 'Delete this conversation?' }, h('p', {}, h('b', {}, 'Delete this conversation?')),
@@ -624,7 +640,7 @@ let perch, resting
 const seats = () => (perch ??= h('.perch', { 'aria-hidden': 'true' }, ALL.map((n) => h('span.away', { 'data-name': n }, face(n, 26)))))
 function seat() {
   void perch.offsetWidth // start from where they were
-  ;[...perch.children].forEach((x, i) => { x.style.setProperty('--blink', `-${(Date.now() + i * 1700) % BLINK}ms`); x.classList.toggle('away', !state.who.includes(x.dataset.name)) })
+  ;[...perch.children].forEach((x, i) => { x.style.setProperty('--blink', `-${(Date.now() + i * 1700) % BLINK}ms`); x.classList.toggle('away', !able(state.who).includes(x.dataset.name)) })
 }
 // Where the cursor is on the page: the same text in a hidden copy of the box shows where it ends.
 function cursorAt(box) {
@@ -679,12 +695,13 @@ async function goIn(folder) {
 }
 // Who builds it, and with which models. It stays open, so you can tick more than one.
 function whoBuilds(by, first) {
-  const open = ui.panel === 'agents', label = by.length > 1 ? `${by.length} agents · ${LEVELS[state.level]}` : `${NAMES[by[0]]} · ${AGENTS[by[0]].models[state.level].name}`
+  const open = ui.panel === 'agents', can = able(by), label = can.length > 1 ? `${can.length} agents · ${LEVELS[state.level]}` : `${NAMES[can[0]]} · ${AGENTS[can[0]].models[state.level].name}`
+  const plan = (n) => { const u = state.usage?.[n]; return u?.out ? ['Out of usage', u.back && [h('br'), `Back ${whenAt(u.back)}`]] : [AGENTS[n].models[state.level].name, u && [h('br'), `${u.left}% left`]] }
   const line = (id, on, mark, name, more, props) => h('button', { type: 'button', id, ...props }, h(`span.box${on ? '.on' : ''}`, { 'aria-hidden': 'true' }, mark), name, h('span.small.soft', {}, more))
   return h('span.builds', {},
-    h('button.picker', { type: 'button', id: 'pick-agents', 'aria-label': `Who builds it: ${label}`, 'aria-expanded': String(open), onclick: () => { ui.panel = open ? null : 'agents'; next = null; draw() } }, !first && faces(by), h('span', {}, label), svg(ICONS.down, 16)),
+    h('button.picker', { type: 'button', id: 'pick-agents', 'aria-label': `Who builds it: ${label}`, 'aria-expanded': String(open), onclick: () => { ui.panel = open ? null : 'agents'; next = null; draw(); if (!open) checkUsage() } }, !first && faces(can), h('span', {}, label), svg(ICONS.down, 16)),
     open && h('.menu.crew', {}, h('p.small.soft', { id: 'crew-title' }, 'Who builds it'),
-      h('.some', { role: 'group', 'aria-labelledby': 'crew-title' }, ALL.map((n) => line(`who-${n}`, by.includes(n), by.includes(n) && svg(ICONS.tick, 14), h('b', {}, face(n, 20), NAMES[n]), AGENTS[n].models[state.level].name, { role: 'checkbox', 'aria-checked': String(by.includes(n)), onclick: () => tickAgent(n, by) }))),
+      h('.some', { role: 'group', 'aria-labelledby': 'crew-title' }, ALL.map((n) => line(`who-${n}`, by.includes(n), by.includes(n) && svg(ICONS.tick, 14), h('b', {}, face(n, 20), NAMES[n]), plan(n), { role: 'checkbox', 'aria-checked': String(by.includes(n)), 'aria-disabled': isOut(n) ? 'true' : null, onclick: () => { if (!isOut(n)) tickAgent(n, by) } }))),
       h('.some', { role: 'group', 'aria-label': 'Models' }, Object.entries(LEVELS).map(([k, name]) => line(`level-${k}`, state.level === k, null, h('b', {}, name), USES[k], { 'aria-pressed': String(state.level === k), onclick: () => act('level', { level: k }) })))))
 }
 // The box you type in: large on the start page, at the bottom of a conversation.
@@ -754,10 +771,10 @@ async function follow() {
 }
 
 // Stopping one agent only makes sense while another can still give you a result.
-const canStop = (live, n) => !live.added && !live.recheck && !['Finished', 'Stopped', 'Not available'].includes(live.steps[n]) && live.names.some((x) => x !== n && !['Stopped', 'Not available'].includes(live.steps[x]))
+const canStop = (live, n) => !live.added && !live.recheck && !live.continues && !['Finished', 'Stopped', 'Not available'].includes(live.steps[n]) && live.names.some((x) => x !== n && !['Stopped', 'Not available'].includes(live.steps[x]))
 function confirmCancel(live) {
   const done = live.judging ? live.names : live.added || live.recheck ? [] : live.names.filter((n) => live.steps[n] === 'Finished')
-  const text = live.answers ? 'Every agent has answered, so you can read them yourself instead of waiting.' : live.judging ? 'Every version is finished, so you can choose one yourself instead of waiting.' : done.length ? `${list(done)} ${done.length > 1 ? 'have finished, so you can look at those versions' : 'has finished, so you can look at that version'} now.` : live.recheck ? 'Your versions stay as they are.' : 'The work so far will be lost.'
+  const text = live.answers ? 'Every agent has answered, so you can read them yourself instead of waiting.' : live.judging ? 'Every version is finished, so you can choose one yourself instead of waiting.' : done.length ? `${list(done)} ${done.length > 1 ? 'have finished, so you can look at those versions' : 'has finished, so you can look at that version'} now.` : live.recheck ? 'Your versions stay as they are.' : live.continues ? 'What was done before this is kept.' : 'The work so far will be lost.'
   return h('.card.stack.asking', { role: 'group', 'aria-label': 'Stop this build?' }, h('div', {}, h('p', {}, h('b', {}, 'Stop this build?')), h('p.small', {}, text)),
     h('.row', {}, done.length > 0 && button('See what’s finished', async () => { ui.cancelling = false; await act('finish') }, 'main'),
       h(`button${done.length ? '' : '.main'}`, { type: 'button', id: 'keep-building', onclick: keepBuilding }, 'Keep building'), button('Stop it', cancel)))
@@ -779,6 +796,11 @@ function steppingForward(t, name) {
   return h('span.forward', { 'aria-hidden': 'true', style: `--passed:-${passed}ms` }, rest.map((n, i) => h('span', { style: `--from:${-18 - i * 10}px` }, face(n))), h('span', {}, face(name)))
 }
 
+// Nothing stops because it's quiet. It's only said, so you can decide.
+const quiet = (live) => !ui.cancelling && Object.entries(live.quiet ?? {}).map(([n, minutes]) => h('.stack.hush', { role: 'group', 'aria-label': `${NAMES[n]} is quiet` },
+  h('p', { role: 'status' }, h('b', {}, `${NAMES[n]} has been quiet for ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`), ' It may just be on a long step.'),
+  h('.row', {}, button('Keep waiting', () => act('calm', { name: n }), 'main'), button(`Stop ${NAMES[n]}`, () => (live.names.length > 1 ? act('stop', { name: n }) : cancel())))))
+
 function progress(live) {
   const order = [...Object.keys(STEPS), 'Finished']
   const at = (n) => (live.judging ? 5 : Math.max(order.indexOf(live.steps[n]), 0)), all = live.names.length > 1
@@ -786,21 +808,35 @@ function progress(live) {
     h('.row', {}, all && stage(live, at),
       h('div', {}, heading(live.judging ? 'Finding the one that stands out' : live.recheck ? 'Getting your versions ready' : all ? 'Your agents are building this' : `${NAMES[live.names[0]]} is working on it`),
         h('p.small.soft', {}, live.judgingSince ? [changing(COMPARING, live.judgingSince), ' · ', time(live.judgingSince)] : 'Your project doesn’t change until you choose.'))),
-    live.names.map((n) => [h('.lane', {}, who(n, NAMES[n]),
-      h('p', { 'aria-live': 'polite' }, [live.installing?.[n] ? `Installing ${live.installing[n]}` : STEPS[live.steps[n]] ? changing(STEPS[live.steps[n]], (live.started?.[n] ?? Date.now()) - live.names.indexOf(n) * 12_000) : live.steps[n], live.whys?.[n] && `: ${live.whys[n]}`]),
+    live.names.map((n) => { const out = live.out?.[n]; return [h(`.lane${out ? '.out' : ''}`, {}, who(n, NAMES[n]),
+      h('p', { 'aria-live': 'polite' }, out ? ['Out of usage', out.back > Date.now() && ` until ${until(out.back)}`] : [live.installing?.[n] ? `Installing ${live.installing[n]}` : STEPS[live.steps[n]] ? changing(STEPS[live.steps[n]], (live.started?.[n] ?? Date.now()) - live.names.indexOf(n) * 12_000) : live.steps[n], live.whys?.[n] && `: ${live.whys[n]}`]),
       h('.stages', { 'aria-hidden': 'true' }, !['Stopped', 'Not available'].includes(live.steps[n]) && order.map((_, i) => h(`i${i < at(n) || at(n) >= 4 ? '.done' : i === at(n) ? '.now' : ''}`, i === at(n) ? { style: inStep(1800) } : {}))),
-      live.started?.[n] && live.steps[n] !== 'Not available' && time(live.started[n], live.ended[n]),
-      live.started?.[n] && live.steps[n] !== 'Not available' && h('button.link', { type: 'button', id: `watch-${n}`, 'aria-expanded': String(ui.watch.includes(n)), 'aria-label': `${ui.watch.includes(n) ? 'Hide' : 'View'} what ${NAMES[n]} is doing`, onclick: () => { toggle('watch', n); follow() } }, ui.watch.includes(n) ? 'Hide' : 'View'),
-      ), ui.watch.includes(n) && live.started?.[n] && [feed(n), canStop(live, n) && h('div', {}, button(`Stop only ${NAMES[n]}`, () => act('stop', { name: n }), 'link'))]])), readyNow(live)]
+      live.started?.[n] && (out || live.steps[n] !== 'Not available') && time(live.started[n], live.ended[n]),
+      live.started?.[n] && (out || live.steps[n] !== 'Not available') && h('button.link', { type: 'button', id: `watch-${n}`, 'aria-expanded': String(ui.watch.includes(n)), 'aria-label': `${ui.watch.includes(n) ? 'Hide' : 'View'} what ${NAMES[n]} is doing`, onclick: () => { toggle('watch', n); follow() } }, ui.watch.includes(n) ? 'Hide' : 'View'),
+      ), ui.watch.includes(n) && live.started?.[n] && [feed(n), canStop(live, n) && h('div', {}, button(`Stop only ${NAMES[n]}`, () => act('stop', { name: n }), 'link'))]] }), quiet(live)), readyNow(live)]
+}
+
+// Nobody finished, because whoever could ran out of usage. What they did is kept, and the first one back goes on with it.
+function ranOut(t, latest, gone) {
+  const { out } = t.outcome, v = t.versions, all = Object.keys(v), many = out.length > 1, [first] = out, { back, isBack } = v[first], name = NAMES[first]
+  if (t.waiting) return h('.card.stack', {}, h('.row.goes-on', {}, face(t.waiting.name, 22), h('div', {}, heading(`${NAMES[t.waiting.name]} goes on ${whenAt(t.waiting.at)}`), h('p.small.soft', {}, 'Keep Standout open and it carries on by itself.'))),
+    latest && h('div', {}, h('button', { type: 'button', id: 'dont-wait', onclick: () => act('dontwait', { run: t.id }) }, 'Don’t wait')))
+  const go = back ? h('button.main', { type: 'button', onclick: () => holdOn(t.id) }, many ? `Keep going ${whenAt(back)}` : `Wait for ${name}`) : !busy() && button(isBack ? 'Keep going' : `Try ${name} again`, () => keepGoing(t.id), 'main')
+  const others = !busy() && ALL.filter((n) => !out.includes(n) && !(all.length > 1 && all.includes(n)) && !isOut(n)).map((n) => button(`Use ${NAMES[n]} instead`, () => again(inFull(t), [n], undefined, sentWith(t))))
+  return h('.card.stack', {}, heading(many ? out.length === all.length ? 'All your agents ran out of usage' : `${list(out)} ran out of usage` : `${name} ran out of usage`),
+    h('p', {}, many ? `Everything they’ve done so far is kept.${isBack ? ` ${name} is back now.` : back ? ` ${name} is back first.` : ''}` : `${isBack ? 'It’s back now. ' : back ? `It’s back ${whenAt(back)}. ` : ''}Everything it’s done so far is kept.`),
+    many && out.map((n) => h('.lane', {}, who(n, NAMES[n]), h('p', {}, v[n].isBack ? 'Back now' : v[n].back ? `Back ${whenAt(v[n].back)}` : 'Out of usage'))),
+    all.filter((n) => !out.includes(n)).map((n) => gone(n)),
+    latest && !t.lost && h('.row', {}, go, others, many && button('Edit the request', () => write(inFull(t), sentWith(t)), 'link')))
 }
 
 // What the agents answered.
 function reply(t, latest) {
   const o = t.outcome, v = t.versions, all = Object.keys(v), names = all.filter((n) => !o.same?.[n]), finished = names.filter((n) => !v[n].failed), rest = (...shown) => finished.filter((n) => !shown.includes(n))
   const rerun = latest && !busy() && h('.row', {}, button('Run it again', () => again(inFull(t), undefined, undefined, sentWith(t))), button('Edit the request', () => write(inFull(t), sentWith(t)), 'link'))
-  const tryToo = (n) => latest && !busy() && h('.row', {}, ALL.filter((x) => x !== n).map((x) => button(`Have ${NAMES[x]} try it too`, () => { askToNotify(); act('also', { run: t.id, name: x }) }, 'link')))
+  const tryToo = (n) => latest && !busy() && h('.row', {}, ALL.filter((x) => x !== n && !isOut(x)).map((x) => button(`Have ${NAMES[x]} try it too`, () => { askToNotify(); act('also', { run: t.id, name: x }) }, 'link')))
   // What became of an agent that has no version to show.
-  const gone = (n, so = '') => (v[n].failed === SIGNED_OUT ? signedOut(n, so) : h('p', {}, v[n].failed === STOPPED ? `You stopped ${NAMES[n]}${so}.` : `${NAMES[n]} ${v[n].unavailable ? 'wasn’t available' : 'didn’t finish'} (${v[n].failed})${so}.`))
+  const gone = (n, so = '') => (v[n].out ? h('p', {}, `${NAMES[n]} ran out of usage before it finished${so}.${v[n].back ? ` It’s back ${whenAt(v[n].back)}.` : ''}`) : v[n].failed === SIGNED_OUT ? signedOut(n, so) : h('p', {}, v[n].failed === STOPPED ? `You stopped ${NAMES[n]}${so}.` : `${NAMES[n]} ${v[n].unavailable ? 'wasn’t available' : 'didn’t finish'} (${v[n].failed})${so}.`))
   const missing = all.length > 2 && all.filter((n) => v[n].failed).map((n) => gone(n))
   // What the judges made of it, and then the versions to go on with.
   const results = (...content) => h('.card.stack', {}, content, missing, goOn(t))
@@ -817,6 +853,7 @@ function reply(t, latest) {
         t.needs.length > 0 && h('div', {}, h('button', { type: 'button', id: `install-${t.id}`, disabled: !!ui.installing, onclick: () => installPackages(t.id) }, ui.installing === t.id ? 'Installing…' : t.needs.length === 1 ? 'Install it' : 'Install them')), noteFor(t.id)),
       h('.row', {}, t.canUndo && button('Undo', () => undo(t.id)), openButton(t, t.used), button('See what changed', () => showCode(t.id, t.used), 'link')), noteFor(`${t.id}/${t.used}`, t, t.used))
   }
+  if (o.out) return ranOut(t, latest, gone)
   if (t.lost) return h('.card.stack', {}, heading('This builds on a version you took out'), h('p', {}, 'Add the earlier change again to get this one back, or just ask for something new.'))
   if (o.packages) {
     const built = finished.filter((n) => v[n].changed), one = built.length === 1, all = new Set(built.flatMap((n) => v[n].packages ?? [])), it = all.size === 1
@@ -934,7 +971,7 @@ function goTo(run) {
 
 const screens = {
   home: () => [h('.home', {}, h('h1', { tabindex: '-1' }, h('label', { for: 'ask' }, state.started ? `What’s next for ${projectName()}?` : 'What should we build?')), h('.sit', {}, seats(), composer(true)),
-    h('p.small.soft.line', {}, state.who.length > 1 && 'Each agent gives it their best. You get the one that stands out.'),
+    h('p.small.soft.line', {}, able(state.who).length > 1 && 'Each agent gives it their best. You get the one that stands out.'),
     ui.panel && panels[ui.panel]?.(), elsewhere(),
     state.last && h('.row.between', {}, h('p.small.soft.last', {}, `${NAMES[state.last.name]}’s version is in ${state.last.project}: “${state.last.request.slice(0, 90)}${state.last.request.length > 90 ? '…' : ''}”`), button('Undo it', () => undo(state.last.id)))), seat],
 
@@ -1097,4 +1134,4 @@ async function refresh() {
   try { await update() } catch { if (state) say('The app isn’t running. Start it again in the terminal.') }
   setTimeout(refresh, state?.live || state?.building ? 1000 : 4000)
 }
-refresh()
+refresh().then(checkUsage)

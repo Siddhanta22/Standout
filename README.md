@@ -48,7 +48,9 @@ If that port is taken, choose another one:
 PORT=4200 npm start
 ```
 
-Claude and Codex build unless you choose otherwise, and Antigravity joins when you tick it. Every ticked agent keeps getting your messages until you change it, and each starts from the version you went on with. Every build uses your own accounts with the agents you ticked, and counts towards their limits.
+Claude and Codex build unless you choose otherwise, and Antigravity joins when you tick it. Every ticked agent keeps getting your messages until you change it, and each starts from the version you went on with. Every build uses your own accounts with the agents you ticked, and counts towards their limits. The menu shows how much usage each one has left.
+
+If an agent runs out of usage, the others carry on and you still get a result. It sits out until it's back, then joins again by itself. If nobody is left to build, their work so far is kept, and Standout can go on with it as soon as the first one is back.
 
 ## Your files
 
@@ -100,6 +102,7 @@ npm test
 | `database.mjs` | Starts an empty Postgres for a version that needs one, and deletes it after |
 | `testing.mjs` | Runs a project’s own tests, in any language |
 | `awake.mjs` | Time limits that don't count while the computer sleeps |
+| `usage.mjs` | How much usage each agent has left, and when it's back |
 | `system.mjs` | Sandboxing, and what differs between systems |
 | `design/gen.py` | Generates the design boards |
 
