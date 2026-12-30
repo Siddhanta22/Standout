@@ -252,7 +252,7 @@ async function sendNow() {
   if (!r) return
   if (!live) reset()
   draw(); focusAsk()
-  if (live) say(r.late ? 'They’re just finishing. Your message goes out right after.' : 'Your agents have it.')
+  if (live) say(r.late ? 'They’re just finishing. Your message goes out right after.' : 'Sent to your agents.')
 }
 // Its files come back into the box as if you'd just added them.
 const waitingFiles = () => state.next.files.map((name) => ({ name, src: `/api/waiting/${state.chat}/${encodeURIComponent(name)}` }))
@@ -330,6 +330,7 @@ async function go(what, data = {}) {
   drafts[from] = [draft, attached]; changes[from] = ui.change
   const r = await act(what, data)
   if (!r) return
+  say('') // what it still says is about the other one
   reset()
   ui.listOpen = false; ui.deleting = null; ui.renaming = null; look('')
   const to = state.chat ?? 'new', [text, files] = drafts[to] ?? ['', []]
