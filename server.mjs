@@ -462,7 +462,7 @@ const version = (id, n, copy, { diff, shot, note, ...v }) => ({ ...v, note: read
 function show(t, turns, undoable) {
   const user = turns.find((x) => cameWith(x, turns).some((y) => y.run === t.id))
   const versions = Object.fromEntries(Object.entries(t.results).map(([n, v]) => [n, { ...version(t.id, n, t.copies[n], v), points: t.points[n] }]))
-  return { id: t.id, request: t.request, files: t.files, asked: t.asked, added: t.added, versions, outcome: t.outcome, used: t.used, undone: t.undone, cameWith: cameWith(t, turns), inProject: t.used ?? (user ? cameWith(user, turns).find((y) => y.run === t.id).name : null), skipped: t.skipped,
+  return { id: t.id, at: t.at, request: t.request, files: t.files, asked: t.asked, added: t.added, versions, outcome: t.outcome, used: t.used, undone: t.undone, cameWith: cameWith(t, turns), inProject: t.used ?? (user ? cameWith(user, turns).find((y) => y.run === t.id).name : null), skipped: t.skipped,
     canUndo: !!t.used && canUndo(t, undoable), needs: t.used && canUndo(t, undoable) ? needs(t) : [], continued: turns.find((x) => x.from?.run === t.id)?.from.name ?? null, compared: turns.find((x) => x.also === t.id)?.added ?? null, includes: !!t.from, lost: !t.used && lostBase(t, turns) }
 }
 
@@ -478,8 +478,8 @@ function state() {
   }
   const undoable = applied(), { from, choose } = base(turns), next = upNext(settings.chat)
   return { ...common, screen: 'chat', from: from?.name ?? null, choose: choose ?? null, next: next && { request: next.request, files: next.files }, notAdded: notAdded(turns), turns: turns.map((t) => show(t, turns, undoable)),
-    paused: paused && { id: paused.id, request: paused.job.request, files: paused.job.files ?? [], asked: paused.job.asked ?? null, question: paused.question, added: paused.job.added ?? null, names: paused.names, kept: paused.kept, lost: paused.lost },
-    live: here && { id: here.id, versions: Object.fromEntries(here.names.filter(early).map((n) => [n, version(here.id, n, here.ready[n].copy, brief(here.ready[n].result))])), whys: here.whys, installing: here.installing, recheck: !!here.recheck, closed: here.closed, request: here.request, files: here.files, asked: here.asked, change: here.change, added: here.added, names: here.names, steps: here.steps, judging: here.judging, error: here.error, started: here.started, ended: here.ended, judgingSince: here.judgingSince } }
+    paused: paused && { id: paused.id, at: startedAt(paused.id), request: paused.job.request, files: paused.job.files ?? [], asked: paused.job.asked ?? null, question: paused.question, added: paused.job.added ?? null, names: paused.names, kept: paused.kept, lost: paused.lost },
+    live: here && { id: here.id, at: startedAt(here.id), versions: Object.fromEntries(here.names.filter(early).map((n) => [n, version(here.id, n, here.ready[n].copy, brief(here.ready[n].result))])), whys: here.whys, installing: here.installing, recheck: !!here.recheck, closed: here.closed, request: here.request, files: here.files, asked: here.asked, change: here.change, added: here.added, names: here.names, steps: here.steps, judging: here.judging, error: here.error, started: here.started, ended: here.ended, judgingSince: here.judgingSince } }
 }
 
 // ---------- Projects ----------

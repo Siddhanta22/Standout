@@ -71,7 +71,15 @@ const CAST = {
 const UNKNOWN = ['#545b74', '<path d="M2 19v-7a10 10 0 0 1 20 0v7a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z"/>', 12]
 const face = (n, size = 18) => { const [colour, body, eyes, look = '#fff'] = CAST[n] ?? UNKNOWN; return h('span.face', { 'aria-hidden': 'true' }, svg(`<g fill="${colour}" stroke="none">${body}</g><g class="eyes" fill="${look}" stroke="none"><ellipse cx="8.7" cy="${eyes}" rx="1.7" ry="2.5"/><ellipse cx="15.3" cy="${eyes}" rx="1.7" ry="2.5"/></g>`, size)) }
 const who = (n, text) => h('span.who', {}, face(n), text)
-const asked = (x) => [!x.added && attachments(sentWith(x)), h('p.asked', { tabindex: '0', 'aria-label': 'Your request' }, x.added ? `Have ${NAMES[x.added]} try it too` : x.request), !x.added && x.asked && [h('p.said', {}, x.asked.question), h('p.asked', {}, x.asked.answer)]]
+const asked = (x) => [!x.added && attachments(sentWith(x)), h('p.asked', { tabindex: '0', id: `asked-${x.id}`, 'aria-label': 'Your request' }, x.added ? `Have ${NAMES[x.added]} try it too` : x.request), !x.added && x.asked && [h('p.said', {}, x.asked.question), h('p.asked', {}, x.asked.answer)], !x.added && sentBar(x)]
+// Shown when you point at a message you sent, or tap it.
+const sentAt = (at) => { const d = new Date(at), today = d.toDateString() === new Date().toDateString(); return d.toLocaleString('en-GB', { ...(!today && { day: 'numeric', month: 'short' }), hour: '2-digit', minute: '2-digit' }) }
+const sentBar = (x) => h('.bar', {}, h('span.small', {}, sentAt(x.at)),
+  h('button.icon', { type: 'button', id: `copy-${x.id}`, 'aria-label': 'Copy this message', title: 'Copy', onclick: () => copyText(inFull(x)) }, svg(ICONS.copy, 17)),
+  !state.paused?.question && h('button.icon', { type: 'button', id: `reuse-${x.id}`, 'aria-label': 'Use this message again', title: 'Use again', onclick: () => useAgain(x) }, svg(ICONS.again, 17)))
+async function copyText(text) { try { await navigator.clipboard.writeText(text); say('Copied.') } catch { say('That couldn’t be copied. Select it and copy it yourself.') } }
+// Back into the box with its files, after anything you've already typed.
+const useAgain = (x) => write([draft, inFull(x)].filter((y) => y.trim()).join('\n'), [...attached, ...sentWith(x)].slice(0, MOST))
 const toggle = (list, id) => { ui[list] = ui[list].includes(id) ? ui[list].filter((x) => x !== id) : [...ui[list], id]; draw() }
 
 let acted = 0 // counts clicks, so an older status reply can't undo a newer screen
@@ -912,6 +920,8 @@ const ICONS = {
   stop: '<rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor"/>',
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4"/><path d="m13 7 4 4"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+  again: '<path d="M4 10h11a5 5 0 0 1 0 10h-3"/><path d="m8 6-4 4 4 4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   clip: '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7l-8.500 8.500a1.700 1.700 0 0 1-2.400-2.400L14.500 7"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',

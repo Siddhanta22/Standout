@@ -192,4 +192,6 @@ button:has(> svg:first-child):not(.picker, .icon, .bin) { display: inline-flex; 
 [hidden] { display: none !important; }
 @media (max-width: 480px) { .tools .stop span { display: none; } } /* the square says it, and the agents keep their room */
 .next { display: flex; flex-direction: column; gap: 2px; scroll-margin: 90px 0 190px; } .next .asked { background: var(--shade); color: var(--soft); } .next .thumbs { justify-content: flex-end; margin-bottom: 8px; }
-.next .row { justify-content: flex-end; gap: 4px; color: var(--soft); } .next .icon { width: 36px; min-height: 36px; padding: 0; display: grid; place-items: center; border: 0; background: none; color: inherit; } .next .icon:hover { background: var(--shade); } .next .icon:last-child { margin-right: -9px; } .next .link { margin: 0 6px; }
+.next .row { justify-content: flex-end; gap: 4px; color: var(--soft); } :is(.next, .bar) .icon { width: 36px; min-height: 36px; padding: 0; display: grid; place-items: center; border: 0; background: none; color: inherit; } :is(.next, .bar) .icon:hover { background: var(--shade); } :is(.next, .bar) .icon:last-child { margin-right: -9px; } .next .link { margin: 0 6px; }
+.bar { align-self: flex-end; display: flex; align-items: center; gap: 2px; margin: -14px 0 -10px; color: var(--soft); opacity: 0; } .bar > span { margin-right: 6px; }
+.turn:has(> .asked:hover) > .bar, .turn:has(> .asked:focus) > .bar, .bar:hover, .bar:focus-within { opacity: 1; }

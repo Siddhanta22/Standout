@@ -1274,6 +1274,31 @@ test('a long paste becomes a file, and a short one stays in the box', { skip: !f
   } finally { await browser.close() }
 })
 
+test('a message you sent can be copied or used again, with its files', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(async () => { ${code} })()`, returnByValue: true, awaitPromise: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  try {
+    await t.post('internet', { allow: false })
+    await t.post('build', { request: 'make it green', files: [{ name: 'a.txt', data: Buffer.from('one').toString('base64') }] })
+    const { id } = await t.until((s) => !s.live)
+    await browser.go(t.url)
+    await until(`document.getElementById('reuse-${id}')`)
+    await browser.send('Emulation.setFocusEmulationEnabled', { enabled: true })
+    assert.equal(await on(`return getComputedStyle(document.querySelector('.bar')).opacity`), '0')
+    await on(`document.getElementById('asked-${id}').focus()`) // as a tap does
+    assert.equal(await on(`return getComputedStyle(document.querySelector('.bar')).opacity`), '1')
+    assert.match(await on(`return document.querySelector('.bar span').textContent`), /^\d\d:\d\d$/)
+    await on(`navigator.clipboard.writeText = async (x) => { window.copied = x }; document.getElementById('copy-${id}').click()`)
+    assert.equal(await until(`window.copied`), 'make it green')
+    await on(`const box = document.getElementById('ask'); box.value = 'and please'; box.dispatchEvent(new Event('input')); document.getElementById('reuse-${id}').click()`)
+    assert.deepEqual(await on(`return [document.getElementById('ask').value, document.querySelector('.composer .thumb a').textContent]`), ['and please\nmake it green', 'a.txt'])
+    await on(`document.getElementById('send').click()`)
+    const s = await t.until((x) => !x.live && x.turns?.length === 2)
+    assert.deepEqual([s.request, s.files], ['and please\nmake it green', ['a.txt']])
+  } finally { await browser.close() }
+})
+
 test('any folder from the folder window works, and Git is set up when it has none', async () => {
   const t = await app()
   const picks = (line) => fs.writeFileSync(t.window, `#!/bin/sh\n${line}\n`, { mode: 0o755 })
