@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { activity, ending, installs } from '../activity.mjs'
+import { activity, doing, ending, installs } from '../activity.mjs'
 
 const show = (e) => activity(JSON.stringify(e), '/runs/ab12').map((x) => [x.text, x.code])
 const claude = (...content) => ({ type: 'assistant', message: { content } })
@@ -14,6 +14,30 @@ test('what each agent does, in plain words', () => {
   assert.deepEqual(show(codex('item.completed', { type: 'command_execution', command: 'x' })), [])
   assert.deepEqual(show(codex('item.completed', { type: 'file_change', changes: [{ path: '/runs/ab12/a.js', kind: 'add' }, { path: 'b.js', kind: 'update' }] })), [['Wrote', 'a.js'], ['Edited', 'b.js']])
   for (const junk of ['', 'plain words', '{"type":"assistant"}', '[1]', 'null']) assert.deepEqual(activity(junk, '/x'), [])
+})
+
+test('what each agent is doing right now', () => {
+  const now = (e) => doing(JSON.stringify(e), '/runs/ab12')
+  const uses = (name, input) => now(claude({ type: 'tool_use', name, input }))
+  assert.deepEqual(uses('Read', { file_path: '/runs/ab12/src/a.js' }), { kind: 'read', what: 'a.js' })
+  assert.deepEqual(uses('Write', { file_path: '/runs/ab12/a.js' }), { kind: 'write', what: 'a.js' })
+  assert.deepEqual(uses('Edit', { file_path: 'b.js' }), { kind: 'edit', what: 'b.js' })
+  assert.deepEqual(uses('Grep', { pattern: 'hours' }), { kind: 'search', what: 'hours' })
+  assert.deepEqual(uses('Bash', { command: 'npm test', description: 'Run the tests' }), { kind: 'run', what: 'Run the tests', code: 'npm test' })
+  assert.deepEqual(uses('Bash', { command: 'node /runs/ab12/a.js\nls' }), { kind: 'run', what: '', code: 'node a.js' })
+  assert.deepEqual(now({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'x', content: 'ok' }] } }), { over: true })
+  assert.equal(now(claude({ type: 'text', text: 'hm' })), null)
+  // Codex reads and searches through commands, and its own screens say so.
+  for (const [command, kind, what, code] of [["sed -n '1,200p' src/a.js", 'read', 'a.js'], ['cat a.js | head -20', 'read', 'a.js'], ['rg -n "opening hours" src', 'search', 'opening hours'], ['rg --files', 'list', ''], ['cd web && ls -la', 'list', ''], ['npm test', 'run', '', 'npm test'],
+    ["cat > a.js <<'EOF'\nx\nEOF", 'run', '', "cat > a.js <<'EOF'"], ['cat a.js && npm test', 'run', '', 'cat a.js && npm test'], ['ls missing 2>/dev/null', 'list', '']]) assert.deepEqual(now(codex('item.started', { type: 'command_execution', command: `/bin/zsh -lc "${command.replace(/(["\\$])/g, '\\$1')}\"` })), { kind, what, ...(code && { code }) }, command)
+  assert.deepEqual(now(codex('item.completed', { type: 'command_execution', command: 'x' })), { over: true })
+  assert.deepEqual(now(codex('item.completed', { type: 'file_change', changes: [{ path: '/runs/ab12/a.js', kind: 'add' }] })), { kind: 'write', what: 'a.js', over: true })
+  assert.deepEqual(now(codex('item.started', { type: 'file_change', changes: [{ path: 'a.js', kind: 'update' }, { path: 'b.js', kind: 'update' }] })), { kind: 'edit', what: 'files' })
+  assert.deepEqual(now(codex('item.started', { type: 'web_search', query: 'bakeries' })), { kind: 'web', what: 'bakeries' })
+  assert.deepEqual(now(codex('item.completed', { type: 'reasoning', text: '**Checking the menu**\n\nI should' })), { kind: 'think', what: 'Checking the menu' })
+  const step = (state, name, parameters) => now({ event: 'step_update', step_update: { conversation_id: 'z', step_index: 1, step_type: 'tool', state, tool_info: { name, parameters } } })
+  assert.deepEqual([step('ACTIVE', 'read_file', { Path: '/runs/ab12/a.js' }), step('ACTIVE', 'edit_file', { Path: 'a.js' }), step('ACTIVE', 'run_command', { CommandLine: 'ls' }), step('DONE', 'run_command', {})], [{ kind: 'read', what: 'a.js' }, { kind: 'edit', what: 'a.js' }, { kind: 'run', what: '', code: 'ls' }, { over: true }])
+  for (const junk of ['', 'plain words', '{"type":"assistant"}', '[1]', 'null', '{"type":"item.started"}', '{"event":"step_update"}']) assert.equal(doing(junk, '/x'), null)
 })
 
 test('an install is named, and what it printed is shown once it ends', () => {
