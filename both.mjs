@@ -29,9 +29,9 @@ import { RESULTS, lay, readCopies, readMade, readProject, readablePrompt, tellMa
 import { screenshots } from './screenshots.mjs'
 import { caches, keptFrom, looksTested, readHow, readTests, testsPrompt, testsSchema } from './testing.mjs'
 import { filesIn, needsSetting, overview, planPrompt, planSchema, readPlan, tryAll, tryPrompt } from './trying.mjs'
+import { ranOut, readUsage } from './usage.mjs'
 import { SYSTEM, cleanEnv, copyFolder, findAgent, lockedAway, missing, sandboxed, sweep, toolsIn, workFolder } from './system.mjs'
 
-const TIME_LIMIT = 20 * 60_000
 const JUDGE_TIME_LIMIT = 5 * 60_000
 const ADVICE_TIME_LIMIT = 2 * 60_000
 const SHORTEST = 'codex' // says the same in half the words, so it writes the advice when it can
@@ -60,7 +60,10 @@ for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(130))
 
 // Only used when the app started this script.
 const tell = (message) => { if (process.connected) process.send(message) }
-const step = (name, text, why) => tell({ agent: name, step: text, why })
+// Any sign of life from an agent, so the app can say when one has been quiet for long.
+const heard = {}
+const alive = (name) => { if (Date.now() - (heard[name] ?? 0) > 5000) { heard[name] = Date.now(); tell({ heard: name }) } }
+const step = (name, text, why, out) => tell({ agent: name, step: text, why, out })
 process.on('disconnect', () => process.exit(130)) // the app closed
 const quit = Object.fromEntries(Object.keys(AGENTS).map((n) => [n, new AbortController()])) // closes the app an agent's version is running in
 process.on('exit', () => Object.values(quit).forEach((q) => q.abort()))
@@ -70,13 +73,13 @@ process.on('message', ({ stop: name }) => {
   for (const [child, agent] of running) if (agent === name) stop(child)
 })
 
-function run(cmd, args, { cwd, input = '', limit = TIME_LIMIT, extraEnv = {}, agent, onLine, onText }) {
+function run(cmd, args, { cwd, input = '', limit, extraEnv = {}, agent, onLine, onText }) {
   if (stopped.has(agent)) return Promise.resolve({ ok: false, out: '', err: '', timedOut: false })
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { cwd, env: { ...env, ...extraEnv }, detached: true })
     running.set(child, agent)
     let out = '', err = '', timedOut = false
-    const callOff = after(limit, () => { timedOut = true; stop(child) })
+    const callOff = limit ? after(limit, () => { timedOut = true; stop(child) }) : () => {} // building has none: you can always stop it yourself
     const done = (code) => { callOff(); running.delete(child); resolve({ ok: code === 0, code, out, err, timedOut }) }
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8')
     let line = ''
@@ -139,10 +142,11 @@ If the person has to do or know something before they can use the result, end yo
 // They want to look at their own page, but the sandbox stops a browser halfway, and then macOS tells you Chrome crashed.
 const NO_BROWSER = 'Browsers can’t open here, so don’t try to start one.'
 
-const buildPrompt = (request, rules) => `Complete this request in the project in the current folder.
+// `begun` is what it had already changed when it ran out of usage.
+const buildPrompt = (request, rules, begun) => `Complete this request in the project in the current folder.
 
 ${task(request, toBuild)}
-${rules ? `\n<project_rules>\n${rules}\n</project_rules>\n` : ''}
+${begun?.length ? `\nYou already started on this, and were cut off before you finished. Your work so far is in this folder: ${begun.slice(0, 40).join(', ')}${begun.length > 40 ? ' and more' : ''}. Something may be half done. Look it over first, then finish the job from there.\n` : ''}${rules ? `\n<project_rules>\n${rules}\n</project_rules>\n` : ''}
 Work without asking questions; make sensible choices. Only change files in this folder. ${online ? 'You can use the internet to look things up and to install packages with npm. Never send anything from this project anywhere.' : 'There is no internet access, so use what is already installed.'} Don't start long-running servers. ${NO_BROWSER} Pictures of any page are taken for you afterwards. If you make a new web app that needs a server, let \`npm start\` start it, on the port in the PORT environment variable and without any other settings (if it needs a password, it makes one on first start and saves it in a file that Git ignores), unless the request or the project calls for something other than Node. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing. If they only asked a question, or for your opinion, change nothing either: answer it in your final message. Look at the project before you say anything about it, start with the answer itself, use plain words, and make it no longer than it needs to be.
 
 If the result is a plain web page (an index.html that opens directly), also save ${DEMO} in this folder: a short script that, run in the open page, fills it with realistic sample data through the page's own controls. It is only used to take screenshots and is removed afterwards, so don't link to it or mention it.
@@ -236,7 +240,7 @@ function build(name, bin, copy, prompt, limit, shots = []) {
   fs.mkdirSync(downloads, { recursive: true })
   const more = { extraEnv: { npm_config_cache: path.join(downloads, 'npm'), TMPDIR: downloads } }
   const onLine = (line) => activity(line, real).forEach((did) => tell({ by: name, did }))
-  return start('build', name, bin, { copy: real, downloads, pictures: shots }, { cwd: copy, input: prompt, limit, agent: name, onLine, ...more })
+  return start('build', name, bin, { copy: real, downloads, pictures: shots }, { cwd: copy, input: prompt, limit, agent: name, onLine, onText: () => alive(name), ...more })
 }
 
 // Tells the page about an install while it happens. `agent` is whose version it's for.
@@ -376,12 +380,11 @@ async function tryOut(name, copy, plan, { bins, project, request, note, demo, ru
 }
 
 // Builds, then shows the agent its own page once so it can fix what looks wrong.
-async function buildAndReview(name, bin, copy, gitDir, request, rules, log, planned, existing) {
-  const deadline = awake() + TIME_LIMIT
+async function buildAndReview(name, bin, copy, gitDir, request, rules, log, planned, existing, begun) {
   const demoFile = path.join(copy, DEMO)
   const readDemo = () => (fs.existsSync(demoFile) ? fs.readFileSync(demoFile, 'utf8') : '')
   const seen = putFiles(copy)
-  const first = await build(name, bin, copy, buildPrompt(request, rules), TIME_LIMIT, seen)
+  const first = await build(name, bin, copy, buildPrompt(request, rules, begun), null, seen)
   log(first)
   if (!first.ok) return { r: first, said: '' }
   let said = closing(first), demo = readDemo()
@@ -392,7 +395,7 @@ async function buildAndReview(name, bin, copy, gitDir, request, rules, log, plan
   const mine = shots.length && changes(gitDir, copy)
   if (mine) {
     git(gitDir, copy, 'commit', '-qm', 'first version', '--no-verify')
-    const second = await build(name, bin, copy, reviewPrompt(request, shots, said, existing && mine), Math.max(deadline - awake(), 1), [...seen, ...shots])
+    const second = await build(name, bin, copy, reviewPrompt(request, shots, said, existing && mine), null, [...seen, ...shots])
     log(second)
     if (second.ok) { said = lastWord(said, closing(second)); demo = readDemo() || demo }
     else { git(gitDir, copy, 'reset', '-q', '--hard'); git(gitDir, copy, 'clean', '-qfd') } // keep the working first version
@@ -407,7 +410,6 @@ const closing = (r) => withoutSample(ending(r.out).said ?? '').trim().slice(0, 1
 const blind = (text) => text.replace(new RegExp(`\\b(${Object.entries(NAMES).flat().join('|')})\\b(?!\\.md)`, 'gi'), 'the developer')
 
 function whyFailed(r) {
-  if (r.timedOut) return 'it took too long'
   const why = (ending(r.out).problem || r.err.trim().split('\n').slice(-3).join(' ') || 'it stopped unexpectedly').slice(0, 400)
   return SIGNED_OUT.test(why) ? 'it isn’t signed in' : NOT_INCLUDED.test(why) ? 'your plan doesn’t include this model' : why
 }
@@ -609,7 +611,7 @@ function startingPoint(project, runDir, dest) {
     for (const f of ['start.json', 'carried.json']) optional(path.join(earlier, f), path.join(runDir, f))
     return
   }
-  const same = job?.also ?? job?.recheck, id = same ?? job?.from?.run
+  const same = job?.also ?? job?.recheck ?? job?.continues, id = same ?? job?.from?.run
   if (!id) return fs.writeFileSync(path.join(runDir, 'start.json'), JSON.stringify(copyProject(project, dest)))
   const earlier = earlierRun(id), { copies } = readJson(earlier, 'result.json')
   copyFolder(same ? copies.before : copies[job.from.name], dest)
@@ -645,6 +647,17 @@ function reuse(name, runDir, dest, results) {
   return 'done'
 }
 
+// What an agent had done when it ran out of usage. It goes on from there.
+function goOnFrom(name, runDir, dest) {
+  const earlier = job?.continues && earlierRun(job.continues), old = earlier && readJson(earlier, 'result.json'), from = old?.results[name]?.out && old.copies[name], gitDir = path.join(runDir, `${name}.git`)
+  if (!from || !fs.existsSync(from) || !fs.existsSync(path.join(earlier, `${name}.git`))) return null
+  copyFolder(from, dest)
+  copyFolder(path.join(earlier, `${name}.git`), gitDir)
+  for (const f of [FILES, 'both-screenshots', DEMO]) fs.rmSync(path.join(dest, f), { recursive: true, force: true })
+  changes(gitDir, dest) // so Git sees it all
+  return changedFiles(gitDir, dest).map((f) => f.path)
+}
+
 const EMPTY = (name) => ({ diff: '', note: '', model: `${modelOf(name)}, ${EFFORT}`, minutes: '', checks: {}, shots: [], files: 0 })
 
 async function main() {
@@ -676,6 +689,7 @@ async function main() {
     tidy(name)
   }
   process.on('exit', () => Object.keys(folders).forEach((name) => { try { tidy(name) } catch {} }))
+  const begun = {} // what an agent that ran out had already done
   const again = new Set() // versions that only have to be checked again
   for (const name of ['before', ...names]) {
     let kept
@@ -690,7 +704,8 @@ async function main() {
       results[name] = { ...EMPTY(name), failed: 'it isn’t installed', unavailable: true }
       step(name, 'Not available', results[name].failed)
     }
-    else { copies[name] = work(name); copyFolder(copies.before, copies[name]); snapshot(path.join(runDir, `${name}.git`), copies[name]) } // the exact same start for all
+    else if (copies[name] = work(name), begun[name] = goOnFrom(name, runDir, copies[name])) continue
+    else { copyFolder(copies.before, copies[name]); snapshot(path.join(runDir, `${name}.git`), copies[name]) } // the exact same start for all
   }
 
   const existing = filesIn(copies.before).length > 0
@@ -700,7 +715,7 @@ async function main() {
   }
 
   helpers = bins
-  console.log(`${names.map((n) => NAMES[n]).join(' and ')} building this. It can take up to 20 minutes.`)
+  console.log(`${names.map((n) => NAMES[n]).join(' and ')} building this.`)
   const planned = makePlan(names.filter((n) => bins[n]), bins, copies.before, request, runDir).catch(() => readPlan(null)) // meanwhile, so nobody waits for it
   // The same tester for every version, and no agent is always the one. A version from before keeps the tester it had.
   const testers = Object.keys(bins).sort(() => Math.random() - 0.5), first = job?.resume && readJson(earlierRun(job.resume), 'begun.json').testers[0]
@@ -754,13 +769,14 @@ async function main() {
     const gitDir = path.join(runDir, `${name}.git`)
     const log = (r) => fs.appendFileSync(path.join(runDir, `${name}.log`), `${r.out}\n${r.err}\n`)
     try {
-      const { r, said, demo } = await buildAndReview(name, bins[name], copies[name], gitDir, request, rules, log, planned, existing)
+      const { r, said, demo } = await buildAndReview(name, bins[name], copies[name], gitDir, request, rules, log, planned, existing, begun[name])
       if (sent.length) fs.rmSync(path.join(copies[name], FILES), { recursive: true, force: true })
       const diff = changes(gitDir, copies[name]), note = blind(said), { start } = readNote(said)
       const failed = stopped.has(name) ? 'you stopped it' : r.ok ? null : whyFailed(r)
+      const out = failed && !stopped.has(name) && await ranOut(failed, () => readUsage(name, bins[name], level))
       const minutes = ((awake() - started) / 60_000).toFixed(1)
       console.log(`  ${NAMES[name]} ${failed ? `didn't finish: ${failed}` : `finished in ${minutes} min${diff ? '' : ' and says no changes are needed'}`}`)
-      results[name] = { failed, unavailable: !!failed && !stopped.has(name) && !r.timedOut && UNAVAILABLE.test(failed), diff, note, start, demo, model: `${modelOf(name)}, ${EFFORT}`, minutes, checks: {}, shots: [], files: failed ? 0 : changedFiles(gitDir, copies[name]).length, ...(!diff && said !== note && { said }) } // in an answer, a name that was hidden from the judges can matter
+      results[name] = { failed, unavailable: !!failed && !stopped.has(name) && (!!out || UNAVAILABLE.test(failed)), ...(out && { out: true, back: out.back }), diff, note, start, demo, model: `${modelOf(name)}, ${EFFORT}`, minutes, checks: {}, shots: [], files: failed ? 0 : changedFiles(gitDir, copies[name]).length, ...(!diff && said !== note && { said }) } // in an answer, a name that was hidden from the judges can matter
       if (!failed) {
         git(gitDir, copies[name], 'commit', '-qm', 'finished', '--allow-empty', '--no-verify')
         await checkVersion(name)
@@ -769,10 +785,10 @@ async function main() {
       results[name] = { ...EMPTY(name), failed: `something went wrong: ${e.message.slice(0, 300)}` }
     }
     settle(name)
-    if (stopped.has(name)) Object.assign(results[name], { failed: 'you stopped it', unavailable: false, checks: {} })
-    const { failed, unavailable } = results[name]
+    if (stopped.has(name)) Object.assign(results[name], { failed: 'you stopped it', unavailable: false, out: false, checks: {} })
+    const { failed, unavailable, out, back } = results[name]
     if (!failed) keep(runDir, name, copies[name], results[name])
-    step(name, unavailable ? 'Not available' : failed ? 'Stopped' : 'Finished', stopped.has(name) ? null : failed)
+    step(name, unavailable ? 'Not available' : failed ? 'Stopped' : 'Finished', stopped.has(name) ? null : failed, out ? { back } : null)
   }))
   for (const n of names) { const r = results[n]; delete results[n]; results[n] = r } // the same order every time, whoever finished first
   const finished = Object.keys(results).filter((n) => !results[n].failed)

@@ -3,10 +3,23 @@
 import fs from 'node:fs'
 import { execFileSync } from 'node:child_process'
 const args = process.argv.slice(2), me = args[0] === 'exec' ? 'codex' : process.argv[1].endsWith('extra-agent.mjs') ? 'extra' : 'claude'
+// What it says about its plan: { used, resets } in a file the test may write, in the shape its own program uses.
+const plan = (name) => { try { return JSON.parse(fs.readFileSync(`${process.env.HOME}/usage-${name}`, 'utf8')) } catch { process.exit(1) } }
+if (args[0] === 'app-server') {
+  const { used, resets } = plan('codex'), { createInterface } = await import('node:readline')
+  for await (const line of createInterface({ input: process.stdin })) {
+    const { id } = JSON.parse(line)
+    if (id === 1) console.log('{"id":1,"result":{}}')
+    if (id === 2) console.log(JSON.stringify({ id, result: { rateLimits: { primary: { usedPercent: used, resetsAt: resets }, secondary: { usedPercent: 6, resetsAt: resets + 90_000 }, credits: { hasCredits: false } } } }))
+  }
+}
 const prompt = fs.readFileSync(0, 'utf8'), request = /<request>([\s\S]*?)<\/request>/.exec(prompt)?.[1] ?? '', says = (word) => request.includes(word)
 const codes = Object.fromEntries([...prompt.matchAll(/This is the end of ([A-Z])\. Its code is (\w+)\./g)].map(([, l, code]) => [l, says(`UNSEEN-${me}`) ? '' : code]))
 const page = args[args.indexOf('--mcp-config') + 1]?.startsWith?.('{"mcpServers') ? JSON.parse(args[args.indexOf('--mcp-config') + 1]).mcpServers.page.args : JSON.parse(args.find((a) => a.startsWith('mcp_servers.page.args='))?.slice(22) ?? 'null')
-if (page) { // the tester: it asks the running version whose it is, and the request says what it should find
+if (prompt === '/usage') {
+  const { used, resets } = plan(me)
+  console.log(JSON.stringify({ result: `Current session: ${used}% used · 3h of 5h · resets ${resets} (America/New_York)\nCurrent week (all models): 12% used · resets Jan 1, 2030 at 11am` }))
+} else if (page) { // the tester: it asks the running version whose it is, and the request says what it should find
   const job = JSON.parse(page[1]), whose = /by (claude|codex|extra)/.exec(await (await fetch(job.url)).text())?.[1]
   const worked = says(`FAILS-${whose}`) || (says(`FLAKY-${whose}`) && me === 'claude') ? 'no' : 'yes'
   fs.writeFileSync(job.picture, 'after trying it')
@@ -78,12 +91,15 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
     while (!fs.existsSync(`${process.env.HOME}/go2`)) await new Promise((r) => setTimeout(r, 100))
   }
   if (says('COUNT')) fs.appendFileSync(`${process.env.HOME}/builds`, `${me}\n`)
+  const dry = new RegExp(`DRY-${me}(?:-(\\d+[smhd]))?`).exec(request) // runs out of usage halfway, until it's told to go on
+  if (dry && !prompt.includes('You already started on this')) { fs.writeFileSync('half.txt', `half by ${me}`); console.error(`You've hit your usage limit.${dry[1] ? ` Try again in ${dry[1]}.` : ''}`); process.exit(1) }
+  if (dry) fs.writeFileSync(`${process.env.HOME}/went-on`, prompt)
   if (says(`PAUSE-${me}`) && !fs.existsSync(`${process.env.HOME}/paused`)) { fs.writeFileSync(`${process.env.HOME}/paused`, ''); await new Promise((r) => setTimeout(r, 60_000)) } // slow only the first time
   if (says(`LATE-${me}`)) while (!fs.existsSync(`${process.env.HOME}/go`)) await new Promise((r) => setTimeout(r, 100)) // until the test says so
   if (says(`QUIET-${me}`)) process.exit(1)
   if (says(`OUT-${me}`)) { console.error('Not logged in · Please run /login'); process.exit(1) }
   if (says(`SLOW-${me}`)) await new Promise((r) => setTimeout(r, 60_000))
-  if (says(`BREAK-${me}`) || (says(`ONCE-${me}`) && !fs.existsSync(`${process.env.HOME}/again`))) { console.error('usage limit reached'); process.exit(1) }
+  if (says(`BREAK-${me}`) || (says(`ONCE-${me}`) && !fs.existsSync(`${process.env.HOME}/again`))) { console.error('service unavailable'); process.exit(1) }
   if (says('NOTES')) console.log(JSON.stringify(me === 'claude' ? { type: 'result', result: 'Made it. I also saved `both-demo.js` for the pictures.\n\nTo get started:\n- Run npm start with your Claude key' } : { type: 'item.completed', item: { type: 'agent_message', text: 'Made it.\n\nTo get started:\n- Run npm start with your Claude key' } }))
   if (says('LOOK')) { fs.appendFileSync(`${process.env.HOME}/looked`, `${me} built with ${fs.existsSync('both-files') ? fs.readdirSync('both-files') : 'none'}, ${args.filter((a) => a.includes('both-files')).length} attached\n`); if (says('KEEP')) fs.copyFileSync('both-files/like this.png', 'logo.png') }
   if (says('TELL')) fs.writeFileSync('told.txt', prompt)
