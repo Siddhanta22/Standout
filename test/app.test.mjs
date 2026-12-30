@@ -7,6 +7,7 @@ import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { openBrowser } from '../browser.mjs'
 import { findPostgres } from '../database.mjs'
 import { findBrowser } from '../system.mjs'
 
@@ -72,6 +73,55 @@ test('when the judges disagree there is no clear best, and either can be used', 
   const name = outcome.winner === 'claude' ? 'codex' : 'claude'
   await t.post('use', { name })
   assert.equal(t.read('made.txt'), `<b>by ${name}</b>\n`)
+})
+
+test('typing goes on from the best result, and with no clear best your message waits until you pick', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app()
+  await t.post('internet', { allow: false })
+  await t.build('do it')
+  const browser = await openBrowser({ internet: true }), on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const picks = () => on(`return [...document.querySelectorAll('.go input')].map((x) => [x.id.split('-').at(-1), x.checked])`)
+  const type = (text) => on(`const box = document.getElementById('ask'); box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event('input')); box.form.requestSubmit()`)
+  const shown = async (ok) => { for (let i = 0; i < 100; i++) { if (ok(await picks())) return picks(); await new Promise((r) => setTimeout(r, 100)) } throw new Error(JSON.stringify(await picks())) }
+  try {
+    await browser.go(t.url)
+    assert.deepEqual(await shown((x) => x.length), [['claude', true], ['codex', false]])
+    await type('SECOND SPLIT')
+    let s = await t.until((x) => x.turns.length === 2)
+    assert.equal(s.turns[0].continued, 'claude')
+    assert.deepEqual((await shown((x) => x.length && !x.some(([, on]) => on))).map(([n]) => n).sort(), ['claude', 'codex'])
+    await type('do it again')
+    await new Promise((r) => setTimeout(r, 500))
+    s = await t.state()
+    assert.deepEqual([s.live, s.turns.length, await on(`return document.getElementById('ask').value`)], [null, 2, 'do it again'])
+    await on(`document.querySelector('.go input[id$=codex]').click()`)
+    s = await t.until((x) => x.turns.length === 3)
+    assert.deepEqual([s.turns[1].continued, s.request], ['codex', 'do it again'])
+  } finally { await browser.close() }
+})
+
+test('the line above the message box counts what isn’t in your project, and adds it all at once', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app()
+  await t.post('internet', { allow: false })
+  await t.build('do it')
+  await t.build('SECOND')
+  const browser = await openBrowser({ internet: true }), on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const line = () => on(`return document.querySelector('.waiting span')?.textContent ?? null`)
+  const until = async (want) => { for (let i = 0; i < 100; i++) { if (await line() === want) return; await new Promise((r) => setTimeout(r, 100)) } throw new Error(await line()) }
+  try {
+    await browser.go(t.url)
+    await until('2 changes not in your project yet')
+    await on(`document.getElementById('pick-changes').click()`)
+    assert.deepEqual(await on(`return [...document.querySelectorAll('.changes li')].map((x) => [...x.children].map((y) => y.textContent))`), [['do it', 'Claude', 'Best result'], ['SECOND', 'Claude', 'Best result']])
+    assert.equal(t.read('made.txt'), null)
+    await on(`document.getElementById('add-all').click()`)
+    await until(null)
+    assert.deepEqual([t.read('made.txt'), t.read('second.txt')], ['<b>by claude</b>\n', 'second by claude\n'])
+    assert.match(await on(`return document.querySelector('.turn:last-of-type').textContent`), /Both changes are in your project/)
+    await on(`[...document.querySelectorAll('button')].find((b) => b.textContent === 'Undo').click()`)
+    await until('2 changes not in your project yet')
+    assert.deepEqual([t.read('made.txt'), t.read('second.txt')], [null, null])
+  } finally { await browser.close() }
 })
 
 test('one judge writes the advice, without knowing whose version is whose', async () => {
@@ -326,13 +376,30 @@ test('with more than one version, a change waits until you say which one', async
   assert.equal((await t.post('build', { request: 'make it red' })).status, 400)
   assert.equal((await t.state()).turns.length, 1) // nothing was sent
   await t.post('build', { request: 'SECOND', change: { run, name: 'codex' } }) // not the suggested one
-  assert.deepEqual((await t.state()).who, ['codex'])
+  assert.deepEqual((await t.state()).who, ['claude', 'codex'])
   s = await t.until((x) => !x.live)
-  assert.deepEqual([Object.keys(s.versions), s.turns[0].continued, s.choose, s.from, s.who], [['codex'], 'codex', null, 'codex', ['codex']])
-  assert.equal((await t.post('build', { request: 'NOTHING' })).status, 200) // and it isn't asked again
-  await t.until((x) => !x.live)
-  await t.post('use', { run: s.turns.at(-1).id, name: 'codex' })
+  assert.deepEqual([Object.keys(s.versions), s.turns[0].continued, s.choose.run, s.who], [['claude', 'codex'], 'codex', s.turns.at(-1).id, ['claude', 'codex']]) // both went on from it
+  await t.post('use', { name: 'codex' })
   assert.deepEqual([t.read('made.txt'), t.read('second.txt')], ['<b>by codex</b>\n', 'second by codex\n'])
+})
+
+test('every ticked agent keeps getting your messages, until you change it yourself', async () => {
+  const t = await app(), both = ['claude', 'codex']
+  await t.build('do it')
+  assert.deepEqual((await t.post('use', { name: 'claude' })).state.who, both) // using a version doesn't change who's next
+  let s = await t.build('SECOND')
+  assert.deepEqual([Object.keys(s.versions), s.who], [both, both])
+  assert.match((await t.code('codex', 'second.txt')).lines.join(), /second by codex/)
+  await t.post('use', { name: 'codex' })
+  assert.deepEqual([t.read('made.txt'), t.read('second.txt')], ['<b>by claude</b>\n', 'second by codex\n']) // Codex went on from Claude's
+  await t.post('who', { who: 'codex' })
+  s = await t.build('do it again')
+  assert.deepEqual([Object.keys(s.versions), s.who], [['codex'], ['codex']])
+  const { chat } = s
+  await t.post('fresh')
+  assert.deepEqual((await t.post('reopen', { id: chat })).state.who, ['codex']) // each conversation remembers its own
+  await t.post('fresh')
+  assert.deepEqual((await t.state()).who, both)
 })
 
 test('an agent you picked yourself makes the change, whichever version you choose', async () => {
@@ -356,7 +423,7 @@ test('a fix goes only to the agent whose version doesn’t start, and carries on
   assert.equal((await t.post('build', { request: 'x', change: { run, name: 'nobody' } })).status, 400)
   assert.equal((await t.post('build', { request: 'SECOND TELL fix it', change: { run, name, fix: true } })).status, 200)
   s = await t.until((x) => !x.live)
-  assert.deepEqual([Object.keys(s.versions), s.outcome.kind, s.turns[0].continued, s.who], [[name], 'single', name, [name]]) // and later changes stay with it
+  assert.deepEqual([Object.keys(s.versions), s.outcome.kind, s.turns[0].continued, s.who], [[name], 'single', name, ['claude', 'codex']]) // and later changes go to everyone again
   await t.post('build', { request: `SLOW-${name}`, change: { run: s.turns.at(-1).id, name } })
   s = await t.until((x) => x.live?.steps?.[name] === 'Building')
   assert.deepEqual(s.live.change, { run: s.turns.at(-1).id, name }) // so cancelling can put it back as it was
@@ -764,12 +831,12 @@ test('earlier conversations can be reopened, and Undo never removes the wrong on
   assert.equal(t.read('made.txt'), null)
 })
 
-test('a follow-up goes to the agent you chose, which is told what came before', async () => {
+test('a follow-up goes to every ticked agent, and each is told what came before', async () => {
   const t = await app()
   await t.build('first idea')
-  assert.deepEqual((await t.post('use', { name: 'codex' })).state.who, ['codex'])
+  assert.deepEqual((await t.post('use', { name: 'codex' })).state.who, ['claude', 'codex'])
   const s = await t.build('SECOND TELL')
-  assert.deepEqual([s.turns.length, s.outcome.kind, Object.keys(s.versions)], [2, 'single', ['codex']])
+  assert.deepEqual([s.turns.length, s.outcome.kind, Object.keys(s.versions)], [2, 'best', ['claude', 'codex']])
   assert.equal(t.read('second.txt'), null)
   await t.post('use', { name: 'codex' })
   assert.deepEqual([t.read('second.txt'), t.read('made.txt')], ['second by codex\n', '<b>by codex</b>\n'])
@@ -781,7 +848,6 @@ test('a follow-up goes to the agent you chose, which is told what came before', 
   assert.equal((await t.post('undo', { run: s.turns[0].id })).status, 409)
   await t.post('undo')
   assert.deepEqual([t.read('second.txt'), t.read('made.txt')], [null, '<b>by codex</b>\n'])
-  // Your own pick wins over the suggestion.
   assert.deepEqual((await t.post('who', { who: 'all' })).state.who, ['claude', 'codex'])
   assert.deepEqual(Object.keys((await t.build('third')).versions), ['claude', 'codex'])
 })
@@ -1047,7 +1113,7 @@ test('three agents: when each judge prefers another, it is a close call and a ch
   assert.equal((await t.post('build', { request: 'SECOND' })).status, 400)
   await t.post('build', { request: 'SECOND', change: { run: s.choose.run, name: 'extra' } })
   const next = await t.until((x) => !x.live)
-  assert.deepEqual([Object.keys(next.versions), next.who], [['extra'], ['extra']])
+  assert.deepEqual([Object.keys(next.versions), next.who], [['claude', 'codex', 'extra'], ['claude', 'codex', 'extra']])
 })
 
 test('three agents: one that fails something is out, and the rest are judged', async () => {

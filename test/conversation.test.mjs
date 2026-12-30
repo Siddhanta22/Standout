@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { base, lastWord, readNote, remember, withoutSample } from '../conversation.mjs'
+import { base, cameWith, lastWord, notAdded, readNote, remember, withoutSample } from '../conversation.mjs'
 
 const v = (note, more = {}) => ({ failed: null, diff: true, note, ...more })
 const turn = (id, more = {}) => ({ id, request: `ask ${id}`, results: { claude: v('note C'), codex: v('note X') }, outcome: { kind: 'best', winner: 'claude', difference: 'It has a picture.' }, used: null, undone: false, from: null, on: [], also: null, ...more })
@@ -11,16 +11,29 @@ test('where a follow-up starts', () => {
   assert.deepEqual(base([turn('1', { results: { claude: v('note C') } })]), { from: { run: '1', name: 'claude' } })
   assert.deepEqual(base([turn('1')]), { choose: { run: '1', names: ['claude', 'codex'], suggested: 'claude' } })
   assert.deepEqual(base([turn('1', { used: 'codex' })]), {})
-  assert.deepEqual(base([turn('1', { undone: true })]), {})
+  assert.equal(base([turn('1', { undone: 'codex' })]).choose?.run, '1') // out of the project, but still where you were
   assert.deepEqual(base([turn('1', { outcome: { kind: 'near', winner: 'codex' } })]), { choose: { run: '1', names: ['codex', 'claude'], suggested: 'codex' } })
   assert.deepEqual(base([turn('1', { outcome: { kind: 'unjudged' } })]), { choose: { run: '1', names: ['claude', 'codex'], suggested: null } })
   const failed = turn('2', { outcome: { kind: 'failed' }, results: { claude: v('', { failed: 'x' }) } })
   assert.deepEqual(base([turn('1'), failed]), { choose: { run: '1', names: ['claude', 'codex'], suggested: 'claude' } })
   // A change you stopped leaves the choice open again.
   assert.equal(base([turn('1'), turn('2', { from: { run: '1', name: 'codex' }, outcome: { kind: 'failed', stopped: true }, results: { codex: v('', { failed: 'x' }) } })]).choose?.run, '1')
-  assert.deepEqual(base([turn('1', { undone: true }), turn('2', { on: ['1'] })]), {})
-  // Undo means going on from the project as it is, not from something older.
-  assert.deepEqual(base([turn('1'), turn('2', { from: { run: '1', name: 'claude' }, undone: true })]), {})
+  assert.equal(base([turn('1', { undone: 'claude' }), turn('2', { on: ['1'] })]).choose?.run, '1') // the second needs the first one back
+  assert.equal(base([turn('1'), turn('2', { from: { run: '1', name: 'claude' }, undone: 'claude' })]).choose?.run, '2')
+  // Once the version it went on from is in the project, a try that came to nothing leaves you with the project itself.
+  assert.deepEqual(base([turn('1', { used: 'claude' }), { ...failed, from: { run: '1', name: 'claude' } }]), {})
+})
+
+test('changes that aren’t in the project yet', () => {
+  const on = (run, name = 'claude') => ({ from: { run, name } }), one = { results: { claude: v('note C') } }
+  assert.deepEqual(notAdded([]), [])
+  assert.deepEqual(notAdded([turn('1', one)]), [{ run: '1', name: 'claude' }])
+  assert.deepEqual(notAdded([turn('1'), turn('2', on('1', 'codex'))]), [{ run: '1', name: 'codex' }, { run: '2', name: null }]) // the newest is yours to pick
+  assert.deepEqual(notAdded([turn('1', { used: 'claude' }), turn('2', { ...one, on: ['1'] })]), [{ run: '2', name: 'claude' }])
+  // Adding the newest brings the earlier ones along, and so does taking it out.
+  const added = [turn('1'), turn('2', { ...on('1'), used: 'claude' })]
+  assert.deepEqual([notAdded(added), cameWith(added[1], added)], [[], [{ run: '1', name: 'claude' }]])
+  assert.equal(notAdded([turn('1'), turn('2', { ...on('1'), undone: 'claude' })]).length, 2)
 })
 
 test('versions that are the same leave nothing to choose', () => {
