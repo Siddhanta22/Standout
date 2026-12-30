@@ -596,6 +596,15 @@ const openEditor = (id, name) => new Promise((resolve, reject) => {
   execFile(...editor(folder), (e) => (e ? reject(new Problem('VS Code didn’t open. Is it installed?')) : resolve({})))
 })
 
+// Your real project, whatever versions there are of it.
+const showProject = (how) => new Promise((resolve, reject) => {
+  const { project } = state()
+  if (!project || !fs.existsSync(project)) throw new Problem('The project folder has moved or was deleted.')
+  if (!['finder', 'editor'].includes(how)) throw new Problem('Not found.', 404)
+  const [command, args] = how === 'editor' ? editor(project) : ['open', [project]]
+  execFile(process.env.OPEN_WINDOW || command, args, (e) => (e ? reject(new Problem(how === 'editor' ? 'VS Code didn’t open. Is it installed?' : 'Finder didn’t open. Try again.')) : resolve({})))
+})
+
 // Opens Terminal with the agent's own sign-in running. You sign in there yourself; Standout never sees it.
 const signIn = (name) => new Promise((resolve, reject) => {
   if (!ALL.includes(name)) throw new Problem('Unknown agent.')
@@ -640,6 +649,7 @@ const actions = {
   undo: ({ run, force }) => takeBack(run, force === true),
   open: ({ run, name }) => openVersion(run, name),
   install: ({ run }) => install(run),
+  show: ({ how }) => showProject(how),
   signin: ({ name }) => signIn(name),
   editor: ({ run, name }) => openEditor(run, name),
 }

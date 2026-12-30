@@ -23,7 +23,7 @@ async function app(env = {}) {
   fs.mkdirSync(project); fs.writeFileSync(path.join(project, 'readme.txt'), 'line one\nmine\n'); execFileSync('git', ['init', '-q'], { cwd: project })
   const t = { root, project, home, window, read: (f) => { try { return fs.readFileSync(path.join(project, f), 'utf8') } catch { return null } } }
   t.start = async () => {
-    const child = spawn(process.execPath, [path.join(import.meta.dirname, '../server.mjs')], { env: { ...process.env, PORT: '0', BOTH_RUNS: runs, HOME: home, FOLDER_WINDOW: window, TERMINAL_WINDOW: path.join(root, 'terminal'), CLAUDE_BIN: fake, CODEX_BIN: fake, ...env }, stdio: ['ignore', 'pipe', 'inherit'] })
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, '../server.mjs')], { env: { ...process.env, PORT: '0', BOTH_RUNS: runs, HOME: home, FOLDER_WINDOW: window, TERMINAL_WINDOW: path.join(root, 'terminal'), OPEN_WINDOW: path.join(root, 'open'), CLAUDE_BIN: fake, CODEX_BIN: fake, ...env }, stdio: ['ignore', 'pipe', 'inherit'] })
     servers.push(child); t.child = child
     t.url = await new Promise((ok) => child.stdout.on('data', (d) => { const m = /http:\S+/.exec(d); if (m) ok(m[0]) }))
   }
@@ -1296,6 +1296,29 @@ test('a message you sent can be copied or used again, with its files', { skip: !
     await on(`document.getElementById('send').click()`)
     const s = await t.until((x) => !x.live && x.turns?.length === 2)
     assert.deepEqual([s.request, s.files], ['and please\nmake it green', ['a.txt']])
+  } finally { await browser.close() }
+})
+
+test('the project name opens your real project in Finder or VS Code', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true }), opened = path.join(t.root, 'opened')
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  const asked = async () => { for (let i = 0; i < 50 && !fs.existsSync(opened); i++) await new Promise((r) => setTimeout(r, 100)); const x = fs.readFileSync(opened, 'utf8').trim(); fs.rmSync(opened); return x }
+  fs.writeFileSync(path.join(t.root, 'open'), `#!/bin/sh\necho "$@" > '${opened}.part' && mv '${opened}.part' '${opened}'\n`, { mode: 0o755 }) // stands in for macOS opening things
+  try {
+    await t.build('first')
+    await browser.go(t.url)
+    for (const [id, wanted] of [['show-finder', t.project], ['show-editor', `-a Visual Studio Code ${t.project}`]]) {
+      await until(`document.getElementById('pick-project')`)
+      await on(`document.getElementById('pick-project').click()`)
+      await until(`document.getElementById('${id}')`)
+      await on(`document.getElementById('${id}').click()`)
+      assert.equal(await asked(), wanted)
+      assert.equal(await on(`return document.querySelector('.where .menu')`), null)
+    }
+    assert.equal((await t.post('show', { how: 'other' })).status, 404)
+    fs.renameSync(t.project, `${t.project}-moved`)
+    assert.match((await t.post('show', { how: 'finder' })).error, /moved or was deleted/)
   } finally { await browser.close() }
 })
 

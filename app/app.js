@@ -922,6 +922,7 @@ const ICONS = {
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
   again: '<path d="M4 10h11a5 5 0 0 1 0 10h-3"/><path d="m8 6-4 4 4 4"/>',
+  code: '<path d="m8 7-5 5 5 5M16 7l5 5-5 5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   clip: '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7l-8.500 8.500a1.700 1.700 0 0 1-2.400-2.400L14.500 7"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
@@ -938,9 +939,14 @@ const ICONS = {
 // A button that opens a panel under the request box.
 const faces = (names) => h('span.faces', { 'aria-hidden': 'true' }, names.map((n) => face(n)))
 
+function where() {
+  const open = ui.panel === 'project', name = projectName(), show = (how) => { closePanel(); act('show', { how }) }
+  return h('span.where', {}, h('button.picker', { type: 'button', id: 'pick-project', 'aria-label': `Project: ${name}`, 'aria-expanded': String(open), onclick: () => { ui.panel = open ? null : 'project'; next = null; draw() } }, h('span', {}, name), svg(ICONS.down, 16)),
+    open && h('.menu', { role: 'group', 'aria-label': name }, h('button', { type: 'button', id: 'show-finder', onclick: () => show('finder') }, svg(ICONS.folder), 'Show in Finder'), h('button', { type: 'button', id: 'show-editor', onclick: () => show('editor') }, svg(ICONS.code), 'Open in VS Code')))
+}
 function top() {
   return [h('.row', {}, chatList().length > 0 && h('button.icon', { type: 'button', id: 'list', title: 'Conversations', 'aria-expanded': String(listShown()), 'aria-controls': 'side', onclick: toggleList }, svg(ICONS.list), h('span', {}, 'Conversations')), h('.logo', {}, svg(ICONS.mark, 26), 'Standout')),
-    h('.row', {}, state.screen === 'chat' && h('span.small.where', {}, state.project?.split('/').pop()),
+    h('.row', {}, state.screen === 'chat' && state.project && where(),
     state.screen === 'chat' && button('New request', fresh))].filter(Boolean)
 }
 
