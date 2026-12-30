@@ -9,7 +9,7 @@ import { readPdf } from './attached.mjs'
 import { openBrowser } from './browser.mjs'
 import { copyFolder } from './system.mjs'
 
-const MOST_PICTURES = 16, MOST_PER_FILE = 4, MOST_WORDS = 400_000, MOST_INLINE = 60_000, TALLEST = 1600
+const MOST_PICTURES = 16, MOST_PER_FILE = 4, MOST_WORDS = 5_000_000, MOST_INLINE = 60_000, TALLEST = 1600
 export const RESULTS = 'both-results', READABLE = 'both-readable' // removed or thrown away afterwards, never part of a version
 
 const ext = (file) => path.extname(file).slice(1).toLowerCase()
@@ -122,7 +122,8 @@ export function dressed(value, code) {
 const attribute = (tag, name) => { const v = new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1]; return v === undefined ? v : plain(v) }
 async function readSheets(file) {
   const parts = await partsOf(file), get = async (name) => (parts.includes(name) ? part(file, name) : '')
-  const [book, links, strings, styles] = await Promise.all(['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/sharedStrings.xml', 'xl/styles.xml'].map(get))
+  const bare = async (name) => { const xml = await get(name); return /<\w+:(workbook|sst|styleSheet)[\s>]/.test(xml) ? xml.replace(/<(\/?)\w+:/g, '<$1') : xml }
+  const [book, links, strings, styles] = await Promise.all(['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/sharedStrings.xml', 'xl/styles.xml'].map(bare))
   const shared = [...strings.matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => plain(m[1].replace(/<rPh[\s\S]*?<\/rPh>/g, '')))
   const own = Object.fromEntries([...styles.matchAll(/<numFmt\s[^>]*>/g)].map(([t]) => [attribute(t, 'numFmtId'), attribute(t, 'formatCode')]))
   const ids = [...(/<cellXfs[\s\S]*?<\/cellXfs>/.exec(styles)?.[0] ?? '').matchAll(/<xf\s[^>]*>/g)].map(([t]) => attribute(t, 'numFmtId')), dates = ids.map((id) => (id >= 14 && id <= 17) || id === '22' || /[dy]/i.test((own[id] ?? '').replace(/"[^"]*"|\[[^\]]*\]|\\./g, '')))
@@ -130,6 +131,8 @@ async function readSheets(file) {
   const sheets = await Promise.all([...book.matchAll(/<sheet\s[^>]*>/g)].map(async ([t]) => ({ name: attribute(t, 'name'), hidden: /hidden/i.test(attribute(t, 'state') ?? ''), part: target[attribute(t, 'r:id')], cells: new Map() })))
   for (const s of sheets) {
     s.xml = await get(s.part)
+    if (s.xml && !/<\/(\w+:)?worksheet>\s*$/.test(s.xml.slice(-200))) throw new Error('cut short')
+    if (/<\w+:worksheet[\s>]/.test(s.xml)) { s.xml = s.xml.replace(/<(\/?)\w+:/g, '<$1'); s.prefixed = true } // some programs write it that way
     for (const [whole, tag, inside = ''] of s.xml.matchAll(/<c(\s[^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
       const at = attribute(tag, 'r'), type = attribute(tag, 't'), raw = /<v[^>]*>([\s\S]*?)<\/v>/.exec(inside)?.[1], formula = /<f[^>]*>([\s\S]+?)<\/f>/.exec(inside)?.[1]
       const value = type === 'inlineStr' ? plain(inside) : raw === undefined || raw === '' ? undefined : type === 's' ? shared[+raw] : type === 'b' ? (raw === '1' ? 'TRUE' : 'FALSE') : ['str', 'e', 'd'].includes(type) ? plain(raw) : +raw
@@ -161,7 +164,7 @@ const sheetWords = ({ sheets, charts }) => `${sheets.map((s) => {
 // A copy whose formulas have their results filled in, only for its picture.
 async function filledIn(file, { sheets, styles }, dir) {
   const quoted = styles.replace(/formatCode="([^"]*)"/g, (_, code) => `formatCode="${code.split(/(&quot;.*?&quot;|\[[^\]]*\])/).map((p, i) => (i % 2 ? p : p.replace(/[£€¥₹₩₽]/g, '&quot;$&&quot;'))).join('')}"`) // or macOS leaves the sign out
-  const changed = sheets.filter((s) => [...s.cells.values()].some((c) => c.ours || c.tried))
+  const changed = sheets.filter((s) => !s.prefixed && [...s.cells.values()].some((c) => c.ours || c.tried))
   if (!changed.length && quoted === styles) return file
   const copy = path.join(dir, path.basename(file)), parts = path.join(dir, 'parts')
   fs.copyFileSync(file, copy)
@@ -209,20 +212,71 @@ async function bookWords(file) {
 async function photograph(browser, url, to, from, room, least) {
   const size = async (width) => { await browser.send('Emulation.setDeviceMetricsOverride', { width, height: Math.round(width * 0.704), deviceScaleFactor: 2, mobile: false }); return (await browser.send('Page.getLayoutMetrics')).cssContentSize }
   await size(least)
-  await browser.go(url)
+  await browser.go(url, 150) // a finished page on this computer, with nothing left to load
   const { width: wide } = await size(least), width = Math.min(Math.max(Math.ceil(wide), least), 2400), { height } = await size(width), names = []
   for (let y = 0; y < height && names.length < room; y += TALLEST) {
     const { data } = await browser.send('Page.captureScreenshot', { captureBeyondViewport: true, clip: { x: 0, y, width, height: Math.min(TALLEST, Math.max(height - y, 1)), scale: 1 } })
     names.push(`${to}-${from + names.length}.png`)
     fs.writeFileSync(names.at(-1), Buffer.from(data, 'base64'))
   }
-  return { names, all: names.length * TALLEST >= height }
+  return { names, all: names.length * TALLEST >= height && wide <= width }
 }
+// Lines such as "Carrot ........ $22" push the price to the right in Word, but macOS leaves only a small gap. This puts that back.
+const GAP = /<span style="padding-left:[\d.]+;">\u200b?<\/span>/
+async function alignTabs(file, page) {
+  const parts = await partsOf(file), styles = parts.includes('word/styles.xml') ? await part(file, 'word/styles.xml') : '', stop = /<w:tab\s[^>]*w:val="(?:right|end)"[^>]*>/
+  const inStyle = Object.fromEntries([...styles.matchAll(/<w:style\s[^>]*w:styleId="([^"]+)"[^>]*>([\s\S]*?)<\/w:style>/g)].map(([, id, body]) => [id, stop.exec(body)?.[0]]))
+  const words = (html) => plain(html).replace(/[\s\u200b]+/g, ''), pushed = new Map()
+  for (const [p] of (await part(file, 'word/document.xml')).matchAll(/<w:p[ >][\s\S]*?<\/w:p>/g)) {
+    const tab = stop.exec(p)?.[0] ?? inStyle[/<w:pStyle w:val="([^"]+)"/.exec(p)?.[1]]
+    if (tab && p.includes('<w:tab/>')) pushed.set(words(p), /leader="(dot|middleDot)"/.test(tab) ? 'dotted' : /leader="(underscore|hyphen|heavy)"/.test(tab) ? 'solid' : 'none')
+  }
+  if (!pushed.size) return
+  fs.writeFileSync(page, fs.readFileSync(page, 'utf8').replace(/<p( class="[^"]*")?>((?:(?!<\/p>)[\s\S])*)<\/p>/g, (whole, kind = '', inside) => {
+    const line = pushed.get(words(inside))
+    return line && inside.split(new RegExp(GAP, 'g')).length === 2 ? `<p${kind} style="display:flex;align-items:baseline">${inside.replace(GAP, `<span style="flex:1;margin:0 .4em;border-bottom:2px ${line} #999"></span>`)}</p>` : whole
+  }))
+}
+
+// Tables keep the widths Word gives them, and stay centred if they were. macOS shrinks each one to fit its words.
+async function sizeTables(file, page) {
+  const html = fs.readFileSync(page, 'utf8'), tables = [...(await part(file, 'word/document.xml')).matchAll(/<w:tbl>([\s\S]*?)<w:tr[ >]/g)].map((m) => /<w:tblPr>[\s\S]*?<w:jc w:val="center"/.test(m[1]))
+  let n = 0
+  const same = html.split('<table').length - 1 === tables.length
+  fs.writeFileSync(page, html.replace(/<div style="max-width:([\d.]+px);/g, '<div style="width:$1;max-width:$1;').replace(/<table style="margin-left:/g, (whole) => (same && tables[n++] ? '<table style="margin-right:auto;margin-left:auto;--was:' : whole)))
+}
+
+// Drawing several slides at once, macOS sometimes puts a shape from one slide on another, and a judge would blame the maker for it.
+// So each slide is drawn alone, in a copy that shows only that one, and they're put back together on one page.
+const MOST_SLIDES = 12
+async function slidePages(file, dir) {
+  const book = await part(file, 'ppt/presentation.xml'), list = /(<p:sldIdLst>)([\s\S]*?)(<\/p:sldIdLst>)/.exec(book), slides = list?.[2].match(/<p:sldId\s[^>]*?(?:\/>|>[\s\S]*?<\/p:sldId>)/g) ?? []
+  if (slides.length < 2) return null
+  const [, wide, high] = /<p:sldSz\b(?=[^>]*\scx="(\d+)")(?=[^>]*\scy="(\d+)")/.exec(book) ?? [0, 16, 9], first = slides.slice(0, MOST_SLIDES), pages = []
+  for (let i = 0; i < first.length; i += 3) pages.push(...await Promise.all(first.slice(i, i + 3).map(async (slide, k) => {
+    const own = path.join(dir, `slide${i + k}`), copy = path.join(own, 'it.pptx')
+    fs.mkdirSync(path.join(own, 'ppt'), { recursive: true })
+    fs.copyFileSync(file, copy)
+    fs.writeFileSync(path.join(own, 'ppt/presentation.xml'), book.replace(list[0], () => list[1] + slide + list[3]))
+    await run('/usr/bin/zip', ['-q', copy, 'ppt/presentation.xml'], { cwd: own })
+    return (await previewPages(copy, own))[0]
+  })))
+  if (pages.some((p) => !p)) throw new Error('a slide couldn’t be drawn')
+  const page = path.join(dir, 'slides.html')
+  // Each keeps its own styles. No doctype, because macOS writes sizes without units, and no embedded pages, which a hidden browser leaves blank.
+  fs.writeFileSync(page, `<meta charset="utf-8"><body style="margin:0;background:#aab0bb">${pages.map((p) => {
+    const html = fs.readFileSync(p, 'utf8'), at = `${pathToFileURL(path.dirname(p)).href}/`
+    return `<div style="position:relative;overflow:hidden;width:976px;height:${Math.round(960 * high / wide) + 10}px"><template shadowrootmode="open">${html.replace(/(<img\s[^>]*?src=")(?=Attachment)/g, (tag) => tag + at)}</template></div>`
+  }).join('')}`)
+  return { pages: [page], all: slides.length <= MOST_SLIDES }
+}
+
 // The pages macOS draws for a preview, one for each sheet.
 async function previewPages(file, dir) {
   await run('/usr/bin/qlmanage', ['-p', '-o', dir, file])
   const made = path.join(dir, `${path.basename(file)}.qlpreview`), first = path.join(made, 'Preview.html')
   if (!fs.existsSync(first)) return []
+  if (ext(file) === 'docx') for (const fix of [alignTabs, sizeTables]) await fix(file, first).catch(() => {}) // then it only looks a little plainer
   for (const f of fs.readdirSync(made).filter((n) => n.endsWith('.pdf'))) { // charts, which a browser doesn't show inside a page
     await run('/usr/bin/sips', ['-s', 'format', 'png', path.join(made, f), '--out', path.join(made, `${f}.png`)]).catch(() => {})
     if (fs.existsSync(path.join(made, `${f}.png`))) for (const page of fs.readdirSync(made).filter((n) => n.endsWith('.html'))) fs.writeFileSync(path.join(made, page), fs.readFileSync(path.join(made, page), 'utf8').replaceAll(`"${f}"`, `"${f}.png"`))
@@ -264,11 +318,16 @@ async function readFile(file, to, room, look) {
     const pictures = []
     let all = true
     if (room) try {
-      const pages = await previewPages(sheets ? await filledIn(file, sheets, dir) : file, dir), browser = pages.length ? await look() : null
+      const start = drawn(file) && fs.statSync(file).size > 500_000 // a long table takes macOS very long, and only its start is pictured
+      if (start) fs.writeFileSync(path.join(dir, path.basename(file)), fs.readFileSync(file, 'utf8').slice(0, 200_000).replace(/\n[^\n]*$/, '\n'))
+      if (start) all = false
+      const deck = kind === 'pptx' ? await slidePages(file, dir) : null
+      if (deck) all = deck.all
+      const pages = deck?.pages ?? await previewPages(sheets ? await filledIn(file, sheets, dir) : start ? path.join(dir, path.basename(file)) : file, dir), browser = pages.length ? await look() : null
       for (const page of browser ? pages : []) {
         const left = Math.min(room, MOST_PER_FILE) - pictures.length
         if (!left) { all = false; break }
-        const shot = await photograph(browser, pathToFileURL(page).href, to, pictures.length + 1, left, ['xlsx', 'xls', 'csv', 'tsv'].includes(kind) ? 340 : 520)
+        const shot = await photograph(browser, pathToFileURL(page).href, to, pictures.length + 1, left, ['xlsx', 'xls', 'csv', 'tsv'].includes(kind) ? 340 : deck ? 976 : 520)
         pictures.push(...shot.names); all &&= shot.all
         if (!words && !drawn(file)) words = (await browser.send('Runtime.evaluate', { expression: 'document.body.innerText', returnByValue: true })).result.value ?? ''
       }
@@ -277,11 +336,12 @@ async function readFile(file, to, room, look) {
   } catch { return null } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }) }
 }
 
-const regular = (file) => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ?? false // never where a link leads
+// A real file in the version itself, never where a link leads, whether that's the file or a folder on the way.
+const regular = (file, copy) => { try { return fs.lstatSync(file).isFile() && fs.realpathSync(file).startsWith(fs.realpathSync(copy) + path.sep) } catch { return false } }
 // Reads every file in `files` that a text comparison can't show. What it finds goes in `out`.
 // `hasPage` says that the version is a page, which can be seen running, so no judgement hangs on a sound or a font. A document always counts.
 export async function readMade(copy, files, out, { hasPage = false, from = 1 } = {}) {
-  const which = files.filter((f) => (f.add === null || drawn(f.path)) && regular(path.join(copy, f.path))).map((f) => f.path)
+  const which = files.filter((f) => (f.add === null || drawn(f.path)) && regular(path.join(copy, f.path), copy)).map((f) => f.path)
     .sort((a, b) => document(b) - document(a) || a.split('/').length - b.split('/').length || inOrder(a, b)), made = []
   if (!which.length) return made
   fs.mkdirSync(out, { recursive: true })
@@ -306,7 +366,7 @@ export async function readProject(copy, files, to) {
   let left = 20
   for (const f of files.filter((n) => document(n) && !drawn(n))) {
     const file = path.join(copy, f)
-    if (!left || !regular(file) || fs.statSync(file).size > 10 << 20) continue
+    if (!left || !regular(file, copy) || fs.statSync(file).size > 10 << 20) continue
     left--
     const r = await readFile(file, path.join(to, `${flat(f)}-picture`), 0, null)
     if (r?.words.trim()) { fs.mkdirSync(to, { recursive: true }); fs.writeFileSync(path.join(to, `${flat(f)}.txt`), r.words.slice(0, MOST_WORDS)) }
@@ -332,7 +392,8 @@ export function tellMade(made = [], from, folder) {
     const text = m.words ? fs.readFileSync(path.join(from, m.words), 'utf8') : '', shown = text.slice(0, left)
     left -= shown.length
     const seen = m.pictures?.length ? ` How it looks: ${m.pictures.map((_, i) => `${folder}/${flat(m.path)}-${i + 1}.png`).join(', ')}${m.all ? '' : ', which show only part of it'}.` : ' There is no picture of it, so say nothing about how it looks.'
-    return `- ${m.path}${m.byMaker ? ' (from a readable copy its maker made)' : ''}:${seen}${text ? `\n<file name="${m.path}">\n${shown}${shown.length < text.length ? `\n… The rest is in ${folder}/${flat(m.path)}.txt. Read it.` : ''}\n</file>` : ''}`
+    const cut = text.length >= MOST_WORDS ? ' Only the first part of its words could be kept.' : ''
+    return `- ${m.path}${m.byMaker ? ' (from a readable copy its maker made)' : ''}:${seen}${cut}${text ? `\n<file name="${m.path}">\n${shown}${shown.length < text.length ? `\n… The rest is in ${folder}/${flat(m.path)}.txt. Read it.` : ''}\n</file>` : ''}`
   }).join('\n')
 }
 
@@ -347,7 +408,7 @@ export async function readCopies(folder, made, out) {
   const dir = path.join(folder, READABLE), there = fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() ? fs.readdirSync(dir).sort(inOrder) : []
   let from = made.length + 1
   for (const m of made.filter((x) => x.unread)) {
-    const own = there.find((f) => f.startsWith(`${flat(m.path)}.`) && /\.(pdf|png|jpe?g|txt|md|csv)$/i.test(f) && regular(path.join(dir, f)))
+    const own = there.find((f) => f.startsWith(`${flat(m.path)}.`) && /\.(pdf|png|jpe?g|txt|md|csv)$/i.test(f) && regular(path.join(dir, f), dir))
     if (!own) continue
     if (/\.(txt|md|csv)$/i.test(own)) {
       const words = fs.readFileSync(path.join(dir, own), 'utf8').trim()
@@ -377,7 +438,7 @@ export function toShow(made = [], changed = [], hasPage = false, request = '') {
 }
 // A spare copy to open, so typing in it by accident can't change the version. Returns the file, or the folder if there are more.
 export function spareCopy(copy, paths) {
-  const files = paths.filter((f) => canOpen(f) && regular(path.join(copy, f)))
+  const files = paths.filter((f) => canOpen(f) && regular(path.join(copy, f), copy))
   if (!files.length) return null
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-open-${process.pid}-`))
   for (const f of files) { const to = path.join(dir, f); fs.mkdirSync(path.dirname(to), { recursive: true }); copyFolder(path.join(copy, f), to) }

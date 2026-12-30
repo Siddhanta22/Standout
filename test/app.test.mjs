@@ -1653,3 +1653,42 @@ test('a judge that didn’t get to see every version has no vote', async () => {
   s = await t.build('UNSEEN-codex UNSEEN-claude')
   assert.equal(s.outcome.kind, 'unjudged')
 })
+
+test('files survive an interruption, a second agent, and a follow-up', onMac, async () => {
+  const t = await app(), opened = path.join(t.root, 'opened')
+  fs.writeFileSync(path.join(t.root, 'open'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${opened}'\n`, { mode: 0o700 })
+  await t.post('build', { request: 'DOCUMENT SLOW-codex PAUSE-codex' }) // Claude's is there early
+  const { live } = await t.until((x) => x.steps?.claude === 'Finished')
+  assert.deepEqual([live.versions.claude.file.name, (await fetch(t.url + live.versions.claude.shot)).status, (await t.post('openfile', { run: live.id, name: 'claude' })).status], ['menu.docx', 200, 200])
+  assert.equal((await t.post('openfile', { run: live.id, name: 'codex' })).status, 404)
+  await t.post('cancel')
+  await t.post('fresh'); await t.post('who', { who: 'claude' })
+  let s = await t.build('DOCUMENT')
+  assert.deepEqual([s.outcome.kind, s.versions.claude.file.name], ['single', 'menu.docx'])
+  await t.post('also', { name: 'codex' })
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.versions.claude.file.name, (await fetch(t.url + s.versions.claude.shot)).status], ['best', 'claude', 'menu.docx', 200])
+  await t.post('fresh'); await t.post('who', { who: ['claude', 'codex'] })
+  await t.post('build', { request: 'DOCUMENT PAUSE-judges' })
+  await t.until((x) => x.live?.judging && fs.existsSync(path.join(t.home, 'paused-claude')) && fs.existsSync(path.join(t.home, 'paused-codex')))
+  t.child.kill('SIGKILL'); await t.start()
+  const { paused } = await t.until((x) => x.paused)
+  await t.post('resume', { run: paused.id })
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, (await fetch(t.url + s.versions.codex.shot)).status], ['best', 'claude', 200])
+  s = await t.build('DOCUMENT LABELS') // on top of the one that stood out
+  assert.deepEqual([s.outcome.kind, s.versions.claude.file], ['best', { name: 'label.docx', more: 1 }]) // the stand-in writes both again
+})
+
+test('opening a file says what went wrong when it can’t', onMac, async () => {
+  const t = await app()
+  await t.build('DOCUMENT')
+  fs.writeFileSync(path.join(t.root, 'open'), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+  assert.match((await t.post('openfile', { name: 'claude' })).error, /menu\.docx didn’t open/)
+  await t.post('use', { name: 'claude' })
+  fs.rmSync(path.join(t.project, 'menu.docx'))
+  assert.match((await t.post('openfile', { name: 'claude' })).error, /menu\.docx has moved or was deleted/)
+  await t.post('fresh'); await t.build('do it')
+  assert.match((await t.post('openfile', { name: 'claude' })).error, /no file to open/)
+  assert.equal((await t.post('openfile', { name: '__proto__' })).status, 404)
+})

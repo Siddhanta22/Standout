@@ -55,12 +55,12 @@ export async function openBrowser({ internet = false, limit = 60_000 } = {}) {
     await send('Page.enable')
     let loaded = () => {}
     on('Page.loadEventFired', () => loaded())
-    const go = async (url) => {
+    const go = async (url, pause = 1000) => {
       const done = new Promise((r) => (loaded = r))
       const { errorText } = await send('Page.navigate', { url })
       if (errorText) throw new Error(errorText)
       await Promise.race([done, wait(15_000)])
-      await wait(1000) // time to draw itself
+      await wait(pause) // time to draw itself
     }
     return { send, on, go, close }
   } catch (e) { await close(); throw e }
