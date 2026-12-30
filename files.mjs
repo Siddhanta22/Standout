@@ -175,18 +175,57 @@ export function bringUpToDate(project, listed, { runDir: earlier, name, copy }, 
   fs.writeFileSync(path.join(runDir, 'carried.json'), JSON.stringify(Object.fromEntries([...mine].map((f) => [f, hash(path.join(dest, f))]))))
 }
 
-export function useVersion(project, runDir, name, copy, { force = false, check = false } = {}) {
-  const from = beginning(runDir), { start, carried } = from
+// Everything a version changes, and what was left out for safety.
+function broughtBy(runDir, name, copy, { carried }) {
   const all = [...new Set([...Object.keys(carried), ...changedFiles(path.join(runDir, `${name}.git`), copy).map((f) => f.path)])]
   const skipped = all.filter((f) => leaveOut(f) || look(path.join(copy, f))?.isSymbolicLink())
-  const files = all.filter((f) => !skipped.includes(f))
+  return { files: all.filter((f) => !skipped.includes(f)), skipped }
+}
+const since = (f, now, its, { start, carried }) => now !== (start[f] ?? null) && now !== its && !(f in carried && now === carried[f])
+
+const isText = (file) => { const data = fs.readFileSync(file); return data.length < 2_000_000 && !data.includes(0) }
+// `dest` is a copy of the project. This puts a version in it. Where both changed the same part, the file gets both, with marks around them.
+// Tells which files have those, which can't be combined at all, and which a package manager writes.
+export function layTogether(dest, { runDir, name, copy }, marks) {
+  const from = beginning(runDir), marked = [], whole = [], locks = []
+  for (const f of broughtBy(runDir, name, copy, from).files) {
+    const yours = path.join(dest, f), theirs = path.join(copy, f), now = hash(yours), its = hash(theirs)
+    if (now === its) continue
+    if (!since(f, now, its, from)) { removeFile(dest, f); if (its) copyIn(theirs, yours); continue }
+    const was = wasThere(runDir, name, f, from), both = combine(f, was, yours, theirs)
+    if (both) { fs.writeFileSync(yours, both); continue }
+    if (LOCKS.test(f)) { locks.push(f); continue }
+    const text = [yours, theirs].every((x) => look(x)?.isFile() && isText(x)) ? withMarks(was, yours, theirs, marks) : null
+    if (text === null) whole.push({ file: f, yours: !!now, theirs: !!its })
+    else { fs.writeFileSync(yours, text); marked.push(f) }
+  }
+  return { marked, whole, locks }
+}
+function withMarks(was, yours, theirs, marks) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'standout-combine-'))
+  try {
+    fs.writeFileSync(path.join(dir, 'was'), was ?? '')
+    const r = spawnSync('git', ['merge-file', '-p', '--diff3', ...marks.flatMap((m) => ['-L', m]), yours, path.join(dir, 'was'), theirs], { maxBuffer: 1 << 29 })
+    return r.status >= 0 && r.status <= 127 ? r.stdout.toString() : null
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+}
+// Takes one file as the version has it, also when that means it goes.
+export function takeFile(dest, copy, file) {
+  removeFile(dest, file)
+  if (look(path.join(copy, file))) copyIn(path.join(copy, file), path.join(dest, file))
+}
+
+// `into` is where the restore point goes, and `as` whose version it says it is, when that isn't this one.
+export function useVersion(project, runDir, name, copy, { force = false, check = false, into = runDir, as = name } = {}) {
+  const from = beginning(runDir)
+  const { files, skipped } = broughtBy(runDir, name, copy, from)
   const applied = Object.fromEntries(files.map((f) => [f, hash(path.join(copy, f))]))
-  const changed = files.filter((f) => { const now = hash(path.join(project, f)); return now !== (start[f] ?? null) && now !== applied[f] && !(f in carried && now === carried[f]) })
+  const changed = files.filter((f) => since(f, hash(path.join(project, f)), applied[f], from))
   const together = Object.fromEntries(changed.map((f) => [f, combine(f, wasThere(runDir, name, f, from), path.join(project, f), path.join(copy, f))]).filter(([, both]) => both))
   const conflicts = changed.filter((f) => !together[f])
   if (check || (conflicts.length && !force)) return { conflicts, skipped } // `check` only looks
-  const backup = path.join(runDir, `restore-${Date.now()}`)
-  const point = path.join(runDir, 'restore.json')
+  const backup = path.join(into, `restore-${Date.now()}`)
+  const point = path.join(into, 'restore.json')
   let source = copy
   if (Object.keys(together).length) { // the version itself stays as it was made
     source = path.join(runDir, `together-${Date.now()}`)
@@ -194,7 +233,7 @@ export function useVersion(project, runDir, name, copy, { force = false, check =
     for (const [f, both] of Object.entries(together)) { fs.writeFileSync(path.join(source, f), both); applied[f] = sum(both) }
   }
   try {
-    swap(project, source, files, backup, () => fs.writeFileSync(point, JSON.stringify({ name, backup, applied, at: new Date().toISOString() })))
+    swap(project, source, files, backup, () => fs.writeFileSync(point, JSON.stringify({ name: as, backup, applied, at: new Date().toISOString() })))
   } catch (e) { if (!e.halfway) fs.rmSync(point, { force: true }); throw e } finally { if (source !== copy) fs.rmSync(source, { recursive: true, force: true }) }
   return { conflicts: [], skipped }
 }

@@ -232,3 +232,6 @@ button:has(> svg:first-child):not(.picker, .icon, .bin) { display: inline-flex; 
 .written pre, .wide { overflow-x: auto; } .written pre { padding: 12px 14px; border-radius: 10px; background: var(--mist); font: 13.5px/1.6 ui-monospace, 'SF Mono', Menlo, monospace; overflow-wrap: normal; }
 .wide table { border-collapse: collapse; } .wide th, .wide td { padding: 8px 14px 8px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: normal; }
 .worth { padding: 12px 14px; border-radius: 10px; background: var(--mist); }
+/* two answers to the same thing */
+.either { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } .either button { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 4px; padding: 16px 18px; text-align: left; height: auto; border-radius: 12px; white-space: normal; } .either b { font-size: 20px; line-height: 1.25; overflow-wrap: anywhere; }
+@media (max-width: 520px) { .either { grid-template-columns: 1fr; } }

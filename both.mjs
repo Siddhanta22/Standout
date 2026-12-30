@@ -13,12 +13,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { AGENTS, NAMES, agentsOf } from './agents.mjs'
-import { DEMO, bringUpToDate, changedFiles, git, hasKeys, hash, leaveOut, must, onlyLooks, snapshot } from './files.mjs'
+import { DEMO, bringUpToDate, changedFiles, git, hasKeys, hash, layTogether, leaveOut, must, onlyLooks, snapshot, takeFile } from './files.mjs'
 import { activity, doing, ending, spoken } from './activity.mjs'
 import { answer, antigravity, conversation, tooEarly } from './antigravity.mjs'
 import { after, awake } from './awake.mjs'
 import { contenders, decide } from './outcome.mjs'
 import { askPrompt, askSchema, readAsk } from './asking.mjs'
+import { MARKS, choicePrompt, choiceSchema, fitPrompt, readChoices, stillMarked, wholeFile } from './fitting.mjs'
 import { inFull, lastWord, readNote, withoutSample } from './conversation.mjs'
 import { findPostgres, needsPostgres, notSetUp, readSettings, settingsPrompt, settingsSchema, startPostgres } from './database.mjs'
 import { CantOpen, PORT_TAKEN, TALKATIVE, canStart, installer, isPage, notInstalled, openCopy } from './open.mjs'
@@ -73,7 +74,7 @@ const whole = (request) => [request, ...added].join('\n')
 const behind = (name) => took[name] < added.length && !stopped.has(name)
 const atWork = new Map() // agent -> its program, while it builds
 const resting = new Map() // agent -> tells it whether there's more to do
-let closed = false, planAgain = () => {}
+let closed = false, planAgain = () => {}, decided = () => {}
 function take({ id, text, files }) {
   if (closed) return tell({ took: id, ok: false })
   added.push(text); sent.push(...files)
@@ -83,7 +84,8 @@ function take({ id, text, files }) {
   for (const child of atWork.values()) stop(child)
   for (const [name, wake] of resting) if (behind(name) && wake(true)) resting.delete(name)
 }
-process.on('message', ({ stop: name, add }) => {
+process.on('message', ({ stop: name, add, answers }) => {
+  if (answers) return decided(answers)
   if (add) return take(add)
   stopped.add(name)
   quit[name]?.abort()
@@ -693,6 +695,77 @@ function goOnFrom(name, runDir, dest) {
 
 const EMPTY = (name) => ({ diff: '', note: '', model: `${modelOf(name)}, ${EFFORT}`, minutes: '', checks: {}, shots: [], files: 0 })
 
+// ---------- 7. Fitting a version into a project that changed in the same place ----------
+
+const FIT_LIMIT = 10 * 60_000
+const cannot = (why) => { tell({ cannot: why }); return new Error(why) } // in words for you, unlike whatever else may go wrong
+// Everything happens in a copy. Only when it's done and works does the app put it in the project.
+async function fit() {
+  const { of: runDir, name, project, theirs, version, checks: old, crash } = job
+  const names = agentsOf(job.who), bins = helpers = Object.fromEntries(names.map((n) => [n, findAgent(n)]).filter(([, bin]) => bin))
+  const folder = workFolder(appRun), copy = path.join(folder, randomBytes(4).toString('hex')), laid = path.join(folder, 'laid')
+  process.on('exit', () => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 }))
+  sweep()
+  fs.writeFileSync(path.join(appRun, 'start.json'), JSON.stringify(copyProject(project, copy)))
+  snapshot(path.join(appRun, 'fit.git'), copy)
+  const { marked, whole, locks } = layTogether(copy, { runDir, name, copy: version }, MARKS)
+  const own = path.join(version, 'node_modules')
+  if (fs.existsSync(own)) addMissing(own, path.join(copy, 'node_modules'))
+  const about = { request: job.request, theirs }
+  let choices = marked.length ? null : []
+  for (const n of Object.keys(bins)) choices ??= readChoices(await quick(n, bins[n], choicePrompt(about, marked.map((f) => ({ path: f, text: fs.readFileSync(path.join(copy, f), 'utf8') }))), choiceSchema, path.join(appRun, `choices-${n}`)))
+  if (!choices) throw cannot('Your agents couldn’t look at it just now.')
+  const all = [...choices, ...whole.map((w) => wholeFile(w, name))]
+  const answers = all.length ? await new Promise((ok) => { decided = ok; tell({ asks: all.map(({ question, project: yours, version: its }) => ({ question, project: yours, version: its })) }) }) : []
+  const chosen = all.map((c, i) => ({ ...c, from: answers[i] === 'version' ? 'version' : 'project', answer: answers[i] === 'version' ? c.version : c.project }))
+  for (const c of chosen) if (c.file && c.from === 'version') takeFile(copy, version, c.file)
+  let by = null
+  if (marked.length || (locks.length && online)) {
+    copyFolder(copy, laid)
+    let why = 'no agent is available'
+    for (const n of Object.keys(bins)) {
+      if (fs.readdirSync(copy).length === 0) copyFolder(`${laid}/.`, copy)
+      step(n, 'Building')
+      const r = await build(n, bins[n], copy, fitPrompt(about, { marked, locks, online }, chosen), FIT_LIMIT)
+      fs.appendFileSync(path.join(appRun, 'fit.log'), `${r.out}\n${r.err}\n`)
+      const left = marked.filter((f) => fs.existsSync(path.join(copy, f)) && stillMarked(fs.readFileSync(path.join(copy, f), 'utf8')))
+      if (r.ok && !left.length) { by = n; break }
+      why = r.ok ? 'some of it is still open' : whyFailed(r)
+      if (why === 'it stopped unexpectedly') why = ''
+      step(n, 'Stopped')
+      for (const f of fs.readdirSync(copy)) fs.rmSync(path.join(copy, f), { recursive: true, force: true })
+    }
+    if (!by) throw cannot(why ? `Your agents couldn’t finish it: ${why}.` : 'Your agents couldn’t finish it this time.')
+    fs.rmSync(laid, { recursive: true, force: true })
+  }
+  const maker = by ?? name
+  step(maker, 'Checking that it works')
+  const problem = await worksTogether(maker, bins, copy, { runDir, project, folder, old, crash })
+  if (problem) throw cannot(problem)
+  const home = path.join(appRun, 'copy')
+  copyFolder(copy, home)
+  fs.writeFileSync(path.join(appRun, 'fitted.json'), JSON.stringify({ copy: home, by }))
+}
+
+// What only goes wrong with both changes in. What already went wrong with just one of them doesn't count.
+async function worksTogether(agent, bins, copy, { runDir, project, folder, old, crash }) {
+  const changed = changedFiles(path.join(appRun, 'fit.git'), copy).map((f) => f.path)
+  let plan = readPlan(null)
+  try { plan = readPlan(readJson(runDir, 'plan.json')) } catch {}
+  const spare = async (from, use) => { const dir = path.join(folder, randomBytes(4).toString('hex')); try { from(dir); return await use(dir) } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }) } }
+  const checked = (from, how) => spare(from, (dir) => check(dir, agent, how, !onlyLooks(changed)))
+  const opens = (from) => spare(from, (dir) => withApp(agent, dir, async () => null).catch((e) => (e instanceof CantOpen && e.crash !== undefined && !e.needs && !needsSetting(e.crash) ? e.crash : null)))
+  const both = (dir) => copyFolder(copy, dir), alone = (dir) => copyProject(project, dir)
+  const how = await howTested(copy, plan, bins, path.join(appRun, 'tests')), now = await checked(both, how)
+  const worse = ['build', 'test'].filter((what) => now[what] === 'failed' && old?.[what] !== 'failed')
+  if (worse.length) {
+    const was = await checked(alone, how), only = worse.filter((what) => was[what] !== 'failed')
+    if (only.length) return only.includes('build') ? 'With both changes in, the project can’t be built.' : 'With both changes in, some of the project’s tests fail.'
+  }
+  if (canStart(copy) && crash === undefined && await opens(both) !== null && await opens(alone) === null) return 'With both changes in, the project doesn’t start.'
+  return null
+}
+
 async function main() {
   const [folder, request] = job ? [job.project, job.request] : process.argv.slice(2).filter((a) => a !== '--fast')
   if (!folder || !request) throw new Error('Usage: node both.mjs <project folder> "<request>"')
@@ -986,4 +1059,4 @@ async function preview(finished, copies) {
   }))
 }
 
-main().catch((e) => { console.error(e.message); process.exitCode = 1 }).finally(() => process.exit()) // also ends checks nobody needs any more
+(job?.fit ? fit : main)().catch((e) => { console.error(e.message); process.exitCode = 1 }).finally(() => process.exit()) // also ends checks nobody needs any more

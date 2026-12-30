@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { bringUpToDate, hash, snapshot, undo, useVersion } from '../files.mjs'
+import { bringUpToDate, hash, layTogether, snapshot, takeFile, undo, useVersion } from '../files.mjs'
 
 // A project with two files, and a finished version that edits one, deletes one and adds one.
 function setup() {
@@ -187,4 +187,17 @@ test('a part both changed stays as this conversation has it, and is still asked 
   snapshot(path.join(next, 'codex.git'), dest)
   assert.equal(fs.readFileSync(path.join(dest, 'page.txt'), 'utf8'), lines({ title: 'new title' }))
   assert.deepEqual(useVersion(t.project, next, 'codex', dest).conflicts, ['page.txt'])
+})
+
+test('what can’t be combined is laid side by side, in a copy', () => {
+  const t = longer(), dest = path.join(t.root, 'dest'), marks = ['mine', 'before', 'theirs']
+  for (const f of ['photo.bin', 'package-lock.json']) { t.put(t.copy, f, 'a\0'); t.put(t.project, f, 'b\0') }
+  t.put(t.copy, 'new.txt', 'new'); t.put(t.project, 'page.txt', lines({ title: 'my title' }))
+  fs.cpSync(t.project, dest, { recursive: true })
+  assert.deepEqual(layTogether(dest, { runDir: t.runDir, name: 'claude', copy: t.copy }, marks), { marked: ['page.txt'], whole: [{ file: 'photo.bin', yours: true, theirs: true }], locks: ['package-lock.json'] })
+  assert.equal(fs.readFileSync(path.join(dest, 'page.txt'), 'utf8').split('\n').slice(0, 8).join('|'), '<<<<<<< mine|my title|||||||| before|title|=======|new title|>>>>>>> theirs|one')
+  assert.equal(fs.readFileSync(path.join(dest, 'new.txt'), 'utf8'), 'new')
+  assert.equal(t.read('page.txt'), lines({ title: 'my title' }))
+  takeFile(dest, t.copy, 'photo.bin')
+  assert.equal(fs.readFileSync(path.join(dest, 'photo.bin'), 'utf8'), 'a\0')
 })

@@ -20,7 +20,7 @@ You can also just ask something, such as "Should I save the orders in a file, or
 
 You can send your next message while the agents still build. If you send it within 10 seconds, it joins the request. Later ones wait in the chat as **Up next**, where you can change or remove them, and go out by themselves when one version stands out. Don't want to wait? **Send now** gives it to every agent straight away: each one stops, reads it, and goes on from what it has.
 
-Each conversation builds on its own, so you can start another one while the first is still going, also in the same project. Every message starts from your project as it is then, plus what that conversation changed. When two of them, or you, changed different parts of a file, adding a version keeps both.
+Each conversation builds on its own, so you can start another one while the first is still going, also in the same project. Every message starts from your project as it is then, plus what that conversation changed. When two of them, or you, changed different parts of a file, adding a version keeps both. When it's the same part, one agent fits them together in a copy, and it only goes into your project once that's checked. You're only asked when both can't be true, such as two different opening hours.
 
 You don't have to wait for every agent: a finished version can be opened or added while the others still build. If one agent isn't available, the others carry on. If a build is cut off, such as by a restart, it waits for you to press **Resume**, and what was finished is kept.
 

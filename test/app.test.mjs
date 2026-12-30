@@ -645,6 +645,75 @@ test('two conversations change the same file, and both changes end up in the pro
   assert.equal(t.read('page.txt'), page({ 9: 'line 9 by claude' }))
 })
 
+// Two conversations changed the same line, and the second one is in the project already.
+async function clash(request = '') {
+  const t = await app(), page = (line) => Array.from({ length: 12 }, (_, i) => (i === 5 ? line : `line ${i}`)).join('\n')
+  fs.writeFileSync(path.join(t.project, 'page.txt'), page('line 5'))
+  const one = await t.build(`LINE-5 ${request}`)
+  await t.post('fresh', { folder: t.project })
+  const two = await t.build('LINE-5 for the footer')
+  assert.deepEqual((await t.post('use', { run: two.turns[0].id, name: 'codex' })).conflicts, [])
+  await t.post('reopen', { id: one.chat })
+  const run = one.turns[0].id
+  assert.deepEqual((await t.post('use', { run, name: 'claude' })).conflicts, ['page.txt'])
+  return { ...t, run, page, theirs: page('line 5 by codex'), prompts: () => fs.readFileSync(path.join(t.home, 'fit-prompts'), 'utf8') }
+}
+
+test('both changed the same part: one agent fits them together, and only then it goes in', async () => {
+  const t = await clash('FITWAITS')
+  await t.post('fit', { run: t.run, name: 'claude' })
+  const at = await t.until((x) => x.fit?.steps.claude === 'Building')
+  assert.deepEqual([at.fit.with, at.fit.asks, at.chats.find((c) => c.id === at.chat).building, t.read('page.txt')], [['LINE-5 for the footer'], null, true, t.theirs])
+  assert.equal((await t.post('build', { request: 'more' })).status, 409)
+  fs.writeFileSync(path.join(t.project, 'other.txt'), 'meanwhile')
+  fs.writeFileSync(path.join(t.home, 'go'), '')
+  const s = await t.until((x) => !x.fit)
+  assert.deepEqual([s.used, s.fitted, t.read('page.txt'), t.read('other.txt')], ['claude', { by: 'claude', with: ['LINE-5 for the footer'], asked: false }, t.page('line 5 by codex\nline 5 by claude'), 'meanwhile'])
+  assert.match(t.prompts(), /The project was changed for this:[\s\S]*for the footer/)
+  assert.equal(fs.readdirSync(path.join(t.root, 'runs', t.run)).some((f) => f.startsWith('fit-')), false)
+  await t.post('undo', { run: t.run })
+  assert.equal(t.read('page.txt'), t.theirs)
+})
+
+test('two answers to the same thing: you choose, and nothing changes until you do', async () => {
+  for (const [pick, line] of [['project', 'line 5 by codex'], ['version', 'line 5 by claude']]) {
+    const t = await clash('EITHER')
+    await t.post('fit', { run: t.run, name: 'claude' })
+    const s = await t.until((x) => x.fit?.asks)
+    assert.deepEqual([s.fit.asks, s.chats.find((c) => c.id === s.chat).question, t.read('page.txt')], [[{ question: 'Which opening hours should it be?', project: '9 to 5', version: '8 to 6' }], true, t.theirs])
+    assert.equal((await t.post('choosefit', { run: t.run, answers: ['both'] })).status, 400)
+    assert.equal((await t.post('choosefit', { run: t.run, answers: [pick] })).status, 200)
+    assert.equal((await t.until((x) => !x.fit)).used, 'claude')
+    assert.equal(t.read('page.txt'), t.page(line))
+    assert.match(t.prompts(), pick === 'project' ? /should it be\? 9 to 5/ : /should it be\? 8 to 6/)
+  }
+})
+
+test('what doesn’t fit, or breaks something, never reaches the project', async () => {
+  for (const [word, why] of [['UNFIT-claude UNFIT-codex', /couldn’t finish it this time/], ['LEFTOPEN', /still open/], ['FITBREAKS', /tests fail/]]) {
+    const t = await clash(word)
+    await t.post('fit', { run: t.run, name: 'claude' })
+    const s = await t.until((x) => x.fit?.error)
+    assert.match(s.fit.error, why)
+    assert.deepEqual([s.used, t.read('page.txt')], [null, t.theirs])
+    if (word !== 'LEFTOPEN') continue
+    assert.equal((await t.post('use', { run: t.run, name: 'claude', force: true })).state.fit, null)
+    assert.equal(t.read('page.txt'), t.page('line 5 by claude'))
+  }
+})
+
+test('the next agent takes over when one can’t, and Stop leaves everything as it was', async () => {
+  const t = await clash('UNFIT-claude FITWAITS')
+  await t.post('fit', { run: t.run, name: 'claude' })
+  await t.until((x) => x.fit?.steps.codex === 'Building')
+  assert.equal((await t.post('dropfit')).state.fit, null)
+  assert.deepEqual([(await t.state()).used, t.read('page.txt')], [null, t.theirs])
+  fs.writeFileSync(path.join(t.home, 'go'), '')
+  await t.post('fit', { run: t.run, name: 'claude' })
+  assert.equal((await t.until((x) => !x.fit)).fitted.by, 'codex')
+  assert.equal(t.read('page.txt'), t.page('line 5 by codex\nline 5 by claude'))
+})
+
 test('a finished version stays when its agent can’t manage what you added', async () => {
   const t = await app()
   await t.post('build', { request: 'UNADDED-claude LATE-codex' })

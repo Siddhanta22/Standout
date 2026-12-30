@@ -27,6 +27,18 @@ if (prompt === '/usage') {
 } else if (prompt.includes('Save a copy they can read')) { // only when the test wants one
   if (fs.existsSync(`${process.env.HOME}/copies`)) { fs.mkdirSync('both-readable'); fs.writeFileSync('both-readable/poster.pages.txt', `A poster by ${me}`) }
   fs.writeFileSync('extra.txt', 'must never reach the version')
+} else if (prompt.includes('has to choose about')) { // a version and the project changed the same part
+  fs.appendFileSync(`${process.env.HOME}/fit-prompts`, prompt)
+  const answer = { choices: says('EITHER') ? [{ question: 'Which opening hours should it be?', project: '9 to 5', version: '8 to 6' }] : [] }
+  if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
+  else console.log(JSON.stringify({ structured_output: answer }))
+} else if (prompt.startsWith('Fit two changes')) { // keeps both sides, one after the other
+  fs.appendFileSync(`${process.env.HOME}/fit-prompts`, prompt)
+  if (says(`UNFIT-${me}`)) process.exit(1)
+  if (says('FITWAITS')) while (!fs.existsSync(`${process.env.HOME}/go`)) await new Promise((r) => setTimeout(r, 100))
+  const text = fs.readFileSync('page.txt', 'utf8'), took = /\(what the (project|version) has\)/.exec(prompt)?.[1]
+  fs.writeFileSync('page.txt', says('LEFTOPEN') ? text : text.replace(/<<<<<<< .*\n([\s\S]*?)\|\|\|\|\|\|\| [\s\S]*?=======\n([\s\S]*?)>>>>>>> .*(\n|$)/g, (_, a, b, end) => (took ? { project: a, version: b }[took] : a + b).replace(/\n$/, end)))
+  if (says('FITBREAKS')) fs.writeFileSync('package.json', JSON.stringify({ scripts: { test: 'false' } }))
 } else if (prompt.includes('too vague to build')) {
   if (says('ASKSTUCK')) process.exit(1)
   fs.appendFileSync(`${process.env.HOME}/asked`, `${me}\n`)
