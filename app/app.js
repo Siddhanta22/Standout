@@ -542,7 +542,7 @@ function folder() {
 function composer(first) {
   const by = ui.change ? [ui.change.name] : state.who
   return h('form.card.stack.composer', { onsubmit: (e) => { e.preventDefault(); send() } },
-    h(`label${first ? '' : '.hidden'}`, { for: 'ask' }, first ? 'What should we build?' : state.paused?.question ? state.paused.question.question : 'Ask for a change'),
+    !first && h('label.hidden', { for: 'ask' }, state.paused?.question ? state.paused.question.question : 'Ask for a change'),
     attachments(attached, (p) => h('button', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => write(draft, attached.filter((x) => x !== p)) }, svg(ICONS.cross, 14))),
     h('textarea', { id: 'ask', placeholder: first ? hint : !state.paused?.question ? 'Ask for a change' : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
       onpaste: (e) => { const files = [...e.clipboardData.files]; if (files.length && !e.clipboardData.getData('text/plain')) { e.preventDefault(); addFiles(files) } }, // copied text can bring a picture of itself along
@@ -773,8 +773,8 @@ function goTo(run) {
 }
 
 const screens = {
-  home: () => h('.home', {}, h('.hero', {}, title('Describe it once. Get the best result.'), field()), composer(true),
-    h('.under', {}, folder(), state.who.length > 1 && h('p.small.soft', {}, `${list(state.who)} each build it, and you get the best one.`)),
+  home: () => h('.home', {}, h('.hero', {}, h('h1', { tabindex: '-1' }, h('label', { for: 'ask' }, 'What should we build?')), field()), composer(true),
+    h('.under', {}, folder(), state.who.length > 1 && h('p.small.soft', {}, `${list(state.who)} each give it their best. You get the one that stands out.`)),
     ui.panel && panels[ui.panel]?.(), elsewhere(),
     state.last && h('.row.between', {}, h('p.small.soft.last', {}, `${NAMES[state.last.name]}’s version is in ${state.last.project}: “${state.last.request.slice(0, 90)}${state.last.request.length > 90 ? '…' : ''}”`), button('Undo it', () => undo(state.last.id)))),
 
