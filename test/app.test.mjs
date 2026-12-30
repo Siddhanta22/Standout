@@ -7,6 +7,7 @@ import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { openBrowser } from '../browser.mjs'
 import { findPostgres } from '../database.mjs'
 import { findBrowser } from '../system.mjs'
 
@@ -72,6 +73,31 @@ test('when the judges disagree there is no clear best, and either can be used', 
   const name = outcome.winner === 'claude' ? 'codex' : 'claude'
   await t.post('use', { name })
   assert.equal(t.read('made.txt'), `<b>by ${name}</b>\n`)
+})
+
+test('typing goes on from the best result, and with no clear best your message waits until you pick', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app()
+  await t.post('internet', { allow: false })
+  await t.build('do it')
+  const browser = await openBrowser({ internet: true }), on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const picks = () => on(`return [...document.querySelectorAll('.go input')].map((x) => [x.id.split('-').at(-1), x.checked])`)
+  const type = (text) => on(`const box = document.getElementById('ask'); box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event('input')); box.form.requestSubmit()`)
+  const shown = async (ok) => { for (let i = 0; i < 100; i++) { if (ok(await picks())) return picks(); await new Promise((r) => setTimeout(r, 100)) } throw new Error(JSON.stringify(await picks())) }
+  try {
+    await browser.go(t.url)
+    assert.deepEqual(await shown((x) => x.length), [['claude', true], ['codex', false]])
+    await type('SECOND SPLIT')
+    let s = await t.until((x) => x.turns.length === 2)
+    assert.equal(s.turns[0].continued, 'claude')
+    assert.deepEqual((await shown((x) => x.length && !x.some(([, on]) => on))).map(([n]) => n).sort(), ['claude', 'codex'])
+    await type('do it again')
+    await new Promise((r) => setTimeout(r, 500))
+    s = await t.state()
+    assert.deepEqual([s.live, s.turns.length, await on(`return document.getElementById('ask').value`)], [null, 2, 'do it again'])
+    await on(`document.querySelector('.go input[id$=codex]').click()`)
+    s = await t.until((x) => x.turns.length === 3)
+    assert.deepEqual([s.turns[1].continued, s.request], ['codex', 'do it again'])
+  } finally { await browser.close() }
 })
 
 test('one judge writes the advice, without knowing whose version is whose', async () => {
