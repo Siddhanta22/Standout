@@ -132,6 +132,9 @@ const sentWith = (x) => (x.files ?? []).map((file) => ({ name: file, src: `/api/
 const inFull = (x) => (x.asked ? `${x.request}\n\n${x.asked.answer}` : x.request) // to send or edit it again without being asked again
 const toSend = (list) => list.map(({ name, data, run, file }) => (run ? { run, file } : { name, data }))
 const readFile = (f, how) => new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ok(null); r[how](f) })
+// A long paste, such as an error, becomes a file, so there's room to say what's wrong.
+const PASTED = 'Pasted text.txt', isLong = (text) => text.length > 4000 || text.trim().split('\n').length > 25
+const fileLabel = (p) => (/^Pasted text( \(\d+\))?\.txt$/.test(p.name) ? [p.name.slice(0, -4), p.lines && h('span.soft', {}, ` ${p.lines.toLocaleString('en-US')} ${p.lines === 1 ? 'line' : 'lines'}`)] : p.name)
 async function addFiles(files) {
   const chat = state.chat, added = []
   let problem
@@ -140,7 +143,7 @@ async function addFiles(files) {
     const answer = bytes === null ? { problem: `${f.name} couldn’t be read. Folders can’t be added.` } : bytes.length > LARGEST ? { problem: 'Each file can be up to 10 MB.' } : check(f.name, new Uint8Array(bytes))
     if (answer.problem) { problem ??= answer.problem; continue }
     const type = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf' }[answer.kind] ?? 'text/plain;charset=utf-8' // so opening one shows it, and never runs it
-    added.push({ name: f.name, picture: type.startsWith('image/'), src: URL.createObjectURL(new Blob([bytes], { type })), data: (await readFile(f, 'readAsDataURL')).split(',')[1] ?? '' })
+    added.push({ name: f.name, lines: f.name === PASTED && new TextDecoder().decode(bytes).trim().split('\n').length, picture: type.startsWith('image/'), src: URL.createObjectURL(new Blob([bytes], { type })), data: (await readFile(f, 'readAsDataURL')).split(',')[1] ?? '' })
   }
   if (state.chat !== chat) return // you've moved to another conversation meanwhile
   if (attached.length + added.length > MOST) problem = `You can add up to ${MOST} files.`
@@ -149,7 +152,7 @@ async function addFiles(files) {
 }
 const attachments = (list, extra) => list.length > 0 && h('.thumbs', {}, list.map((p) => {
   const picture = p.picture ?? isPicture(p.name)
-  return h(`.thumb${picture ? '' : '.file'}`, {}, h('a', { href: p.src, target: '_blank', rel: 'noopener', title: p.name, 'aria-label': `Open ${p.name}` }, picture ? h('img', { src: p.src, alt: '' }) : [svg(ICONS.file), h('span', {}, p.name)]), extra?.(p))
+  return h(`.thumb${picture ? '' : '.file'}`, {}, h('a', { href: p.src, target: '_blank', rel: 'noopener', title: p.name, 'aria-label': `Open ${p.name}` }, picture ? h('img', { src: p.src, alt: '' }) : [svg(ICONS.file), h('span', {}, fileLabel(p))]), extra?.(p))
 }))
 // Dropping one anywhere on the page adds it. Without this, the browser would leave the page to show it.
 const carries = (e) => [...e.dataTransfer?.types ?? []].includes('Files')
@@ -629,7 +632,7 @@ function composer(first) {
     !first && h('label.hidden', { for: 'ask' }, state.paused?.question ? state.paused.question.question : 'What’s next?'),
     attachments(attached, (p) => h('button', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => write(draft, attached.filter((x) => x !== p)) }, svg(ICONS.cross, 14))),
     h('textarea', { id: 'ask', placeholder: first ? (state.started ? 'Describe a change, or paste an error' : hint) : !state.paused?.question ? 'What’s next?' : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (working()) document.getElementById('send').hidden = !draft.trim() && !attached.length; if (first) readAlong(); if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
-      onpaste: (e) => { const files = [...e.clipboardData.files]; if (files.length && !e.clipboardData.getData('text/plain')) { e.preventDefault(); addFiles(files) } }, // copied text can bring a picture of itself along
+      onpaste: (e) => { const files = [...e.clipboardData.files]; const text = e.clipboardData.getData('text/plain'); if (files.length && !text) { e.preventDefault(); addFiles(files) } else if (isLong(text) && attached.length < MOST) { e.preventDefault(); addFiles([new File([text], PASTED, { type: 'text/plain' })]) } }, // copied text can bring a picture of itself along
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!e.repeat) send() } } }),
     h('.tools', {},
       h('input', { id: 'files', type: 'file', multiple: true, hidden: true, onchange: (e) => addFiles([...e.target.files]) }),

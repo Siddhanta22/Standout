@@ -1251,6 +1251,29 @@ test('something new gets its own folder, named after the request, and only once 
   assert.deepEqual([made(), s.startNew, s.project], [before, true, null])
 })
 
+test('a long paste becomes a file, and a short one stays in the box', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  // True when the page took it over, so the box didn't get it as words.
+  const paste = (code) => on(`const d = new DataTransfer(); d.setData('text/plain', ${code}); return !document.getElementById('ask').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }))`)
+  try {
+    await t.post('internet', { allow: false })
+    await browser.go(t.url)
+    await until(`document.getElementById('ask')`)
+    assert.equal(await paste(`'one\\ntwo'`), false)
+    assert.equal(await paste(`Array.from({ length: 120 }, (_, i) => 'error ' + i).join('\\n')`), true)
+    assert.equal(await until(`document.querySelector('.composer .thumb a')?.textContent`), 'Pasted text 120 lines')
+    assert.equal(await paste(`'x'.repeat(5000)`), true)
+    await until(`document.querySelectorAll('.composer .thumb').length === 2`)
+    await on(`const box = document.getElementById('ask'); box.value = 'fix this'; box.dispatchEvent(new Event('input')); document.getElementById('send').click()`)
+    const s = await t.until((x) => x.screen === 'chat' && !x.live)
+    assert.deepEqual([s.request, s.files], ['fix this', ['Pasted text.txt', 'Pasted text (2).txt']])
+    assert.match(await (await fetch(`${t.url}/api/file/${s.id}/Pasted%20text.txt`)).text(), /^error 0\nerror 1\n/)
+    assert.equal(await until(`document.querySelector('.turn .thumb a')?.textContent`), 'Pasted text')
+  } finally { await browser.close() }
+})
+
 test('any folder from the folder window works, and Git is set up when it has none', async () => {
   const t = await app()
   const picks = (line) => fs.writeFileSync(t.window, `#!/bin/sh\n${line}\n`, { mode: 0o755 })
