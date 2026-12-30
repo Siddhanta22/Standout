@@ -119,6 +119,10 @@ if (prompt === '/usage') {
   else if (says('MATCH')) fs.writeFileSync('made.txt', 'the same for everyone\n')
   else if (says('REBUILD')) fs.writeFileSync('second.txt', fs.existsSync('dist') ? 'leftovers' : 'no leftovers')
   else if (says(`STYLES-${me}`) || says('STYLES-all')) fs.writeFileSync('style.css', `h1 { color: red } /* ${me} */`)
+  else if (says('LINE')) { // changes one line of a longer page
+    const n = +/LINE-(\d+)/.exec(request)[1], all = fs.readFileSync('page.txt', 'utf8').split('\n')
+    all[n] = `line ${n} by ${me}`; fs.writeFileSync('page.txt', all.join('\n'))
+  }
   else if (says('SECOND')) fs.writeFileSync('second.txt', `second by ${me}\n`)
   else if (!says('NOTHING') && (!says('QUESTION') || says(`EDITS-${me}`))) { fs.writeFileSync('made.txt', `<b>by ${me}</b>\n`); fs.writeFileSync('readme.txt', `line one\nedited by ${me}\n`) }
   if (says('SCRIPTS')) fs.writeFileSync('package.json', JSON.stringify({ scripts: { build: 'mkdir -p dist && echo built > dist/out.js' } }))

@@ -13,7 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { AGENTS, NAMES, agentsOf } from './agents.mjs'
-import { DEMO, changedFiles, git, hasKeys, hash, leaveOut, must, onlyLooks, snapshot } from './files.mjs'
+import { DEMO, bringUpToDate, changedFiles, git, hasKeys, hash, leaveOut, must, onlyLooks, snapshot } from './files.mjs'
 import { activity, doing, ending, spoken } from './activity.mjs'
 import { answer, antigravity, conversation, tooEarly } from './antigravity.mjs'
 import { after, awake } from './awake.mjs'
@@ -119,9 +119,10 @@ function run(cmd, args, { cwd, input = '', limit, extraEnv = {}, agent, own, onL
 
 // ---------- 2. Copying the project ----------
 
+// Tracked + new files as they are now, minus whatever Git ignores.
+const filesOf = (project) => must('git', ['ls-files', '-co', '--exclude-standard', '-z', '--', '.'], { cwd: project }).split('\0').filter(Boolean)
 function copyProject(project, dest) {
-  // Tracked + new files as they are now, minus whatever Git ignores.
-  const files = must('git', ['ls-files', '-co', '--exclude-standard', '-z', '--', '.'], { cwd: project }).split('\0').filter(Boolean)
+  const files = filesOf(project)
   fs.mkdirSync(dest, { recursive: true })
   for (const f of files) {
     const from = path.join(project, f)
@@ -629,22 +630,30 @@ const optional = (from, to) => { if (fs.existsSync(from)) fs.cpSync(from, to, { 
 // Fills the copy every agent starts from: the project as it is now, a version that isn't in the project yet,
 // or exactly what an earlier request started from.
 function startingPoint(project, runDir, dest) {
+  const sameStart = (earlier) => { for (const f of ['start.json', 'carried.json', 'origin']) optional(path.join(earlier, f), path.join(runDir, f)) }
   if (job?.resume) {
     const earlier = earlierRun(job.resume)
     copyFolder(readJson(earlier, 'begun.json').before, dest)
-    for (const f of ['start.json', 'carried.json']) optional(path.join(earlier, f), path.join(runDir, f))
-    return
+    return sameStart(earlier)
   }
   const same = job?.also ?? job?.recheck ?? job?.continues, id = same ?? job?.from?.run
   if (!id) return fs.writeFileSync(path.join(runDir, 'start.json'), JSON.stringify(copyProject(project, dest)))
   const earlier = earlierRun(id), { copies } = readJson(earlier, 'result.json')
   copyFolder(same ? copies.before : copies[job.from.name], dest)
-  fs.copyFileSync(path.join(earlier, 'start.json'), path.join(runDir, 'start.json')) // still what the real project looked like
-  optional(path.join(earlier, 'carried.json'), path.join(runDir, 'carried.json'))
-  if (same) return
-  const files = [...(fs.existsSync(path.join(runDir, 'carried.json')) ? Object.keys(readJson(runDir, 'carried.json')) : []),
-    ...changedFiles(path.join(earlier, `${job.from.name}.git`), copies[job.from.name]).map((f) => f.path)]
-  fs.writeFileSync(path.join(runDir, 'carried.json'), JSON.stringify(Object.fromEntries(files.map((f) => [f, hash(path.join(dest, f))]))))
+  if (same) return sameStart(earlier)
+  // The project may have changed since, such as by another conversation.
+  const listed = Object.fromEntries(filesOf(project).filter((f) => !leaveOut(f)).map((f) => [f, hash(path.join(project, f))]).filter(([, h]) => h)), was = readJson(earlier, 'start.json')
+  bringUpToDate(project, listed, { runDir: earlier, name: job.from.name, copy: copies[job.from.name] }, runDir, dest)
+  const [mine, yours] = [dest, project].map((dir) => path.join(dir, 'node_modules'))
+  if (was['package.json'] !== listed['package.json'] && fs.existsSync(yours)) addMissing(yours, mine)
+}
+// Packages that were installed in the project since. Its own ones stay.
+function addMissing(from, to) {
+  fs.mkdirSync(to, { recursive: true })
+  for (const name of fs.readdirSync(from)) {
+    if (name.startsWith('@') && fs.existsSync(path.join(to, name))) addMissing(path.join(from, name), path.join(to, name))
+    else if (!fs.existsSync(path.join(to, name))) copyFolder(path.join(from, name), path.join(to, name))
+  }
 }
 
 // A finished version is written down right away, so it can be used early and outlives an interruption.

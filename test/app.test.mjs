@@ -627,6 +627,24 @@ test('a message right after the last one joins it, and Send now reaches everyone
   assert.equal((await t.state()).request, s.request)
 })
 
+test('two conversations change the same file, and both changes end up in the project', async () => {
+  const t = await app(), page = (change = {}) => Array.from({ length: 12 }, (_, i) => change[i] ?? `line ${i}`).join('\n')
+  fs.writeFileSync(path.join(t.project, 'page.txt'), page())
+  const one = await t.build('LINE-1')
+  await t.post('fresh', { folder: t.project })
+  const two = await t.build('LINE-9')
+  assert.deepEqual((await t.post('use', { run: two.turns[0].id, name: 'claude' })).conflicts, [])
+  assert.equal(t.read('page.txt'), page({ 9: 'line 9 by claude' }))
+  // The first one goes on from what the project is now, without adding anything first.
+  await t.post('reopen', { id: one.chat })
+  const s = await t.build('LINE-5')
+  assert.deepEqual((await t.code('claude', 'page.txt')).lines.filter((l) => l[0] === '+').map((l) => l[2]), ['line 5 by claude'])
+  assert.deepEqual((await t.post('use', { run: s.turns.at(-1).id, name: 'claude' })).conflicts, [])
+  assert.equal(t.read('page.txt'), page({ 1: 'line 1 by claude', 5: 'line 5 by claude', 9: 'line 9 by claude' }))
+  await t.post('undo', { run: s.turns.at(-1).id })
+  assert.equal(t.read('page.txt'), page({ 9: 'line 9 by claude' }))
+})
+
 test('a finished version stays when its agent can’t manage what you added', async () => {
   const t = await app()
   await t.post('build', { request: 'UNADDED-claude LATE-codex' })
