@@ -498,7 +498,7 @@ function folder() {
 }
 // The box you type in: large on the start page, at the bottom of a conversation.
 function composer(first) {
-  const by = ui.change ? [ui.change.name] : state.who
+  const by = ui.change?.fix ? [ui.change.name] : state.who
   return h('form.card.stack.composer', { onsubmit: (e) => { e.preventDefault(); send() } },
     h(`label${first ? '' : '.hidden'}`, { for: 'ask' }, first ? 'What should we build?' : state.paused?.question ? state.paused.question.question : 'Ask for a change'),
     attachments(attached, (p) => h('button', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => write(draft, attached.filter((x) => x !== p)) }, svg(ICONS.cross, 14))),
@@ -711,7 +711,7 @@ const screens = {
         live.error && h('.card.stack', {}, heading('It couldn’t start'), h('p', {}, live.error),
           h('.row', {}, button('Try again', () => again(inFull(live), undefined, live.change, sentWith(live)), 'main'), button('Edit the request', () => write(inFull(live), sentWith(live)))))),
       h('.dock', {}, ui.panel && panels[ui.panel]?.(), elsewhere(),
-        ui.change ? h('p.small.soft', {}, `${NAMES[ui.change.name]} will ${ui.change.fix ? 'fix' : 'change'} its own version.`) : state.from && !live && !paused && h('p.small.soft', {}, `Your next change goes to ${NAMES[state.from]}’s version.`), composer(false)),
+        ui.change?.fix ? h('p.small.soft', {}, `${NAMES[ui.change.name]} will fix its own version.`) : (ui.change || (state.from && !live && !paused)) && h('p.small.soft', {}, `Your next change starts from ${NAMES[ui.change?.name ?? state.from]}’s version.`), composer(false)),
       ...parts.filter((p) => typeof p === 'function')]
   },
 
@@ -794,7 +794,7 @@ const panels = {
   models: () => { const by = state.who, one = by.length === 1 && by[0]; return panel(one ? `${NAMES[one]}’s model` : 'Models', choice('Model', Object.entries(LEVELS).map(([k, name]) => [k, name, one ? AGENTS[one].models[k].use : USES[k], by.map((n) => h('span.model', {}, faces([n]), AGENTS[n].models[k].name))]), state.level, (level) => pick('level', { level }))) },
   // Tick as many as you like. It stays open, so you can tick more than one.
   agents: () => {
-    const by = ui.change ? [ui.change.name] : state.who
+    const by = ui.change?.fix ? [ui.change.name] : state.who
     return panel('Who builds it', h('.levels', { role: 'group', 'aria-label': 'Who builds it' }, ALL.map((n) => h('button.tickable', { type: 'button', role: 'checkbox', id: `who-${n}`, 'aria-checked': String(by.includes(n)), onclick: () => tickAgent(n, by) },
       h('b', {}, h('span.box', { 'aria-hidden': 'true' }, by.includes(n) && svg(ICONS.tick, 14)), faces([n]), NAMES[n]), h('span.small.soft', {}, AGENTS[n].models[state.level].name)))),
       h('p.small.soft', {}, by.length > 1 ? 'Each builds its own version, and you get the best one. Every extra agent uses more of your subscriptions.' : `Only ${NAMES[by[0]]} builds it. Tick another to get the best of several versions.`))

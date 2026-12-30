@@ -54,7 +54,7 @@ function readRun(id) {
     if (r.outcome.kind === 'close') r.outcome = decide(r.results, r.verdicts, r.before) // saved before every result had a suggestion
     if (r.outcome.kind === 'failed' && Object.values(r.results).every((v) => v.failed === 'you stopped it')) r.outcome.stopped = true
     if (r.outcome.kind === 'failed' && Object.values(r.results).every((v) => v.unavailable)) r.outcome.unavailable = true
-    cache.set(id, { id, chat: turn.chat ?? id, who: agentsOf(turn.who), from: turn.from ?? null, on: turn.on ?? [], added: turn.added ?? null, also: turn.also ?? null, files: turn.files ?? [], asked: turn.asked ?? null,
+    cache.set(id, { id, chat: turn.chat ?? id, who: agentsOf(turn.who), ticked: turn.ticked ?? null, from: turn.from ?? null, on: turn.on ?? [], added: turn.added ?? null, also: turn.also ?? null, files: turn.files ?? [], asked: turn.asked ?? null,
       request: r.request, project: r.project, copies: r.copies, outcome: r.outcome.winner && !r.results[r.outcome.winner].diff ? { ...r.outcome, unchanged: true } : r.outcome, points: Object.fromEntries(Object.keys(results).map((n) => [n, points(r.verdicts, n, contenders(r.results, r.before))])), results, at: startedAt(id) })
   }
   const used = readJson(path.join(dirOf(id), 'restore.json'))?.name ?? null, choice = readJson(path.join(dirOf(id), 'choice.json'))
@@ -114,14 +114,15 @@ const idle = (project) => {
 
 // ---------- Building ----------
 
-// Who gets the next request: your own pick, or else the agent whose version you're going on with.
+// Who gets the next request: whoever is ticked, and only you change that. Each conversation remembers its own.
 const usual = () => { const list = settings.group ? agentsOf(settings.group) : []; return list.length ? list : agentsOf() } // the last group you built with, or left ticked
 const picked = () => { const list = settings.who ? agentsOf(settings.who) : []; return list.length ? list : null }
 // Ends your pick. A group is remembered for new conversations; a single agent isn't.
 const unpick = () => ({ who: null, ...(picked()?.length > 1 && { group: picked() }) })
-function nextAgents(turns) {
-  const last = turns.at(-1), { from, choose } = base(turns), one = last?.used ?? (choose ? null : from?.name)
-  return picked() ?? (one ? [one] : last?.who ?? usual())
+// `going` is a build that isn't a turn yet. Conversations from before this was saved go by who built last.
+function nextAgents(turns, going) {
+  const last = going ?? turns.at(-1)
+  return picked() ?? (last ? agentsOf(last.ticked ?? last.who ?? last.names) : usual())
 }
 // The agents you ticked, as they're saved. 'all' still means the usual ones.
 function choice(who) {
@@ -137,8 +138,8 @@ function chosen(turns, { run, name }) {
   return t.used ? {} : { from: { run, name } } // once it's used, your project is that version
 }
 
-// `change` is { run, name }, the version to go on with. Its own agent does it, without a new comparison, unless you picked an agent yourself.
-// With `fix` it always goes back to its own agent.
+// `change` is { run, name }, the version to go on with. Every ticked agent starts from it.
+// With `fix` it only goes back to its own agent.
 function build(request, who, change, files = []) {
   idle()
   const only = who === undefined ? null : choice(who)
@@ -150,11 +151,10 @@ function build(request, who, change, files = []) {
   if (choose) throw new Problem('Choose which version should change first.')
   const seen = filesFrom(files)
   if (only) save({ who: only })
-  const mine = picked()
-  if (mine?.length > 1) save({ group: mine }) // ticking down to one agent later won't lose it
-  start({ request: request.trim(), project, change, files: seen, mayAsk: !turns.length && !seen.length && mightBeVague(request), who: !change ? nextAgents(turns) : !change.fix && mine?.length === 1 ? mine : [change.name], from, memory: remember(turns.filter((t) => !t.outcome.stopped && !t.outcome.unavailable), from),
+  const ticked = nextAgents(turns, cut?.job)
+  if (picked()?.length > 1) save({ group: ticked }) // ticking down to one agent later won't lose it
+  start({ request: request.trim(), project, change, files: seen, mayAsk: !turns.length && !seen.length && mightBeVague(request), who: change?.fix ? [change.name] : ticked, ticked, from, memory: remember(turns.filter((t) => !t.outcome.stopped && !t.outcome.unavailable), from),
     on: from ? turns.find((t) => t.id === from.run).on : turns.filter((t) => t.used).map((t) => t.id) })
-  if (change && mine?.length > 1) save(unpick()) // you're on one version now, so later changes stay with it
   if (cut) fs.writeFileSync(path.join(dirOf(cut.id), 'turn.json'), JSON.stringify({ ...cut.job, replaced: true })) // you moved on from it
 }
 
@@ -176,7 +176,7 @@ function also(id, name) {
   const t = findRun(id), turns = turnsOf(t.chat), done = ALL.filter((n) => t.results[n]?.diff && !t.results[n].failed), added = name ?? ALL.find((n) => !done.includes(n))
   if (t.chat !== settings.chat || turns.at(-1).id !== id || t.used || !done.length || !['single', 'only'].includes(t.outcome.kind) || !ALL.includes(added) || done.includes(added)) throw new Problem('That isn’t possible for this request any more.', 409)
   const old = readJson(path.join(dirOf(id), 'turn.json'), {})
-  start({ request: t.request, asked: t.asked, project: t.project, files: sameAs(id, t.files), who: agentsOf([...done, added]), from: t.from, also: id, added, memory: old.memory ?? '', on: t.on, internet: !!old.internet })
+  start({ request: t.request, asked: t.asked, project: t.project, files: sameAs(id, t.files), who: agentsOf([...done, added]), ticked: old.ticked, from: t.from, also: id, added, memory: old.memory ?? '', on: t.on, internet: !!old.internet })
 }
 
 // Goes on with a build that was cut off: what was finished is kept, and the rest starts again from the same files.
@@ -187,7 +187,7 @@ function resume(id) {
   if (cut.question) return answer(id, '')
   if (cut.lost) throw new Problem('This builds on a version you’ve since undone. Use that one again first.', 409)
   const { job } = cut, begun = fs.existsSync(path.join(dirOf(id), 'begun.json'))
-  start({ request: job.request, asked: job.asked, project: job.project, files: sameAs(id, job.files), change: job.change, who: job.who, from: job.from, also: job.also, added: job.added, memory: job.memory, on: job.on, level: job.level,
+  start({ request: job.request, asked: job.asked, project: job.project, files: sameAs(id, job.files), change: job.change, who: job.who, ticked: job.ticked, from: job.from, also: job.also, added: job.added, memory: job.memory, on: job.on, level: job.level,
     internet: !!job.internet && allowed(job.project) !== false, resume: begun ? id : job.resume ?? null, done: begun ? cut.kept : [] })
 }
 
@@ -197,8 +197,8 @@ function answer(id, text, files = []) {
   const cut = pausedIn(settings.chat)
   if (!cut?.question || cut.id !== id) throw new Problem('That question isn’t waiting for an answer any more.', 409)
   if (typeof text !== 'string') throw new Problem('Type your answer, or choose Just build it.')
-  const { request, project, memory, on } = cut.job, said = text.trim()
-  start({ request, asked: said ? { question: cut.question.question, answer: said } : null, project, files: filesFrom(files), who: nextAgents([]), memory, on })
+  const { request, project, memory, on } = cut.job, said = text.trim(), ticked = nextAgents([], cut.job)
+  start({ request, asked: said ? { question: cut.question.question, answer: said } : null, project, files: filesFrom(files), who: ticked, ticked, memory, on })
   fs.writeFileSync(path.join(dirOf(id), 'turn.json'), JSON.stringify({ ...cut.job, replaced: true }))
 }
 
@@ -214,7 +214,7 @@ function start({ from, also: other, done, files = [], ...job }) {
   const child = fork(path.join(HERE, 'both.mjs'), ['--run', dirOf(id)], { silent: true, env: { ...process.env, BOTH_RUNS: RUNS, STANDOUT_PORT: String(server.address().port) } })
   fs.writeFileSync(path.join(dirOf(id), 'pid.json'), String(child.pid))
   const names = agentsOf(job.who), kept = done ?? (job.added ? names.filter((n) => n !== job.added) : [])
-  const run = live = { child, id, chat: settings.chat, project: job.project, request: job.request, files: saved, asked: job.asked ?? null, added: job.added ?? null, change: job.change ?? null, names, judging: false, error: null,
+  const run = live = { child, id, chat: settings.chat, project: job.project, request: job.request, files: saved, asked: job.asked ?? null, added: job.added ?? null, change: job.change ?? null, names, ticked: job.ticked, judging: false, error: null,
     steps: Object.fromEntries(names.map((n) => [n, kept.includes(n) ? 'Finished' : 'Copying your project'])), whys: {}, ready: {}, closed: {} }
   run.over = new Promise((ok) => child.on('close', ok))
   // When each agent started and ended, and what it has done so far, for the page.
@@ -297,7 +297,7 @@ async function use(id, name, force) {
   if (lostBase(t, turnsOf(t.chat))) throw new Problem('This version builds on an earlier one that you’ve since undone. Use that one first.', 409)
   const done = useVersion(t.project, dirOf(id), name, copy, { force })
   if (done.conflicts.length) return done
-  save({ applied: [...(settings.applied ?? []).filter((dir) => dir !== dirOf(id)), dirOf(id)], ...unpick() })
+  save({ applied: [...(settings.applied ?? []).filter((dir) => dir !== dirOf(id)), dirOf(id)] })
   // Kept on this computer only, to learn how often the recommendation is the one you use.
   fs.writeFileSync(path.join(dirOf(id), 'choice.json'), JSON.stringify({ used: name, recommended: t.outcome.winner ?? null, outcome: t.outcome.kind, skipped: done.skipped, at: new Date().toISOString() }))
   return done
@@ -379,7 +379,7 @@ function state() {
   const runs = allRuns(), turns = runs.filter((t) => t.chat === settings.chat), here = live?.chat === settings.chat ? live : null
   const paused = here ? null : pausedIn(settings.chat, turns)
   const project = turns.at(-1)?.project ?? here?.project ?? paused?.job.project ?? settings.project
-  const common = { project, internet: project ? allowed(project) : null, level: settings.level, who: picked() ?? (here?.change ? [here.change.name] : nextAgents(turns)), chat: settings.chat, chats: listChats(runs), building: live?.child ? { chat: live.chat, request: live.request } : null }
+  const common = { project, internet: project ? allowed(project) : null, level: settings.level, who: nextAgents(turns, here ?? paused?.job), chat: settings.chat, chats: listChats(runs), building: live?.child ? { chat: live.chat, request: live.request } : null }
   if (!turns.length && !here && !paused) {
     const last = applied().at(-1)
     return { ...common, chat: null, screen: 'home', last: last ? { id: last.id, request: last.request, name: last.used, project: path.basename(last.project) } : null }

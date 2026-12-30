@@ -43,7 +43,7 @@ If that port is taken, choose another one:
 PORT=4200 npm start
 ```
 
-Claude and Codex build unless you choose otherwise, and Antigravity joins when you tick it. Every build uses your own accounts with the agents you ticked, and counts towards their limits.
+Claude and Codex build unless you choose otherwise, and Antigravity joins when you tick it. Every ticked agent keeps getting your messages until you change it, and each starts from the version you went on with. Every build uses your own accounts with the agents you ticked, and counts towards their limits.
 
 ## Your files
 
