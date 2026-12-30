@@ -659,6 +659,82 @@ async function clash(request = '') {
   return { ...t, run, page, theirs: page('line 5 by codex'), prompts: () => fs.readFileSync(path.join(t.home, 'fit-prompts'), 'utf8') }
 }
 
+// Two conversations at work on the same line of the same project, or as told.
+async function beside(one = '', two = 'LINE-5') {
+  const t = await app({ LOOK_EVERY: '150' })
+  fs.writeFileSync(path.join(t.project, 'page.txt'), Array.from({ length: 12 }, (_, i) => `line ${i}`).join('\n'))
+  const first = (await t.post('build', { request: `Opening hours LINE-5 SHOWS ${one}` })).state.chat
+  await t.post('fresh', { folder: t.project })
+  const second = (await t.post('build', { request: `The footer ${two} SHOWS OTHER` })).state.chat
+  const read = (f) => { try { return fs.readFileSync(path.join(t.home, f), 'utf8') } catch { return '' } }
+  return { ...t, first, second, go: () => fs.writeFileSync(path.join(t.home, 'go'), ''), asked: () => read('tell-prompts').split('has two conversations going').length - 1, prompts: () => read('tell-prompts'), heard: () => read('heard') }
+}
+
+test('two conversations change the same part: you’re offered a message, and it goes to every agent there', async () => {
+  const t = await beside()
+  let s = await t.until((x) => x.live?.beside?.length)
+  const [m] = s.live.beside
+  assert.deepEqual([m.name, m.what, m.text], ['Opening hours LINE-5 SHOWS', 'the opening hours', m.text])
+  assert.ok(['The second one says 9 to 5.', 'The first one says 8 to 6.'].includes(m.text))
+  assert.match(t.prompts(), /line 5 by/) // it sees the edits themselves
+  assert.equal(t.heard(), '') // nothing goes by itself
+  assert.match((await t.post('tell', { run: m.run, text: ' ' })).error, /Type what they should know/)
+  assert.equal((await t.post('tell', { run: m.run, text: 'We say 10 to 4. Please use that too.' })).status, 200)
+  assert.deepEqual((await t.state()).live.beside, [])
+  assert.equal((await t.post('tell', { run: m.run, text: 'again' })).status, 409)
+  await t.post('reopen', { id: t.first })
+  s = await t.state()
+  assert.deepEqual(s.live.notes, [{ from: 'The footer LINE-5 SHOWS OTHER', text: 'We say 10 to 4. Please use that too.' }])
+  assert.deepEqual(s.live.beside, []) // one way, and only once
+  t.go()
+  s = await t.until((x) => !x.live)
+  assert.equal(t.heard().split('=====').length - 1, 2) // both agents of that conversation
+  assert.match(t.heard(), /the request wins/)
+  assert.equal(s.turns[0].request, 'Opening hours LINE-5 SHOWS') // your own words stay as they were
+  assert.equal(s.turns[0].notes.length, 1)
+  assert.equal(t.asked(), 1)
+})
+
+test('it stays quiet about different parts, about what can stand together, and once you say not now', async () => {
+  const [apart, fine, no] = await Promise.all([beside('', 'LINE-9'), beside('NOCLASH'), beside()])
+  await no.until((x) => x.live?.beside?.length)
+  const { live } = await no.state()
+  await no.post('donttell', { run: live.beside[0].run })
+  assert.deepEqual((await no.state()).live.beside, [])
+  await fine.until(() => fine.asked() === 2) // looked at once more, because what they do may still change
+  await new Promise((r) => setTimeout(r, 2500))
+  assert.deepEqual([apart.asked(), fine.asked(), no.asked()], [0, 2, 1])
+  for (const t of [apart, fine, no]) { assert.deepEqual((await t.state()).live.beside, []); t.go() }
+})
+
+test('what a stopped agent changed doesn’t count, and a passed-on message never outranks the request', async () => {
+  const [t, both] = await Promise.all([beside('NOCLASH'), beside()])
+  await t.until(() => t.asked() === 1) // the second look is still to come
+  await t.post('stop', { name: 'claude' }); await t.post('stop', { name: 'codex' })
+  await new Promise((r) => setTimeout(r, 2500))
+  assert.equal(t.asked(), 1)
+  const s = await both.until((x) => x.live?.beside?.length)
+  await both.post('tell', { run: s.live.beside[0].run, text: 'We say 10 to 4.' })
+  await both.until(() => both.heard().split('=====').length > 2)
+  assert.doesNotMatch(both.heard(), /the addition wins/)
+  t.go(); both.go()
+})
+
+test('a message goes when the other is done, and the other hears it when this one is stopped', async () => {
+  const [done, stopped] = await Promise.all([beside(), beside()])
+  await done.until((x) => x.live?.beside?.length)
+  const [m] = (await done.state()).live.beside
+  await done.post('reopen', { id: done.first }); await done.post('cancel'); await done.post('reopen', { id: done.second })
+  assert.deepEqual((await done.state()).live.beside, [])
+  assert.equal((await done.post('tell', { run: m.run, text: 'too late' })).status, 409)
+  const s = await stopped.until((x) => x.live?.beside?.length)
+  await stopped.post('tell', { run: s.live.beside[0].run, text: 'We say 10 to 4.' })
+  await stopped.post('cancel')
+  await stopped.post('reopen', { id: stopped.first })
+  assert.match((await stopped.until((x) => x.live?.notes.length === 2)).live.notes[1].text, /was stopped/)
+  done.go(); stopped.go()
+})
+
 test('both changed the same part: one agent fits them together, and only then it goes in', async () => {
   const t = await clash('FITWAITS')
   await t.post('fit', { run: t.run, name: 'claude' })

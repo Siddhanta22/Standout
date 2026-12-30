@@ -20,7 +20,7 @@ import { after, awake } from './awake.mjs'
 import { contenders, decide } from './outcome.mjs'
 import { askPrompt, askSchema, readAsk } from './asking.mjs'
 import { MARKS, choicePrompt, choiceSchema, fitPrompt, readChoices, stillMarked, wholeFile } from './fitting.mjs'
-import { inFull, lastWord, readNote, withoutSample } from './conversation.mjs'
+import { inFull, lastWord, passedOn, readNote, withoutSample } from './conversation.mjs'
 import { findPostgres, needsPostgres, notSetUp, readSettings, settingsPrompt, settingsSchema, startPostgres } from './database.mjs'
 import { CantOpen, PORT_TAKEN, TALKATIVE, canStart, installer, isPage, notInstalled, openCopy } from './open.mjs'
 import { FOLDER as FILES, described, toBuild, toCompare, unpackPdfs } from './attached.mjs'
@@ -29,6 +29,7 @@ import { isPicture } from './app/kinds.js'
 import { RESULTS, lay, readCopies, readMade, readProject, readablePrompt, tellMade, toShow, unreadIn } from './reading.mjs'
 import { screenshots } from './screenshots.mjs'
 import { caches, keptFrom, looksTested, readHow, readTests, testsPrompt, testsSchema } from './testing.mjs'
+import { readTell, tellPrompt, tellSchema } from './telling.mjs'
 import { filesIn, needsSetting, overview, planPrompt, planSchema, readPlan, tryAll, tryPrompt } from './trying.mjs'
 import { ranOut, readUsage } from './usage.mjs'
 import { SYSTEM, cleanEnv, copyFolder, findAgent, lockedAway, lockedLater, missing, sandboxed, sweep, toolsIn, workFolder } from './system.mjs'
@@ -70,14 +71,16 @@ const quit = Object.fromEntries(Object.keys(AGENTS).map((n) => [n, new AbortCont
 process.on('exit', () => Object.values(quit).forEach((q) => q.abort()))
 // What you sent after they had started. Everyone gets it: whoever is at work goes on from what it has, and whoever was done starts again.
 const added = [], took = {} // took: agent -> how many of those it knows about
-const whole = (request) => [request, ...added].join('\n')
+const extras = [], notes = [...job?.notes ?? []] // the ones that belong to the request, and what another conversation passed on
+const whole = (request) => [request, ...extras].join('\n')
 const behind = (name) => took[name] < added.length && !stopped.has(name)
 const atWork = new Map() // agent -> its program, while it builds
 const resting = new Map() // agent -> tells it whether there's more to do
 let closed = false, planAgain = () => {}, decided = () => {}
-function take({ id, text, files }) {
+function take({ id, text, files, from }) {
   if (closed) return tell({ took: id, ok: false })
-  added.push(text); sent.push(...files)
+  added.push({ text, from }); from ? notes.push({ from, text }) : extras.push(text)
+  sent.push(...files)
   if (files.length) unpackPdfs(files, sentTo)
   tell({ took: id, ok: true })
   planAgain()
@@ -147,7 +150,7 @@ function changes(gitDir, copy) {
 // ---------- 3. Building ----------
 
 const sent = [...job?.files ?? []], sentTo = appRun && path.join(appRun, 'files') // what came with the request
-const task = (request, about = described) => `${job?.memory ? `${job.memory}\n\n` : ''}<request>\n${inFull({ request: whole(request), asked: job?.asked })}\n</request>${sent.length ? `\n\n${about(sent, sentTo)}` : ''}`
+const task = (request, about = described) => `${job?.memory ? `${job.memory}\n\n` : ''}<request>\n${inFull({ request: whole(request), asked: job?.asked })}\n</request>${passedOn(notes)}${sent.length ? `\n\n${about(sent, sentTo)}` : ''}`
 // Puts them where an agent or a judge may read them. Returns the pictures among them, which some agents have to be handed.
 function putFiles(copy) {
   if (!sent.length) return []
@@ -165,7 +168,7 @@ const NO_BROWSER = 'Browsers can’t open here, so don’t try to start one.'
 
 // `begun` is what it had already changed when it ran out of usage, or when you added something: { files, later, did }.
 const listed = (files) => `${files.slice(0, 40).join(', ')}${files.length > 40 ? ' and more' : ''}`
-const sinceThen = ({ files, later, did }) => `\nYou were already working on this when the person added the following, which is also in the request above:\n<added>\n${later}\n</added>\n${files.length ? `Your work so far is in this folder: ${listed(files)}. Something may be half done. Look it over first, then` : 'Nothing has changed in this folder yet, so'} carry on until the whole request is done. Where the addition says something else than the request before it, the addition wins. Your final message is the only one the person reads, so cover everything you did, not only the addition.\n${did ? `\nThis is what you had done:\n<done_so_far>\n${did}\n</done_so_far>\n` : ''}`
+const sinceThen = ({ files, later, did, own, notes }) => `\nYou were already working on this when the person added the following, which is also above:\n<added>\n${later}\n</added>\n${files.length ? `Your work so far is in this folder: ${listed(files)}. Something may be half done. Look it over first, then` : 'Nothing has changed in this folder yet, so'} carry on until the whole request is done. ${[own && 'Where the addition says something else than the request before it, the addition wins.', notes && 'What came from another conversation only has to fit with yours: where it goes against the request, the request wins.'].filter(Boolean).join(' ')} Your final message is the only one the person reads, so cover everything you did, not only the addition.\n${did ? `\nThis is what you had done:\n<done_so_far>\n${did}\n</done_so_far>\n` : ''}`
 const buildPrompt = (request, rules, begun) => `Complete this request in the project in the current folder.
 
 ${task(request, toBuild)}
@@ -766,6 +769,16 @@ async function worksTogether(agent, bins, copy, { runDir, project, folder, old, 
   return null
 }
 
+// ---------- 8. What one conversation could tell another ----------
+
+async function draft() {
+  const bins = Object.fromEntries(agentsOf(job.who).map((n) => [n, findAgent(n)]).filter(([, bin]) => bin))
+  for (const [n, bin] of Object.entries(bins)) {
+    const answer = await quick(n, bin, tellPrompt(job), tellSchema, path.join(appRun, n))
+    if (answer) return fs.writeFileSync(path.join(appRun, 'told.json'), JSON.stringify(readTell(answer)))
+  }
+}
+
 async function main() {
   const [folder, request] = job ? [job.project, job.request] : process.argv.slice(2).filter((a) => a !== '--fast')
   if (!folder || !request) throw new Error('Usage: node both.mjs <project folder> "<request>"')
@@ -879,7 +892,7 @@ async function main() {
     for (const f of [FILES, 'both-screenshots', DEMO]) fs.rmSync(path.join(copies[name], f), { recursive: true, force: true })
     changes(gitDir, copies[name]) // so Git sees it all
     const real = fs.realpathSync(copies[name]), lines = r ? r.out.split('\n').flatMap((l) => activity(l, real)).map((x) => [x.text, x.code].filter(Boolean).join(' ')).filter(Boolean) : results[name]?.note ? [results[name].note] : []
-    return { files: changedFiles(gitDir, copies[name]).map((f) => f.path), later: added.slice(had).join('\n'), did: lines.slice(-30).join('\n').slice(-6000) }
+    return { files: changedFiles(gitDir, copies[name]).map((f) => f.path), later: added.slice(had).map((x) => (x.from ? `From “${x.from}”: ${x.text}` : x.text)).join('\n'), own: added.slice(had).some((x) => !x.from), notes: added.slice(had).some((x) => x.from), did: lines.slice(-30).join('\n').slice(-6000) }
   }
   const more = (name) => new Promise((ok) => {
     const can = !results[name].failed
@@ -905,6 +918,7 @@ async function main() {
       let r, said, demo
       for (;;) {
         step(name, 'Building')
+        tell({ works: name, copy: copies[name] })
         const had = took[name] = added.length
         ;({ r, said, demo } = await buildAndReview(name, bins[name], copies[name], gitDir, request, rules, log, planned, existing, begun[name]))
         if (!behind(name)) break
@@ -930,12 +944,13 @@ async function main() {
       for (const dir of both) if (fs.existsSync(`${dir}-done`)) { fs.rmSync(dir, { recursive: true, force: true }); fs.renameSync(`${dir}-done`, dir) }
       took[name] = added.length
       for (const [f, picture] of done.shots) fs.writeFileSync(f, picture)
-      results[name] = { ...done.result, missed: [done.result.missed, ...added.slice(done.had)].filter(Boolean).join('\n') }
+      results[name] = { ...done.result, missed: [done.result.missed, ...added.slice(done.had).map((x) => x.text)].filter(Boolean).join('\n') }
       keep(runDir, name, copies[name], results[name])
       return step(name, 'Finished')
     }
     if (done) for (const old of [done.copy, ...both.map((dir) => `${dir}-done`)]) fs.rmSync(old, { recursive: true, force: true })
     settle(name)
+    tell({ works: name, copy: copies[name] })
     if (stopped.has(name)) Object.assign(results[name], { failed: 'you stopped it', unavailable: false, out: false, checks: {} })
     const { failed, unavailable, out, back } = results[name]
     if (!failed) keep(runDir, name, copies[name], results[name])
@@ -1059,4 +1074,4 @@ async function preview(finished, copies) {
   }))
 }
 
-(job?.fit ? fit : main)().catch((e) => { console.error(e.message); process.exitCode = 1 }).finally(() => process.exit()) // also ends checks nobody needs any more
+(job?.fit ? fit : job?.draft ? draft : main)().catch((e) => { console.error(e.message); process.exitCode = 1 }).finally(() => process.exit()) // also ends checks nobody needs any more

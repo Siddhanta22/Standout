@@ -209,6 +209,14 @@ function withMarks(was, yours, theirs, marks) {
     return r.status >= 0 && r.status <= 127 ? r.stdout.toString() : null
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 }
+// The same file in two copies that are being worked on, with marks where both changed the same part. Null if they don't get in each other's way.
+export function clashIn(file, before, one, two, marks) {
+  const there = (dir) => { try { const real = fs.realpathSync(path.join(dir, file)); return real === path.join(fs.realpathSync(dir), file) && look(real).isFile() && isText(real) ? real : null } catch { return null } } // never through a link to somewhere else
+  const [was, a, b] = [before, one, two].map(there), [w, x, y] = [was, a, b].map((f) => f && hash(f))
+  if (!a || !b || x === y || x === w || y === w || LOCKS.test(file) || leaveOut(file)) return null
+  const base = was && fs.readFileSync(was)
+  return combine(file, base, a, b) ? null : withMarks(base, a, b, marks)
+}
 // Takes one file as the version has it, also when that means it goes.
 export function takeFile(dest, copy, file) {
   removeFile(dest, file)

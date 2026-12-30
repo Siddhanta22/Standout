@@ -55,7 +55,7 @@ setInterval(() => document.querySelectorAll('.word').forEach((x) => {
 let state = null
 let draft = ''
 let attached = [] // files waiting to go with it: { name, src, data } new ones, or { name, src, run, file } from an earlier request
-let ui = { panel: null, watch: [], open: [], picks: {}, waiting: false, code: null, warn: null, fitting: [], listOpen: false, listClosed: false, deleting: null, renaming: null, more: [], folded: [], search: '', found: null, cancelling: false, opening: [], notes: {}, installing: null, using: null, stopping: false, busy: false, change: null } // what's open on this page
+let ui = { telling: null, panel: null, watch: [], open: [], picks: {}, waiting: false, code: null, warn: null, fitting: [], listOpen: false, listClosed: false, deleting: null, renaming: null, more: [], folded: [], search: '', found: null, cancelling: false, opening: [], notes: {}, installing: null, using: null, stopping: false, busy: false, change: null } // what's open on this page
 
 // ---------- Small helpers ----------
 
@@ -99,7 +99,7 @@ const face = (n, size = 18, eyes = 'open') => {
 // Out of usage: lying down, until it's back.
 const lying = (n, size) => h('span.down', { 'aria-hidden': 'true' }, face(n, size, 'out'))
 const who = (n, text) => h('span.who', {}, face(n), text)
-const asked = (x) => [!x.added && attachments(sentWith(x)), h('p.asked', { tabindex: '0', id: `asked-${x.id}`, 'aria-label': 'Your request' }, x.added ? `Have ${NAMES[x.added]} try it too` : x.request), !x.added && x.asked && [h('p.said', {}, x.asked.question), h('p.asked', {}, x.asked.answer)], !x.added && sentBar(x)]
+const asked = (x) => [!x.added && attachments(sentWith(x)), h('p.asked', { tabindex: '0', id: `asked-${x.id}`, 'aria-label': 'Your request' }, x.added ? `Have ${NAMES[x.added]} try it too` : x.request), !x.added && x.asked && [h('p.said', {}, x.asked.question), h('p.asked', {}, x.asked.answer)], !x.added && x.notes?.map((n) => h('.from', {}, h('span.small.soft', {}, `From ${other(n.from)}`), h('p.asked', {}, n.text))), !x.added && sentBar(x)]
 // Shown when you point at a message you sent, or tap it.
 const sentAt = (at) => { const d = new Date(at), today = d.toDateString() === new Date().toDateString(); return d.toLocaleString('en-GB', { ...(!today && { day: 'numeric', month: 'short' }), hour: '2-digit', minute: '2-digit' }) }
 const sentBar = (x) => h('.bar', {}, h('span.small', {}, sentAt(x.at)),
@@ -172,7 +172,7 @@ const checkUsage = () => post('usage', {}).then((r) => { if (!ui.busy) { state =
 
 // ---------- What the buttons do ----------
 
-const reset = () => Object.assign(ui, { panel: null, watch: [], open: [], waiting: false, code: null, warn: null, cancelling: false, using: null, change: null })
+const reset = () => Object.assign(ui, { telling: null, panel: null, watch: [], open: [], waiting: false, code: null, warn: null, cancelling: false, using: null, change: null })
 const focusAsk = () => document.getElementById('ask')?.focus()
 function write(text, files = attached) { draft = text; attached = files; drawn = ''; draw(); focusAsk() }
 
@@ -953,6 +953,19 @@ const quiet = (live) => !ui.cancelling && Object.entries(live.quiet ?? {}).map((
   h('p', { role: 'status' }, h('b', {}, `${NAMES[n]} has been quiet for ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`), ' It may just be on a long step.'),
   h('.row', {}, button('Keep waiting', () => act('calm', { name: n }), 'main'), button(`Stop ${NAMES[n]}`, () => (live.names.length > 1 ? act('stop', { name: n }) : cancel())))))
 
+// Another conversation is changing the same part. You read what its agents would hear, change it if you like, and send it.
+const tells = {} // what you made of those messages
+function besides(live) {
+  const all = live.beside ?? [], one = all.find((x) => x.run === ui.telling) ?? all[0]
+  if (!one || ui.cancelling) return null
+  const send = async () => { const text = tells[one.run] ?? one.text; if (await act('tell', { run: one.run, text })) { delete tells[one.run]; say(`Sent to ${other(one.name)}.`); focusAsk() } }
+  return h('.card.stack', { id: 'beside' }, h('h2', {}, all.length > 1 ? `${all.length} other chats are changing the same things` : `${other(one.name)} is changing ${one.what} too`),
+    all.length > 1 && h('.row', { role: 'group', 'aria-label': 'Who to tell' }, all.map((x) => h('button', { type: 'button', id: `about-${x.run}`, 'aria-pressed': String(x === one), onclick: () => { ui.telling = x.run; draw() } }, other(x.name)))),
+    h('p.soft', {}, h('label', { for: `tell-${one.run}` }, `${all.length > 1 ? `It’s changing ${one.what} too. ` : ''}Want to let its agents know? You can change this first.`)),
+    h('textarea', { id: `tell-${one.run}`, rows: 2, maxlength: 4000, value: tells[one.run] ?? one.text, oninput: (e) => { tells[one.run] = e.target.value } }),
+    h('.row', {}, button(`Send to ${other(one.name)}`, send, 'main'), button('Not now', async () => { if (await act('donttell', { run: one.run })) focusAsk() }, 'link')))
+}
+
 function progress(live) {
   const all = live.names.length > 1, one = NAMES[live.names[0]], ends = (n) => ENDS.includes(live.steps[n]), begun = Math.min(...Object.values(live.started ?? {}))
   const top = live.judging ? h('.bout', {}, scuffle(live), heading('Finding the one that stands out'), h('p.small.soft', {}, changing(COMPARING, live.judgingSince), ' · ', time(live.judgingSince)))
@@ -967,7 +980,7 @@ function progress(live) {
       ran && !live.asks && h('button.link', { type: 'button', id: `watch-${n}`, 'aria-expanded': String(watched), 'aria-label': `${watched ? 'Hide' : 'View'} what ${NAMES[n]} is doing`, onclick: () => { toggle('watch', n); follow() } }, watched ? 'Hide' : 'View')),
       watched && [feed(n), canStop(live, n) && h('div', {}, button(`Stop only ${NAMES[n]}`, () => act('stop', { name: n }), 'link'))]]
   }
-  return [h('.card.stack', {}, top, live.names.filter((n) => !live.asks || ends(n)).map(lane), quiet(live)), readyNow(live)]
+  return [besides(live), h('.card.stack', {}, top, live.names.filter((n) => !live.asks || ends(n)).map(lane), quiet(live)), readyNow(live)]
 }
 
 // Nobody finished, because whoever could ran out of usage. What they did is kept, and the first one back goes on with it.

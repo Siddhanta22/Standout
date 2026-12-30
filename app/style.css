@@ -235,3 +235,10 @@ button:has(> svg:first-child):not(.picker, .icon, .bin) { display: inline-flex; 
 /* two answers to the same thing */
 .either { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } .either button { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 4px; padding: 16px 18px; text-align: left; height: auto; border-radius: 12px; white-space: normal; } .either b { font-size: 20px; line-height: 1.25; overflow-wrap: anywhere; }
 @media (max-width: 520px) { .either { grid-template-columns: 1fr; } }
+/* what came from another conversation, and what you could tell it */
+.from { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; margin-top: 12px; }
+#beside { gap: 14px; margin-bottom: 14px; } #beside label { font-weight: 400; }
+#beside textarea { field-sizing: content; min-height: 48px; max-height: 160px; padding: 11px 14px; border-radius: 10px; font-size: 16px; background: var(--mist); resize: none; }
+#beside:has(textarea:focus-visible) { outline: none; } #beside textarea:focus-visible { outline: 3px solid var(--focus); }
+#beside [aria-pressed=true] { background: var(--shade); border-color: var(--ink); }
+.from .asked { background: var(--shade); color: var(--ink); }

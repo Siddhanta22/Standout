@@ -41,7 +41,9 @@ export function notAdded(turns) {
 export const cameWith = (t, turns) => (t.used ? chain(t.from, turns) : [])
 
 // What someone asked for, with what they answered when Standout asked back.
-export const inFull = ({ request, asked }) => (asked ? `${request}\n\nWhen asked “${asked.question}”, they answered: ${asked.answer}` : request)
+export const inFull = ({ request, asked, notes = [] }) => `${asked ? `${request}\n\nWhen asked “${asked.question}”, they answered: ${asked.answer}` : request}${notes.map((n) => `\n\nPassed on from “${n.from}”, another conversation about this project: ${n.text}`).join('')}`
+// What came from another conversation while this one was building. The person's own words here always come first.
+export const passedOn = (notes) => (notes.length ? `\n\n<passed_on>\nAnother conversation of the same person changes this project at the same time. They passed this on, so that both fit together:\n${notes.map((n) => `- From “${n.from}”: ${n.text}`).join('\n')}\nTake it into account where it touches this request, and don't do the other conversation's work. Where it goes against the request, the request wins.\n</passed_on>` : '')
 
 const cut = (text, max) => { const s = (text ?? '').trim(); return s.length > max ? `${s.slice(0, max)}…` : s }
 
