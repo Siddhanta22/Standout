@@ -832,7 +832,7 @@ function notify({ id, chat, request, question: asks, outcome }) {
 }
 let listening = false, heard = null // how many endings this page knows about
 async function listen() {
-  if (listening || !state.building) return
+  if (listening || !(state.building || (heard !== null && heard < state.heard))) return
   listening = true
   try { heard = heard === null || heard > state.heard ? state.heard : heard; const r = await get(`/api/ending?heard=${heard}`); heard = r.heard; if (r.end) notify(r.end); await update() } catch { await new Promise((r) => setTimeout(r, 5000)) }
   listening = false
