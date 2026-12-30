@@ -16,6 +16,8 @@ It runs on your own computer, in your browser. This is an early prototype.
 6. Under **Go on with**, every version sits side by side: open one to try it, or see what changed, in words and in code. Your next message goes on from the one that's picked, which is the best result unless you pick another. When there's no clear best, you pick.
 7. Above the message box you see how many changes aren't in your project yet. **Add to my project** puts them all in. You then see what's needed to get started, such as the command that runs it.
 
+You can send your next message while the agents still build. It waits in the chat as **Up next**, where you can change or remove it, and goes out by itself when there's a clear best result to go on from.
+
 You don't have to wait for every agent: a finished version can be opened or added while the others still build. If one agent isn't available, the others carry on. If a build is cut off, such as by a restart, it waits for you to press **Resume**, and what was finished is kept.
 
 You can also choose which agents build, or just one, and ask for changes in the same conversation.

@@ -191,3 +191,5 @@ main div > .link:first-child { margin-left: -6px; }
 button:has(> svg:first-child):not(.picker, .icon, .bin) { display: inline-flex; align-items: center; gap: 8px; }
 [hidden] { display: none !important; }
 @media (max-width: 480px) { .tools .stop span { display: none; } } /* the square says it, and the agents keep their room */
+.next { display: flex; flex-direction: column; gap: 2px; scroll-margin: 90px 0 190px; } .next .asked { background: var(--shade); color: var(--soft); } .next .thumbs { justify-content: flex-end; margin-bottom: 8px; }
+.next .row { justify-content: flex-end; gap: 4px; color: var(--soft); } .next .icon { width: 36px; min-height: 36px; padding: 0; display: grid; place-items: center; border: 0; background: none; color: inherit; } .next .icon:hover { background: var(--shade); } .next .icon:last-child { margin-right: -9px; } .next .link { margin: 0 6px; }

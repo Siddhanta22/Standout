@@ -1115,6 +1115,96 @@ test('the chat box is one line, and Stop is in it while agents build', { skip: !
   } finally { await browser.close() }
 })
 
+test('a message sent while agents build waits its turn, then goes on from the best result', async () => {
+  const t = await app(), file = (name, text) => ({ name, data: Buffer.from(text).toString('base64') })
+  await t.post('build', { request: 'first' })
+  assert.equal((await t.post('wait', { request: ' ' })).status, 400)
+  let s = (await t.post('wait', { request: 'make it green', files: [file('a.txt', 'one')] })).state
+  assert.deepEqual(s.next, { request: 'make it green', files: ['a.txt'] })
+  s = (await t.post('wait', { request: 'and add a map', files: [file('a.txt', 'two')] })).state // there's only ever one
+  assert.deepEqual(s.next, { request: 'make it green\nand add a map', files: ['a.txt', 'a (2).txt'] })
+  assert.equal(await (await fetch(`${t.url}/api/waiting/${s.chat}/a%20(2).txt`)).text(), 'two')
+  assert.equal((await fetch(`${t.url}/api/waiting/${s.chat}/message.json`)).status, 404)
+  const { chat } = s
+  await t.post('fresh') // you look at something else, and that stays as it is
+  await t.until((x) => !x.building && x.chats[0].count === 2)
+  assert.deepEqual([(await t.state()).chat, (await t.state()).project], [null, null])
+  s = (await t.post('reopen', { id: chat })).state
+  assert.deepEqual([s.next, s.turns.map((x) => x.request), s.turns[1].files, s.turns[0].continued], [null, ['first', 'make it green\nand add a map'], ['a.txt', 'a (2).txt'], 'claude'])
+})
+
+test('a waiting message stays put when there is no clear best, or the build failed or was stopped', async () => {
+  const t = await app()
+  await t.post('build', { request: 'SPLIT' })
+  await t.post('wait', { request: 'make it green' })
+  let s = await t.until((x) => !x.live)
+  assert.deepEqual([s.next.request, s.turns.length], ['make it green', 1])
+  assert.equal((await t.post('sendnow')).status, 400) // it needs to know which version
+  t.child.kill(); await t.start() // and it's still there after a restart
+  assert.equal((await t.state()).next.request, 'make it green')
+  s = (await t.post('sendnow', { change: { run: s.id, name: 'codex' } })).state
+  assert.equal(s.next, null)
+  s = await t.until((x) => !x.live)
+  assert.equal(s.turns[0].continued, 'codex')
+  // Stopped: it waits for you.
+  await t.post('build', { request: 'SLOW-claude SLOW-codex', change: { run: s.id, name: 'claude' } })
+  await t.post('wait', { request: 'and a map' })
+  s = (await t.post('cancel')).state
+  assert.deepEqual([s.live, s.next.request, s.turns.length], [null, 'and a map', 2])
+  assert.equal((await t.post('unwait')).state.next, null)
+  assert.equal((await t.post('unwait')).status, 409)
+  // Cut short to see what's finished: nothing else starts by itself.
+  await t.post('build', { request: 'SLOW-codex', change: { run: s.id, name: 'claude' } })
+  await t.post('wait', { request: 'and a map' })
+  await t.until((x) => x.live?.steps.claude === 'Finished')
+  await t.post('finish')
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([s.next?.request, s.turns.length], ['and a map', 3])
+  // Deleting the conversation takes it along, files and all.
+  await t.post('delete', { id: s.chat })
+  assert.deepEqual(fs.readdirSync(path.join(t.root, 'runs', 'up-next')), [])
+})
+
+test('Up next in the chat: add, edit, remove, stop, and pick a version', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(async () => { ${code} })()`, returnByValue: true, awaitPromise: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 120; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  const send = (text) => on(`const box = document.getElementById('ask'); box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event('input')); document.getElementById('send').click()`)
+  const click = (id) => on(`document.getElementById('${id}').click()`), waiting = `document.querySelector('#up-next .asked')?.textContent`, label = `document.querySelector('#up-next [role=status]')?.textContent`, box = `document.getElementById('ask').value`
+  try {
+    await t.post('internet', { allow: false })
+    await browser.go(t.url)
+    await until(`document.getElementById('send')`)
+    await send('SLOW-claude SLOW-codex')
+    await until(`document.getElementById('stop')`)
+    await send('green')
+    await until(`${waiting} === 'green'`)
+    assert.deepEqual([await on(`return ${label}`), await on(`return ${box}`)], ['Up next', ''])
+    await send('and a map')
+    await until(`${waiting} === 'green\\nand a map'`)
+    await click('next-edit')
+    await until(`!document.getElementById('up-next') && ${box} === 'green\\nand a map'`)
+    await send('blue')
+    await until(`${waiting} === 'blue'`)
+    await click('next-remove')
+    await until(`!document.getElementById('up-next')`)
+    await send('red')
+    await until(waiting)
+    await click('stop') // the first request leaves nothing behind, so both come back
+    await until(`document.body.className.includes('on-home') && ${box} === 'SLOW-claude SLOW-codex\\nred'`)
+    await send('SPLIT')
+    await until(`document.getElementById('stop')`)
+    await send('make it green')
+    await until(`${label} === 'Up next, once you’ve picked a version'`)
+    await send('and a map') // still only one
+    await until(`${waiting} === 'make it green\\nand a map'`)
+    await on(`const pick = document.querySelectorAll('.go input')[1]; pick.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); pick.click()`)
+    await until(`!document.getElementById('up-next')`)
+    const s = await t.until((x) => !x.live && x.turns?.length === 2)
+    assert.deepEqual([s.turns[1].request, s.next], ['make it green\nand a map', null])
+  } finally { await browser.close() }
+})
+
 test('any folder from the folder window works, and Git is set up when it has none', async () => {
   const t = await app()
   const picks = (line) => fs.writeFileSync(t.window, `#!/bin/sh\n${line}\n`, { mode: 0o755 })
@@ -1233,6 +1323,17 @@ test('a vague first request in an empty folder gets one question, and the answer
   assert.match(t.read('told.txt'), /make me a website\n\nWhen asked “What’s the website for\?”, they answered: my bakery\n/)
   assert.equal(fs.readFileSync(path.join(t.home, 'asked'), 'utf8'), 'claude\n') // asked once, by one agent
   assert.equal((await t.post('answer', { run, text: 'again' })).status, 409)
+})
+
+test('a waiting message holds on while Standout asks something, and goes out after your answer', async () => {
+  const t = await empty()
+  await t.post('build', { request: 'VAGUE' })
+  await t.post('wait', { request: 'make it green' })
+  let s = await t.until((x) => !x.live)
+  assert.deepEqual([!!s.paused.question, s.next.request], [true, 'make it green'])
+  await t.post('answer', { run: s.paused.id, text: 'my bakery' })
+  s = await t.until((x) => !x.live && x.turns.length === 2)
+  assert.deepEqual([s.next, s.turns[1].request, s.turns[0].continued], [null, 'make it green', 'claude'])
 })
 
 test('you can skip the question, or cancel after answering it', async () => {

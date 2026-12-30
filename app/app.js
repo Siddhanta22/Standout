@@ -176,7 +176,8 @@ async function send() {
   if (state.paused?.question) return sendAnswer()
   const text = draft, files = attached
   if (!text.trim()) { say('Type what you want first.'); return focusAsk() }
-  if (busy()) return say(working() ? 'Wait for this one to finish, or stop it.' : 'Another conversation is still building. Wait for it, or stop it there.')
+  if (working() || (state.next && !state.building && goingOn() === null)) return sendLater()
+  if (busy()) return say('Another conversation is still building. Wait for it, or stop it there.')
   if (goingOn() === null) return askPick()
   askToNotify()
   if (!state.project) {
@@ -186,6 +187,31 @@ async function send() {
   if (!askedInternet(send)) return
   draft = ''; attached = []
   if (await act('build', { request: text, files: toSend(files), change: ui.change ?? goingOn() })) { reset(); write(draft) } else write(text, files)
+}
+// While your agents work, your message waits its turn. Another one is added to it.
+async function sendLater() {
+  const text = draft, files = attached
+  draft = ''; attached = []
+  if (!await act('wait', { request: text, files: toSend(files) })) return write(text, files)
+  document.getElementById('up-next')?.scrollIntoView({ block: 'nearest' })
+  focusAsk()
+}
+const sendNow = async () => { askToNotify(); if (await act('sendnow', { change: goingOn() ?? undefined })) reset(), draw() }
+// Its files come back into the box as if you'd just added them.
+const waitingFiles = () => state.next.files.map((name) => ({ name, src: `/api/waiting/${state.chat}/${encodeURIComponent(name)}` }))
+const loaded = (list) => Promise.all(list.map(async (f) => { const blob = await (await fetch(f.src)).blob(); return { name: f.name, picture: isPicture(f.name), src: URL.createObjectURL(blob), data: (await readFile(blob, 'readAsDataURL')).split(',')[1] ?? '' } }))
+async function editNext() {
+  const { request } = state.next, files = await loaded(waitingFiles())
+  if (await act('unwait')) write([request, draft].filter((x) => x.trim()).join('\n'), [...files, ...attached].slice(0, MOST))
+}
+async function dropNext() { if (await act('unwait')) focusAsk() }
+function upNext() {
+  const { next, paused, turns } = state, pick = !working() && !paused && goingOn() === null
+  return h('section.next', { id: 'up-next', 'aria-label': 'Up next' }, attachments(waitingFiles()), h('p.asked', { tabindex: '0' }, next.request),
+    h('.row', {}, h('span.small', { role: 'status' }, `Up next${pick ? ', once you’ve picked a version' : paused?.question ? ', once you’ve answered' : ''}`),
+      !busy() && !paused && !pick && !state.live && turns.length > 0 && button('Send now', sendNow, 'link'),
+      h('button.icon', { type: 'button', id: 'next-edit', 'aria-label': 'Edit this message', title: 'Edit', onclick: editNext }, svg(ICONS.pencil, 17)),
+      h('button.icon', { type: 'button', id: 'next-remove', 'aria-label': 'Remove this message', title: 'Remove', onclick: dropNext }, svg(ICONS.close, 17))))
 }
 // Standout asked something back. What you type next answers it, and nothing at all means: just build it.
 async function sendAnswer(skip) {
@@ -214,12 +240,14 @@ function askPick(waiting = true) {
 }
 let arrows = false // looking through the versions with the arrow keys mustn't send anything yet
 function goOnWith(run, name) {
+  const first = goingOn() === null
   ui.picks[run] = name
-  if (ui.waiting && !arrows) send(); else draw()
+  if (ui.waiting && !arrows) send(); else if (state.next && first && !arrows && !busy()) sendNow(); else draw()
 }
 async function again(request, who, change, files = []) { if (busy()) return; if (!change && goingOn() === null) { write(request, files); return setTimeout(askPick) } askToNotify(); if (!askedInternet(() => again(request, who, change, files))) return; if (await act('build', { request, who, files: toSend(files), change: change ?? goingOn() })) { reset(); draw() } }
 async function resume(run) { if (busy()) return say('Another conversation is still building. Wait for it, or stop it there.'); askToNotify(); if (await act('resume', { run })) { reset(); draw() } }
-async function cancel() { ui.cancelling = false; const { added, change } = state.live, request = inFull(state.live), back = sentWith(state.live), typed = draft || attached.length; if (!await act('cancel')) return; if (!typed && !added && change?.fix) ui.change = change; if (typed || added) write(draft); else write(request, back) }
+// A first request you stop leaves no conversation behind, so what was waiting comes back into the box with it.
+async function cancel() { ui.cancelling = false; const { added, change } = state.live, request = inFull(state.live), back = sentWith(state.live), typed = draft || attached.length, first = state.next && !state.turns.length && { ...state.next, files: await loaded(waitingFiles()) }; if (!await act('cancel')) return; if (first) return write([typed ? '' : request, first.request, draft].filter((x) => x.trim()).join('\n'), [...(typed ? [] : back), ...first.files, ...attached].slice(0, MOST)); if (!typed && !added && change?.fix) ui.change = change; if (typed || added) write(draft); else write(request, back) }
 // In the first minute there's little to lose, so it stops at once.
 function askCancel() {
   if (Date.now() - Math.min(...Object.values(state.live.started)) < 60_000) return cancel()
@@ -449,7 +477,7 @@ function goOn(t) {
         broken && [h('p.small', {}, 'Needs a fix before it opens.'), h('div', {}, h('button', { type: 'button', id: `fix-${t.id}/${n}`, onclick: () => askFix(t.id, n, v[n].crash) }, 'Ask for a fix'))],
         h('.links', {}, !broken && openButton(t, n, 'link'), button('See what changed', () => showCode(t.id, n), 'link')), noteFor(`${t.id}/${n}`, t, n)))
   }
-  return names.length > 0 && h('fieldset.go', { id: `go-${t.id}`, onpointerdown: () => { arrows = false }, onkeydown: (e) => { arrows = e.key.startsWith('Arrow'); if (e.key === 'Enter' && e.target.type === 'radio' && ui.waiting && goingOn()) { e.preventDefault(); send() } } },
+  return names.length > 0 && h('fieldset.go', { id: `go-${t.id}`, onpointerdown: () => { arrows = false }, onkeydown: (e) => { arrows = e.key.startsWith('Arrow'); if (e.key === 'Enter' && e.target.type === 'radio' && (ui.waiting || state.next) && goingOn() && !busy()) { e.preventDefault(); ui.waiting ? send() : sendNow() } } },
     h(`legend${names.length > 1 ? '' : '.hidden'}`, {}, open ? 'Go on with' : 'The versions'), h(`.options${pictures ? '' : '.rows'}`, {}, names.map(option)))
 }
 
@@ -605,7 +633,7 @@ function composer(first) {
       whoBuilds(by, first),
       // While your agents work, Stop is where you'd look for it. Send joins it once you've typed something.
       !first && working() && h('button.stop', { type: 'button', id: 'stop', 'aria-label': 'Stop', onclick: () => (ui.cancelling ? keepBuilding() : askCancel()) }, svg(ICONS.stop, 14), h('span', {}, 'Stop')),
-      h('button.main', { type: 'submit', id: 'send', disabled: busy(), hidden: !first && working() && !draft.trim() && !attached.length }, first ? 'Build it' : 'Send')))
+      h('button.main', { type: 'submit', id: 'send', disabled: busy() && !working(), hidden: !first && working() && !draft.trim() && !attached.length }, first ? 'Build it' : 'Send')))
 }
 
 // Running times tick on their own, without redrawing the page.
@@ -839,6 +867,7 @@ const screens = {
       live && h('section.turn', { id: 't-live' }, asked(live), parts.filter((p) => typeof p !== 'function'),
         live.error && h('.card.stack', {}, heading('It couldn’t start'), h('p', {}, live.error),
           h('.row', {}, button('Try again', () => again(inFull(live), undefined, live.change, sentWith(live)), 'main'), button('Edit the request', () => write(inFull(live), sentWith(live)))))),
+      state.next && upNext(),
       h('.dock', {}, ui.cancelling && working() && confirmCancel(state.live), ui.panel && panels[ui.panel]?.(), elsewhere(),
         startsFrom(), notAdded(), composer(false)),
       ...parts.filter((p) => typeof p === 'function')]
@@ -873,6 +902,8 @@ const screens = {
 const svg = (body, size = 18) => new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`, 'image/svg+xml').documentElement
 const ICONS = {
   stop: '<rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor"/>',
+  pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4"/><path d="m13 7 4 4"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
   clip: '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7l-8.500 8.500a1.700 1.700 0 0 1-2.400-2.400L14.500 7"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
