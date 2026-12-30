@@ -53,6 +53,7 @@ Claude and Codex build unless you choose otherwise, and Antigravity joins when y
 ## Your files
 
 - **Your project changes only when you say so.** That means **Add to my project**, **Undo** or **Install it**. If you edited the same files in the meantime, Standout warns you first.
+- **Results can be files too**, such as Word, Excel, PowerPoint, PDFs and pictures. The judges get what's in them and how they look, and each version shows a picture of its file. **Open it** opens a spare copy in your own app, in the same format. If nobody can look inside a file, Standout says so and names no best one.
 - **Undo** puts the files back the way they were. You make your own commits.
 - **Private keys stay out.** Files such as `.env` are never copied for the agents, and can't be added to a request.
 - **Agents are kept inside their copies.** The rest of your home folder is blocked while they work.

@@ -333,6 +333,12 @@ async function undo(run, force) {
   if (!ui.warn) say('Undone. Your project is back to how it was.')
   draw()
 }
+async function openFile(run, name) {
+  const key = `${run}/${name}`
+  delete ui.notes[key]
+  try { await post('openfile', { run, name }) } catch (e) { ui.notes[key] = whatWent(e) }
+  draw()
+}
 async function openPage(run, name) {
   const key = `${run}/${name}`
   if (ui.opening.includes(key)) return
@@ -374,7 +380,8 @@ async function showCode(run, name, file) {
 // Everything below shows one turn, `t`: a request and what came of it.
 
 function openButton(t, name, kind = '') {
-  const key = `${t.id}/${name}`, starting = ui.opening.includes(key)
+  const key = `${t.id}/${name}`, starting = ui.opening.includes(key), { file } = t.versions[name]
+  if (file) return h(`button${kind && `.${kind}`}`, { type: 'button', id: `open-${key}`, onclick: () => openFile(t.id, name) }, file.more ? 'Show the files' : 'Open it')
   return t.versions[name].page && !t.versions[name].packages && h(`button${kind && `.${kind}`}`, { type: 'button', id: `open-${key}`, disabled: starting, onclick: () => openPage(t.id, name) }, starting ? 'Starting…' : 'Open it')
 }
 const canFix = (t) => state.turns?.at(-1)?.id === t?.id && !t?.lost && !state.live
@@ -512,6 +519,9 @@ function packageNames(names) {
   return [...shown.flatMap((n, i) => [i ? (i === shown.length - 1 && !more ? ' and ' : ', ') : '', h('b', {}, n)]), more ? ` and ${more} more` : '']
 }
 
+// "menu.docx and 6 more files"
+const fileName = (v) => v.file && h('p.small.soft.file', {}, `${v.file.name}${v.file.more ? ` and ${v.file.more} more ${v.file.more === 1 ? 'file' : 'files'}` : ''}`)
+
 // Every version side by side. One of them is where your next message starts, and picking it changes nothing in your project.
 // Without a picture of each, they are plain rows.
 function goOn(t) {
@@ -525,7 +535,7 @@ function goOn(t) {
       h('label', { for: open ? id : null }, pictures && h('img.shot', { src: v[n].shot, alt: `Screenshot of ${NAMES[n]}’s version` }),
         h('span.name', {}, open && h('input', { type: 'radio', name: `go-${t.id}`, id, checked: n === picked, onchange: () => goOnWith(t.id, n) }), face(n), `${NAMES[n]}’s`,
           bestTag(o, n) && !crashed(t, n) && h('span.tag', {}, bestTag(o, n)))),
-      h('.more', {}, matches(t, n), v[n].packages && h('p.small.soft', {}, 'Needs ', ...packageNames(v[n].packages)), !pictures && !o.advice && v[n].points.good[0] && h('p.small', {}, v[n].points.good[0]),
+      h('.more', {}, matches(t, n), fileName(v[n]), v[n].packages && h('p.small.soft', {}, 'Needs ', ...packageNames(v[n].packages)), !pictures && !o.advice && v[n].points.good[0] && h('p.small', {}, v[n].points.good[0]),
         broken && [h('p.small', {}, 'Needs a fix before it opens.'), h('div', {}, h('button', { type: 'button', id: `fix-${t.id}/${n}`, onclick: () => askFix(t.id, n, v[n].crash) }, 'Ask for a fix'))],
         h('.links', {}, !broken && openButton(t, n, 'link'), button('See what changed', () => showCode(t.id, n), 'link')), noteFor(`${t.id}/${n}`, t, n)))
   }
@@ -536,14 +546,14 @@ function goOn(t) {
 function versionCard(t, name, text, ...content) {
   return h('.card.split', {}, picture(t, name), h('.stack', {},
     h('.row.between', {}, h('span.who', {}, steppingForward(t, name), `${NAMES[name]}’s version`), h('span.small.soft', {}, [modelName(t.versions[name].model), took(t.versions[name].minutes)].filter(Boolean).join(' · '))),
-    heading(text), matches(t, name), ...content))
+    heading(text), matches(t, name), fileName(t.versions[name]), ...content))
 }
 
 // Versions that are finished while the build goes on. Nobody has to wait for the rest to look at one.
 function readyNow(live) {
   const names = Object.keys(live.versions ?? {}).filter((n) => live.versions[n].changed), t = { ...live, live: true }
   if (!names.length) return null
-  const card = (n) => [names.every((x) => live.versions[x].shot) && picture(t, n, '?first'), h('.stack', {}, who(n, `${NAMES[n]}’s version is finished`), facts(t, n), versionButtons(t, n))]
+  const card = (n) => [names.every((x) => live.versions[x].shot) && picture(t, n, '?first'), h('.stack', {}, who(n, `${NAMES[n]}’s version is finished`), fileName(t.versions[n]), facts(t, n), versionButtons(t, n))]
   if (names.length > 1) return h('.split.pair', {}, names.map((n) => h('.card.stack', {}, card(n))))
   return h(`.card${live.versions[names[0]].shot ? '.split' : '.stack'}`, {}, card(names[0]))
 }
@@ -846,7 +856,7 @@ function reply(t, latest) {
       return results(heading(text), h('p', {}, o.broken || crashed(t, n) ? 'Something you asked for doesn’t work yet. Say what to fix below, and pick the version to go on with.' : 'We found no real difference, so you don’t need to compare them.'), wrong())
     },
     unjudged: () => results(heading(o.unopened ? 'Almost there' : 'Choose the one you like'),
-      h('p', {}, o.unopened ? `${finished.length > 2 ? 'All' : 'Both'} versions are built, but each needs a fix before it opens. Pick the one you want to continue with.` : `${o.skipped ? '' : 'We couldn’t pick one this time. '}Have a look at each and go on with the one you like.`)),
+      h('p', {}, o.unopened ? `${finished.length > 2 ? 'All' : 'Both'} versions are built, but each needs a fix before it opens. Pick the one you want to continue with.` : o.unread ? `We couldn’t look inside ${o.unread.length > 1 ? 'these files' : o.unread[0].split('/').at(-1)}, so we can’t say which version is better. Open ${finished.length > 2 ? 'each of them' : 'both'} and go on with the one you like.` : `${o.skipped ? '' : 'We couldn’t pick one this time. '}Have a look at each and go on with the one you like.`)),
     only: () => {
       const n = o.winner, others = names.filter((x) => x !== n)
       const who = others.map((x) => gone(x, others.length === 1 ? ', so there was nothing to compare' : ''))
@@ -954,17 +964,18 @@ const screens = {
   code() {
     const { run, name, files, file, diff } = ui.code, t = state.turns.find((x) => x.id === run) ?? state.live, used = t.inProject === name, more = t.versions[name].points
     const sum = (k) => files.reduce((n, f) => n + (f[k] ?? 0), 0).toLocaleString('en-US')
-    const count = (f) => h('span.count', {}, f.add === null ? 'not text' : `+${f.add}`, f.cut ? h('i', {}, ` −${f.cut}`) : null)
+    const count = (f) => h('span.count', {}, f.add === null ? '' : `+${f.add}`, f.cut ? h('i', {}, ` −${f.cut}`) : null)
     const versions = Object.keys(t.versions).filter((n) => t.versions[n].changed && !t.versions[n].failed)
-    const body = h('div', {}, (diff?.lines ?? []).map(([sign, n, text], i) => (sign === '@' ? (i ? h('.gap') : null) : h(`div${sign === '+' ? '.add' : sign === '-' ? '.cut' : ''}`, {}, h('span.n', {}, String(n)), `${sign === '-' ? '−' : sign} ${text}`))))
+    const at = files.find((f) => f.path === file), shown = at?.pictures > 0 && !diff?.lines.length
+    const body = shown ? h('.stack.seen', {}, Array.from({ length: at.pictures }, (_, i) => h('img', { src: `/api/made/${run}/${name}?file=${encodeURIComponent(file)}&n=${i}`, alt: `${file}${at.pictures > 1 ? `, part ${i + 1}` : ''}` }))) : h('div', {}, (diff?.lines ?? []).map(([sign, n, text], i) => (sign === '@' ? (i ? h('.gap') : null) : h(`div${sign === '+' ? '.add' : sign === '-' ? '.cut' : ''}`, {}, h('span.n', {}, String(n)), `${sign === '-' ? '−' : sign} ${text}`))))
     return [h('div', {}, button('Back', () => { ui.code = null; draw() }, 'link')),
-      h('.row.between', {}, h('div', {}, title(`What ${NAMES[name]} changed`), h('p.small.soft', {}, `${[modelName(t.versions[name].model), took(t.versions[name].minutes)].filter(Boolean).join(' · ')}. ${files.length} ${files.length === 1 ? 'file' : 'files'}, ${sum('add')} lines added, ${sum('cut')} removed. ${used ? 'This is in your project.' : 'This isn’t in your project.'}`)),
+      h('.row.between', {}, h('div', {}, title(`What ${NAMES[name]} changed`), h('p.small.soft', {}, `${[modelName(t.versions[name].model), took(t.versions[name].minutes)].filter(Boolean).join(' · ')}. ${files.length} ${files.length === 1 ? 'file' : 'files'}${files.some((f) => f.add !== null) ? `, ${sum('add')} lines added, ${sum('cut')} removed` : ''}. ${used ? 'This is in your project.' : 'This isn’t in your project.'}`)),
         versions.length === 2 && h('.switch', { role: 'group', 'aria-label': 'Whose code?' }, versions.map((n) => h('button', { type: 'button', 'aria-pressed': String(n === name), onclick: () => showCode(run, n) }, NAMES[n])))),
-      t.versions[name].note && h('.card', {}, note(t, name, 4000)),
+      t.versions[name].note && h('.card', {}, written(t.versions[name].note)),
       (checklist(t, name) || checks(t, name) || more?.good.length > 0 || more?.watch.length > 0) && h('.card.stack', {}, h('h2', {}, 'More about this version'), more && reasons([...more.good, ...more.watch.map((x) => `Watch out: ${x}`)]), facts(t, name)),
       h('.card.code', {}, h('.files', { role: 'group', 'aria-label': 'Changed files' }, files.map((f) => h('button', { type: 'button', 'aria-pressed': String(f.path === file), onclick: () => showCode(run, name, f.path) }, f.path, count(f)))),
         h('.lines', {}, h('p.small', {}, h('b', {}, file ?? 'No files'), diff?.cut && h('span.soft', {}, ' First 3,000 lines. Open in VS Code to see the rest.')),
-          h('.scroll', { tabindex: '0', role: 'region', 'aria-label': 'Code' }, diff?.lines.length ? body : h('p', {}, '   Nothing to show as text.')))),
+          h('.scroll', { tabindex: '0', role: 'region', 'aria-label': 'Code' }, shown || diff?.lines.length ? body : h('p', {}, '   Nothing to show as text.')))),
       h('.row', {}, state.live?.id === run && button('Add to my project', () => use(run, name)), button('Open in VS Code', () => act('editor', { run, name })))]
   },
 }
