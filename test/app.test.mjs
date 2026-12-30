@@ -1045,6 +1045,41 @@ test('the first screen fits the project, asks where to build, and the characters
   } finally { await browser.close() }
 })
 
+test('one menu says who builds it and with which models', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  const label = `document.getElementById('pick-agents')?.textContent`, press = (id) => on(`const b = document.getElementById('${id}'); b.focus(); b.click()`)
+  try {
+    await t.post('internet', { allow: false })
+    await browser.go(t.url)
+    assert.equal(await until(label), '2 agents · Most capable')
+    await press('pick-agents')
+    assert.deepEqual(await on(`return [...document.querySelectorAll('.crew .box')].map((x) => x.offsetWidth)`), [20, 20, 20, 20, 20])
+    assert.match(await until(`document.querySelector('.crew')?.textContent`), /Claude.*Opus.*Most capable.*Faster/)
+    await press('level-fast') // the names change, and the menu stays open
+    await until(`${label} === '2 agents · Faster' && /Sonnet/.test(document.getElementById('who-claude')?.textContent)`)
+    await press('who-codex')
+    assert.match(await until(`/^Claude/.test(${label}) && ${label}`), /^Claude · Sonnet/)
+    assert.equal(await on(`return document.activeElement.id`), 'who-codex')
+    await press('who-claude') // somebody has to build it
+    await new Promise((r) => setTimeout(r, 300))
+    assert.deepEqual((await t.state()).who, ['claude'])
+    await press('who-codex')
+    await until(`${label} === '2 agents · Faster'`)
+    await on(`document.querySelector('h1').click()`)
+    await until(`!document.querySelector('.crew')`)
+    // In a conversation it opens above the box, fully on the screen.
+    await t.build('do it')
+    await until(`document.querySelector('.dock .picker')?.offsetHeight`)
+    await press('pick-agents')
+    assert.ok(await until(`document.querySelector('.crew')?.getBoundingClientRect().top > 0`))
+    assert.ok(await on(`return document.querySelector('.crew').getBoundingClientRect().bottom <= document.getElementById('pick-agents').getBoundingClientRect().top`))
+    await on(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+    await until(`!document.querySelector('.crew') && document.activeElement.id === 'pick-agents'`)
+  } finally { await browser.close() }
+})
+
 test('any folder from the folder window works, and Git is set up when it has none', async () => {
   const t = await app()
   const picks = (line) => fs.writeFileSync(t.window, `#!/bin/sh\n${line}\n`, { mode: 0o755 })

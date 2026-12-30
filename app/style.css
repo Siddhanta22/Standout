@@ -40,7 +40,14 @@ main { max-width: 920px; margin: 0 auto; padding: 28px clamp(16px, 3vw, 32px) 48
 .goes { position: relative; display: inline-flex; min-width: 0; margin-right: auto; } .goes .place { color: var(--ink); font-weight: 600; }
 .menu { position: absolute; z-index: 3; top: calc(100% + 6px); left: 0; width: min(320px, calc(100vw - 48px)); padding: 8px; display: flex; flex-direction: column; background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 14px 40px rgba(16, 20, 28, .16); }
 .menu > p { padding: 6px 10px 4px; } .menu > button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 5px 10px; border: 0; border-radius: 9px; text-align: left; font-weight: 500; } .menu > button:hover { background: var(--mist); } .menu svg { flex: none; } .menu svg:last-child:not(:first-child) { color: var(--chosen); }
-.menu button > span { flex: 1; min-width: 0; display: flex; flex-direction: column; } .menu button span > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; } .menu button b { font-weight: 600; } .menu .other { border-top: 1px solid var(--line); border-radius: 0 0 9px 9px; margin-top: 6px; }
+.places button > span { flex: 1; min-width: 0; display: flex; flex-direction: column; } .places button span > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; } .places button b { font-weight: 600; } .builds { position: relative; display: inline-flex; min-width: 0; } .crew { left: auto; right: 0; width: min(330px, calc(100vw - 48px)); }
+.crew .some { display: flex; flex-direction: column; } .crew .some + .some { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
+.crew button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; border: 0; border-radius: 9px; font-weight: 400; } .crew button:hover { background: var(--mist); }
+.crew button > * { flex: none; } .crew b { display: inline-flex; align-items: center; gap: 9px; font-weight: 600; } .crew button > .small { flex: 1; min-width: 0; text-align: right; }
+.crew .box { width: 20px; height: 20px; display: grid; place-items: center; border: 2px solid var(--edge); border-radius: 6px; color: #fff; } .crew .on { background: var(--chosen); border-color: var(--chosen); }
+.crew [aria-pressed] .box { border-radius: 50%; } .crew [aria-pressed] .on { background: #fff; } .crew [aria-pressed] .on::after { content: ''; width: 10px; height: 10px; border-radius: 50%; background: var(--chosen); }
+.dock .composer { position: relative; } .dock .menu { top: auto; bottom: calc(100% + 6px); }
+.menu .other { border-top: 1px solid var(--line); border-radius: 0 0 9px 9px; margin-top: 6px; }
 label { font-size: 15px; font-weight: 600; }
 textarea, input { font: inherit; color: var(--ink); width: 100%; background: #fff; }
 textarea { font-size: 17px; border: 0; padding: 0; resize: vertical; min-height: 84px; }
@@ -108,11 +115,6 @@ input { min-height: 44px; border: 1px solid var(--edge); border-radius: 10px; pa
 .mat { padding: 16px; border-radius: 12px; background: var(--mat); align-self: start; } .stack > .mat { align-self: stretch; }
 .noshot { aspect-ratio: 4 / 3; max-height: 240px; width: 100%; display: grid; place-content: center; text-align: center; font-weight: 600; color: var(--ink); }
 ul { padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
-.levels { display: flex; flex-wrap: wrap; gap: 12px; }
-.levels button { flex: 1 1 210px; text-align: left; padding: 14px 16px; border-width: 2px; border-color: var(--line); font-weight: 400; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
-.levels b { display: inline-flex; align-items: center; gap: 8px; font-size: 16px; } .model { display: inline-flex; align-items: center; gap: 8px; margin: 2px 14px 0 0; color: var(--ink); font-weight: 600; }
-.tickable .box { width: 20px; height: 20px; flex: none; display: grid; place-items: center; border: 2px solid var(--edge); border-radius: 6px; color: #fff; } .tickable[aria-checked=true] .box { background: var(--ink); border-color: var(--ink); }
-.levels button[aria-pressed=true], .levels button[aria-checked=true] { border-color: var(--ink); background: var(--mist); }
 .switch { display: inline-flex; gap: 4px; padding: 4px; border-radius: 12px; background: var(--shade); }
 .switch button { border: 0; background: none; } .switch button[aria-pressed=true] { background: #fff; }
 .code { display: flex; flex-wrap: wrap; padding: 0; overflow: clip; }
@@ -156,7 +158,7 @@ span.where { color: var(--pale); }
 .did .out { margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; font: 13px/1.5 ui-monospace, 'SF Mono', Menlo, monospace; color: var(--soft); }
 .did p { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; } .did code { font-size: 13px; } .stage p { font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { .perch > span, .perch > .away, .perch .eyes { transition: none; animation: none; } .word.fresh, .cast > span, .cast .eyes, .forward > span { animation: none; } .forward > span:not(:last-child) { display: none; } .stages .now::after { animation: none; transform: translateX(-50%); } }
-@media (max-width: 480px) { .sit .composer.card { padding: 16px 16px 8px; } .home .tools { margin-right: -8px; } .home .attach { margin-right: auto; } .goes { position: absolute; top: calc(100% + 8px); left: -10px; max-width: 100%; } .home .line { margin-top: 48px; } .tools { gap: 0; } .tools .picker > span + svg { display: none; } .tools .picker { padding: 0 8px; } .tools .main { margin-left: 6px; padding: 0 14px; } #pick-agents:has(.faces > * + *) > span:not(.faces) { display: none; } } /* the characters say who builds it */
+@media (max-width: 480px) { .sit .composer.card { padding: 16px 16px 8px; } .home .tools { margin-right: -8px; } .home .attach { margin-right: auto; } .goes { position: absolute; top: calc(100% + 8px); left: -10px; max-width: 100%; } .home .line { margin-top: 48px; } .tools { gap: 0; } .tools .picker > span + svg { display: none; } .tools .picker { padding: 0 8px; } .tools .main { margin-left: 6px; padding: 0 14px; } .dock .picker .faces { display: none; } .builds { position: static; } .crew { right: 8px; } }
 .asking { scroll-margin-bottom: 210px; border-top: 1px solid var(--line); padding-top: 14px; }
 .packages { padding: 14px 16px; background: var(--mist); border-radius: 12px; gap: 10px; }
 .tried { list-style: none; padding: 0; gap: 6px; font-size: 14px; }

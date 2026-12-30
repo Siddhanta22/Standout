@@ -4,7 +4,6 @@ const ALL = Object.keys(AGENTS), NAMES = Object.fromEntries(ALL.map((n) => [n, A
 const list = (names) => new Intl.ListFormat('en').format(names.map((n) => NAMES[n]))
 const theirs = (names) => `${list(names)}’s ${names.length > 1 ? 'versions' : 'version'}`
 // Says exactly who builds it, while that still fits.
-const crew = (names) => (names.length > 2 ? `${names.length} agents` : list(names))
 const LEVELS = { best: 'Most capable', fast: 'Faster' }, USES = { best: 'Complex tasks', fast: 'Everyday tasks' }
 // The names people know, from the ids both.mjs saves.
 const MODEL_NAMES = Object.fromEntries(ALL.flatMap((n) => Object.values(AGENTS[n].models).map((m) => [m.id, m.name])))
@@ -236,7 +235,6 @@ async function tickAgent(name, by) {
   ui.change = null
   await act('who', { who: now })
 }
-async function pick(what, data) { closePanel(); const id = document.activeElement?.id; await act(what, data); document.getElementById(id)?.focus() }
 const changes = {} // which version each of those drafts is for, if you've said
 const drafts = {} // what you typed in each conversation but haven't sent
 async function go(what, id) {
@@ -582,6 +580,16 @@ async function goIn(folder) {
   }
   if (then) then(); else focusAsk()
 }
+// Who builds it, and with which models. It stays open, so you can tick more than one.
+function whoBuilds(by, first) {
+  const open = ui.panel === 'agents', label = by.length > 1 ? `${by.length} agents · ${LEVELS[state.level]}` : `${NAMES[by[0]]} · ${AGENTS[by[0]].models[state.level].name}`
+  const line = (id, on, mark, name, more, props) => h('button', { type: 'button', id, ...props }, h(`span.box${on ? '.on' : ''}`, { 'aria-hidden': 'true' }, mark), name, h('span.small.soft', {}, more))
+  return h('span.builds', {},
+    h('button.picker', { type: 'button', id: 'pick-agents', 'aria-label': `Who builds it: ${label}`, 'aria-expanded': String(open), onclick: () => { ui.panel = open ? null : 'agents'; next = null; draw() } }, !first && faces(by), h('span', {}, label), svg(ICONS.down, 16)),
+    open && h('.menu.crew', {}, h('p.small.soft', { id: 'crew-title' }, 'Who builds it'),
+      h('.some', { role: 'group', 'aria-labelledby': 'crew-title' }, ALL.map((n) => line(`who-${n}`, by.includes(n), by.includes(n) && svg(ICONS.tick, 14), h('b', {}, face(n, 20), NAMES[n]), AGENTS[n].models[state.level].name, { role: 'checkbox', 'aria-checked': String(by.includes(n)), onclick: () => tickAgent(n, by) }))),
+      h('.some', { role: 'group', 'aria-label': 'Models' }, Object.entries(LEVELS).map(([k, name]) => line(`level-${k}`, state.level === k, null, h('b', {}, name), USES[k], { 'aria-pressed': String(state.level === k), onclick: () => act('level', { level: k }) })))))
+}
 // The box you type in: large on the start page, at the bottom of a conversation.
 function composer(first) {
   const by = ui.change ? [ui.change.name] : state.who
@@ -595,8 +603,7 @@ function composer(first) {
       h('input', { id: 'files', type: 'file', multiple: true, hidden: true, onchange: (e) => addFiles([...e.target.files]) }),
       h('button.picker.attach', { type: 'button', id: 'add-files', 'aria-label': 'Add files', title: 'Add files', onclick: () => document.getElementById('files').click() }, svg(ICONS.clip, 20)),
       first && folder(),
-      picker('agents', first ? null : faces(by), first && by.length > 1 ? `${by.length} agents` : crew(by)),
-      picker('models', null, by.length > 1 ? LEVELS[state.level] : AGENTS[by[0]].models[state.level].name),
+      whoBuilds(by, first),
       h('button.main', { type: 'submit', disabled: busy() }, first ? 'Build it' : 'Send')))
 }
 
@@ -879,7 +886,6 @@ const ICONS = {
 }
 // A button that opens a panel under the request box.
 const faces = (names) => h('span.faces', { 'aria-hidden': 'true' }, names.map((n) => face(n)))
-const picker = (panel, icon, label) => h('button.picker', { type: 'button', 'aria-label': `${{ agents: 'Who builds it', models: 'Model' }[panel]}: ${label}`, 'aria-expanded': String(ui.panel === panel), id: `pick-${panel}`, onclick: () => { ui.panel = ui.panel === panel ? null : panel; draw() } }, icon, h('span', {}, label), svg(ICONS.down, 16))
 
 function top() {
   return [h('.row', {}, chatList().length > 0 && h('button.icon', { type: 'button', id: 'list', title: 'Conversations', 'aria-expanded': String(listShown()), 'aria-controls': 'side', onclick: toggleList }, svg(ICONS.list), h('span', {}, 'Conversations')), h('.logo', {}, svg(ICONS.mark, 26), 'Standout')),
@@ -887,9 +893,6 @@ function top() {
     state.screen === 'chat' && button('New request', fresh))].filter(Boolean)
 }
 
-const choice = (label, options, current, pick) => h('.levels', { role: 'group', 'aria-label': label }, options.map(([k, name, ...lines]) =>
-  h('button', { type: 'button', 'aria-pressed': String(current === k), onclick: () => pick(k) }, h('b', {}, name), lines.map((l) => h('span.small.soft', {}, l)))))
-const panel = (name, ...content) => h('.card.stack.panel', {}, h('.row.between', {}, h('h2', {}, name), button('Close', closePanel, 'link')), ...content)
 
 const panels = {
   changes: () => state.notAdded?.length > 1 && !state.live && h('.card.changes', {}, h('ol', { 'aria-label': 'Changes not in your project yet' }, state.notAdded.map(({ run, name }) => {
@@ -905,14 +908,6 @@ const panels = {
   internet: () => h('.card.stack.panel', {}, h('h2', {}, 'Okay to install the packages this needs?'),
     h('p', {}, 'This also lets agents access the internet. We’ll only ask once for this project.'),
     h('.row', {}, h('button.main', { type: 'button', id: 'packages-yes', onclick: () => setInternet(true) }, 'Yes'), h('button', { type: 'button', id: 'packages-no', onclick: () => setInternet(false) }, 'Not now'))),
-  models: () => { const by = state.who, one = by.length === 1 && by[0]; return panel(one ? `${NAMES[one]}’s model` : 'Models', choice('Model', Object.entries(LEVELS).map(([k, name]) => [k, name, one ? AGENTS[one].models[k].use : USES[k], by.map((n) => h('span.model', {}, faces([n]), AGENTS[n].models[k].name))]), state.level, (level) => pick('level', { level }))) },
-  // Tick as many as you like. It stays open, so you can tick more than one.
-  agents: () => {
-    const by = ui.change ? [ui.change.name] : state.who
-    return panel('Who builds it', h('.levels', { role: 'group', 'aria-label': 'Who builds it' }, ALL.map((n) => h('button.tickable', { type: 'button', role: 'checkbox', id: `who-${n}`, 'aria-checked': String(by.includes(n)), onclick: () => tickAgent(n, by) },
-      h('b', {}, h('span.box', { 'aria-hidden': 'true' }, by.includes(n) && svg(ICONS.tick, 14)), faces([n]), NAMES[n]), h('span.small.soft', {}, AGENTS[n].models[state.level].name)))),
-      h('p.small.soft', {}, by.length > 1 ? 'Each builds its own version, and you get the best one. Every extra agent uses more of your subscriptions.' : `Only ${NAMES[by[0]]} builds it. Tick another to get the best of several versions.`))
-  },
 }
 
 // ---------- Drawing ----------
