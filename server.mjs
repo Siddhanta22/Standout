@@ -546,7 +546,7 @@ function search(text) {
     const said = [...new Set([c.request, ...runs.filter((t) => t.chat === c.id && !t.outcome.stopped).map((t) => t.request)])]
     const line = said.join('\n').split('\n').find((l) => l.toLowerCase().includes(words))
     if ((c.name ?? '').toLowerCase().includes(words)) found[c.id] = ''
-    else if (line) { const at = Math.max(0, line.toLowerCase().indexOf(words) - 20); found[c.id] = `${at ? '…' : ''}${line.slice(at, at + 90).trim()}` }
+    else if (line) { const at = line.toLowerCase().indexOf(words), from = at < 20 ? 0 : line.lastIndexOf(' ', at - 12) + 1; found[c.id] = `${from ? '…' : ''}${line.slice(from, from + 90).trim()}` }
   }
   return { found }
 }
