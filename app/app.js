@@ -15,19 +15,37 @@ const SIGNED_OUT = 'it isn’t signed in' // the reason both.mjs saves when an a
 // What people read for each step both.mjs reports: where it is, not how it works underneath.
 // Every agent puts on a show, and one stands out. Only the waiting is playful: errors, buttons and results stay plain.
 // The first of each names the step. The rest take turns while it runs, so a long step doesn't look stuck.
-const STEPS = {
-  'Copying your project': ['Setting the stage'],
-  Building: ['Building the set', 'Learning the lines', 'Finding its rhythm', 'Stepping into the light'],
-  'Looking at its own screenshots': ['Checking the mirror', 'Adjusting the lights', 'One more run-through'],
-  'Checking that it works': ['Sound check', 'Dress rehearsal', 'Places, everyone'],
+// Each agent says what it's doing in the words of its own app, with the real file.
+const plainly = (verb, others) => (what) => (what ? `${verb} ${what}` : others)
+const CODEX = { think: ['Thinking'], read: plainly('Reading', 'Reading files'), list: () => 'Listing files', search: plainly('Searching for', 'Searching files'), web: plainly('Searching the web for', 'Searching the web'), write: plainly('Creating', 'Creating files'), edit: plainly('Editing', 'Editing files'), delete: plainly('Deleting', 'Deleting files'), run: (what, code) => plainly('Running', 'Running command')(code) }
+const SAYS = {
+  // Claude's app picks its words at random. These are the ones in its list that mean thinking, and then the ones for when it takes long.
+  claude: { think: ['Thinking', 'Cerebrating', 'Cogitating', 'Considering', 'Contemplating', 'Deliberating', 'Mulling', 'Pondering', 'Ruminating'], long: ['Noodling', 'Percolating', 'Puzzling', 'Marinating', 'Simmering', 'Stewing', 'Ideating', 'Incubating', 'Brewing', 'Philosophizing'],
+    read: plainly('Perusing', 'Perusing the files'), list: () => 'Spelunking through the files', search: plainly('Spelunking for', 'Spelunking through the files'), web: plainly('Spelunking the web for', 'Spelunking the web'), write: plainly('Crafting', 'Crafting files'), edit: plainly('Tinkering with', 'Tinkering with files'), run: (what, code) => what || plainly('Crunching', 'Crunching a command')(code) },
+  codex: CODEX,
+  antigravity: { ...CODEX, list: () => 'Finding files', search: () => 'Searching files', web: () => 'Searching web', run: (what, code) => plainly('Running command:', 'Running command')(code), write: plainly('Editing', 'Editing files') },
+}
+const HOLD = 2500 // most things are over in a blink, so each stays long enough to be read
+// Claude's own pace: a new word after 2 seconds, then 3, then every 5.
+const turnOf = (ms) => (ms < 2000 ? 0 : ms < 5000 ? 1 : 2 + Math.floor((ms - 5000) / 5000))
+// Random, but the same each time the page asks, so a word never changes by itself.
+const mixed = (words, seed) => words.map((w, i) => [Math.sin((seed % 99_991) * (i + 1)) * 10_000 % 1, w]).sort((a, b) => a[0] - b[0]).map(([, w]) => w)
+function saying(n) {
+  const { kind, what, code, at, end } = state.live?.doing?.[n] ?? {}, says = SAYS[n] ?? CODEX, step = state.live?.steps[n], now = Date.now()
+  if (step === 'Copying your project') return 'Getting started'
+  if (step === 'Checking that it works') return step
+  if (kind && (!end || now - at < HOLD)) return kind === 'think' ? what : says[kind]?.(what, code) ?? says.think[0]
+  const since = end ?? now, words = [...mixed(says.think, since), ...mixed(says.long ?? [], since)]
+  return words[turnOf(now - since) % words.length]
 }
 const COMPARING = ['Holding the auditions', 'Taking a second look', 'Drumroll, please']
-const stepName = (step) => STEPS[step]?.[0] ?? step
+const stepName = (step) => (step === 'Copying your project' ? 'Getting started' : step)
 const wordNow = (words, since) => words[Math.floor(Math.max(0, Date.now() - since) / 6000) % words.length]
 // Screen readers get the step's name once, not every change of words.
 const changing = (words, since) => [h('span.hidden', {}, words[0]), h('span.word', { 'aria-hidden': 'true', 'data-words': JSON.stringify(words), 'data-since': since }, wordNow(words, since))]
+const busyWith = (n) => [h('span.hidden', {}, state.live.steps[n] === 'Checking that it works' ? 'Checking that it works' : 'Working'), h('span.word', { 'aria-hidden': 'true', 'data-agent': n }, saying(n))]
 setInterval(() => document.querySelectorAll('.word').forEach((x) => {
-  const word = wordNow(JSON.parse(x.dataset.words), x.dataset.since)
+  const word = x.dataset.agent ? saying(x.dataset.agent) : wordNow(JSON.parse(x.dataset.words), x.dataset.since)
   if (x.textContent === word) return
   x.textContent = word
   x.classList.remove('fresh'); void x.offsetWidth; x.classList.add('fresh') // plays the change again
@@ -856,20 +874,17 @@ function stage(live, at) {
 // Tied to the clock too: how long ago something began, as a movement's delay.
 const since = (at) => `-${Math.max(0, Date.now() - at)}ms`
 
-// While they build, each runs along its own line. How far it is only says which step it's on, so there's no finish to be first at.
-const ORDER = [...Object.keys(STEPS), 'Finished'], MOVE = 900, JOG = 1400
-const along = (step) => (step === 'Getting its files ready to compare' ? 2 : Math.max(ORDER.indexOf(step), 0))
-const spots = new Map() // where each one was and what it has seen, so a movement starts when you can see it, and only once
-function runner(live, n) {
-  const step = live.steps[n], at = along(live.far?.[n] ?? step), key = `${live.id}/${n}`, now = Date.now(), out = !!live.out?.[n], lately = (time) => (now - (time ?? 0) < 5000 ? now : 0)
-  if (!spots.has(key)) spots.set(key, { from: at, at, since: 0, up: live.woke?.includes(n) ? lately(live.started?.[n]) : 0 })
+// While they build, each hops next to its name. There's no line to run along: being first means nothing here.
+const JOG = 1400, ENDS = ['Stopped', 'Not available'], WORKS = ['Copying your project', 'Building', 'Looking at its own screenshots', 'Getting its files ready to compare', 'Checking that it works']
+const spots = new Map() // what each one has been seen doing, so a movement starts when you can see it, and only once
+function hopping(live, n) {
+  const step = live.steps[n], key = `${live.id}/${n}`, now = Date.now(), out = !!live.out?.[n], lately = (time) => (now - (time ?? 0) < 5000 ? now : 0)
+  if (!spots.has(key)) spots.set(key, { up: live.woke?.includes(n) ? lately(live.started?.[n]) : 0 })
   const spot = spots.get(key)
-  if (spot.at !== at) Object.assign(spot, { from: spot.at, at, since: now })
   if (out) spot.fell ??= lately(live.ended?.[n])
-  const moving = now - spot.since < MOVE
-  const how = out ? '.down' : step === 'Stopped' && !live.whys?.[n] ? '.grey' : ['Stopped', 'Not available'].includes(step) ? '.sits' : moving ? `.runs${at === 4 ? '.there' : ''}` : at === 4 ? '' : now - spot.up < 1500 ? '.wakes' : '.jogs'
-  return h(`.track${moving ? '.moving' : ''}`, { 'aria-hidden': 'true', style: `--from:${spot.from / 4};--to:${spot.at / 4};--moved:${since(spot.since)};--fell:${since(spot.fell ?? 0)};--woke:${since(spot.up)};--jog:-${(now + live.names.indexOf(n) * 430) % JOG}ms` },
-    h('i'), h('span.spot', {}, h(`span.body${how}`, {}, face(n, 22, out ? 'out' : 'open')), out && [now - spot.fell < 3400 && h('span.ghost', {}, svg(GHOST, 14)), h('span.zed', {}, 'z')]))
+  const how = out ? '.down' : step === 'Stopped' && !live.whys?.[n] ? '.grey' : ENDS.includes(step) ? '.sits' : step === 'Finished' ? '' : now - spot.up < 1500 ? '.wakes' : '.jogs'
+  return h('span.seat', { 'aria-hidden': 'true', style: `--fell:${since(spot.fell ?? 0)};--woke:${since(spot.up)};--jog:-${(now + live.names.indexOf(n) * 430) % JOG}ms` },
+    h(`span.body${how}`, {}, face(n, 22, out ? 'out' : 'open')), out && [now - spot.fell < 3400 && h('span.ghost', {}, svg(GHOST, 14)), h('span.zed', {}, 'z')])
 }
 const GHOST = '<path d="M4 22V11a8 8 0 0 1 16 0v11l-4-2.600-4 2.600-4-2.600z" fill="#fff"/><path d="M9.500 11h.01M14.500 11h.01" stroke-width="3"/>'
 
@@ -897,16 +912,16 @@ const quiet = (live) => !ui.cancelling && Object.entries(live.quiet ?? {}).map((
   h('.row', {}, button('Keep waiting', () => act('calm', { name: n }), 'main'), button(`Stop ${NAMES[n]}`, () => (live.names.length > 1 ? act('stop', { name: n }) : cancel())))))
 
 function progress(live) {
-  const all = live.names.length > 1, one = NAMES[live.names[0]], ends = (n) => ['Stopped', 'Not available'].includes(live.steps[n]), begun = Math.min(...Object.values(live.started ?? {}))
+  const all = live.names.length > 1, one = NAMES[live.names[0]], ends = (n) => ENDS.includes(live.steps[n]), begun = Math.min(...Object.values(live.started ?? {}))
   const top = live.judging ? h('.bout', {}, scuffle(live), heading('Finding the one that stands out'), h('p.small.soft', {}, changing(COMPARING, live.judgingSince), ' · ', time(live.judgingSince)))
-    : live.asks ? h('.row', {}, stage(live, (n) => ORDER.indexOf(live.steps[n])), h('div', {}, heading(all ? 'Your agents are thinking' : `${one} is thinking`)), Number.isFinite(begun) && time(begun))
+    : live.asks ? h('.row', {}, stage(live, (n) => (live.steps[n] === 'Finished' ? 4 : 0)), h('div', {}, heading(all ? 'Your agents are thinking' : `${one} is thinking`)), Number.isFinite(begun) && time(begun))
     : h('div', {}, heading(live.recheck ? 'Getting your versions ready' : all ? 'Your agents are building this' : `${one} is working on it`), h('p.small.soft', {}, 'Your project doesn’t change until you choose.'))
   // A question is lighter: only someone who dropped out is worth a line.
   const lane = (n) => {
-    const out = live.out?.[n], ran = live.started?.[n] && (out || live.steps[n] !== 'Not available'), racing = !live.asks && !live.judging, watched = ran && !live.asks && ui.watch.includes(n)
-    return [h(`.lane${out ? '.out' : ''}`, {}, racing ? h('b.who', {}, NAMES[n]) : h('span.who', {}, out ? lying(n) : live.judging && !ends(n) ? null : face(n), NAMES[n]),
-      h('p', { 'aria-live': 'polite' }, out ? ['Out of usage', out.back > Date.now() && ` until ${until(out.back)}`] : [live.installing?.[n] ? `Installing ${live.installing[n]}` : STEPS[live.steps[n]] ? changing(STEPS[live.steps[n]], (live.started?.[n] ?? Date.now()) - live.names.indexOf(n) * 12_000) : live.steps[n], live.whys?.[n] && `: ${live.whys[n]}`]),
-      racing && runner(live, n), ran && time(live.started[n], live.ended[n]),
+    const out = live.out?.[n], ran = live.started?.[n] && (out || live.steps[n] !== 'Not available'), building = !live.asks && !live.judging, watched = ran && !live.asks && ui.watch.includes(n)
+    return [h(`.lane${out ? '.out' : ''}`, {}, h('span.who', {}, building ? hopping(live, n) : out ? lying(n) : live.judging && !ends(n) ? null : face(n), NAMES[n]),
+      h('p', { 'aria-live': 'polite' }, out ? ['Out of usage', out.back > Date.now() && ` until ${until(out.back)}`] : [live.installing?.[n] ? `Installing ${live.installing[n]}` : WORKS.includes(live.steps[n]) ? busyWith(n) : live.steps[n], live.whys?.[n] && `: ${live.whys[n]}`]),
+      ran && time(live.started[n], live.ended[n]),
       ran && !live.asks && h('button.link', { type: 'button', id: `watch-${n}`, 'aria-expanded': String(watched), 'aria-label': `${watched ? 'Hide' : 'View'} what ${NAMES[n]} is doing`, onclick: () => { toggle('watch', n); follow() } }, watched ? 'Hide' : 'View')),
       watched && [feed(n), canStop(live, n) && h('div', {}, button(`Stop only ${NAMES[n]}`, () => act('stop', { name: n }), 'link'))]]
   }
@@ -1178,7 +1193,7 @@ function draw() {
   if (ui.code && !known(ui.code.run)) ui.code = null // moved on, maybe in another tab
   if (ui.warn && !known(ui.warn.run)) ui.warn = null
   const name = ui.warn ? 'warn' : ui.code ? 'code' : state.screen
-  const now = JSON.stringify([name, state, ui, crowded(), attached.map((p) => p.src)])
+  const now = JSON.stringify([name, state, ui, crowded(), attached.map((p) => p.src)], (key, x) => (key === 'doing' ? undefined : x)) // those words change by themselves
   if (now === drawn) return
   drawn = now
   const main = document.getElementById('main')

@@ -311,7 +311,7 @@ function start({ from, also: other, done, files = [], chat = settings.chat, ...j
   fs.writeFileSync(path.join(dirOf(id), 'pid.json'), String(child.pid))
   const names = agentsOf(job.who), kept = done ?? (job.added ? names.filter((n) => n !== job.added) : [])
   const run = live = { child, id, chat, project: job.project, request: job.request, files: saved, asked: job.asked ?? null, added: job.added ?? null, recheck: job.recheck ?? null, continues: job.continues ?? null, installing: {}, out: {}, spoke: {}, calm: {}, change: job.change ?? null, names, ticked: job.ticked, judging: false, error: null,
-    asks: soundsAsked(job.request), wrote: false, far: {}, woke: (job.continues && readRun(job.continues)?.outcome.out?.filter((n) => names.includes(n))) || [],
+    asks: soundsAsked(job.request), wrote: false, doing: {}, woke: (job.continues && readRun(job.continues)?.outcome.out?.filter((n) => names.includes(n))) || [],
     steps: Object.fromEntries(names.map((n) => [n, kept.includes(n) ? 'Finished' : 'Copying your project'])), whys: {}, ready: {}, closed: {} }
   run.over = new Promise((ok) => child.on('close', ok))
   // When each agent started and ended, and what it has done so far, for the page.
@@ -331,10 +331,12 @@ function start({ from, also: other, done, files = [], chat = settings.chat, ...j
       if (said.text || said.code || said.out) add(m.by, said)
       if (/^(Wrote|Edited|Deleted)$/.test(said.text) && run.steps[m.by] === 'Building') Object.assign(run, { asks: false, wrote: true }) // so it isn't only a question
     }
+    // What it's doing now, and when it stopped doing that. Then it's thinking.
+    if (m.now) { const { over, ...what } = m.now, was = run.doing[m.by] ?? {}, at = Date.now(); run.doing[m.by] = what.kind ? { ...what, at, ...(over && { end: at }) } : { ...was, end: at } }
     if (m.portTaken) for (const [key, p] of previews) if (p.project === run.project) { if (p.run === id) run.closed[p.name] = true; closePreview(key) }
     if (typeof m.asks === 'boolean') run.asks = m.asks && !run.wrote
     if (m.step) {
-      if (!['Stopped', 'Not available'].includes(m.step)) run.far[m.agent] = m.step // how far it got, if it stops later
+      run.doing[m.agent] = { end: Date.now() }
       run.steps[m.agent] = m.step
       delete run.installing[m.agent]
       if (m.why) run.whys[m.agent] = m.why
@@ -595,7 +597,7 @@ function state() {
   const undoable = applied(), { from, choose } = base(turns), next = upNext(settings.chat)
   return { ...common, screen: 'chat', from: from?.name ?? null, choose: choose ?? null, next: next && { request: next.request, files: next.files }, notAdded: notAdded(turns), turns: turns.map((t) => show(t, turns, undoable)),
     paused: paused && { id: paused.id, at: startedAt(paused.id), request: paused.job.request, files: paused.job.files ?? [], asked: paused.job.asked ?? null, question: paused.question, added: paused.job.added ?? null, names: paused.names, kept: paused.kept, lost: paused.lost },
-    live: here && { id: here.id, at: startedAt(here.id), versions: Object.fromEntries(here.names.filter(early).map((n) => [n, version(here.id, n, here.ready[n].copy, brief(here.ready[n].result))])), whys: here.whys, out: here.out, quiet: quietIn(here), continues: !!here.continues, installing: here.installing, recheck: !!here.recheck, closed: here.closed, request: here.request, files: here.files, asked: here.asked, change: here.change, added: here.added, names: here.names, steps: here.steps, far: here.far, asks: here.asks && !here.recheck && !Object.values(here.ready).some((r) => r.result.diff), woke: here.woke, judging: here.judging, answers: here.answers, error: here.error, started: here.started, ended: here.ended, judgingSince: here.judgingSince } }
+    live: here && { id: here.id, at: startedAt(here.id), versions: Object.fromEntries(here.names.filter(early).map((n) => [n, version(here.id, n, here.ready[n].copy, brief(here.ready[n].result))])), whys: here.whys, out: here.out, quiet: quietIn(here), continues: !!here.continues, installing: here.installing, recheck: !!here.recheck, closed: here.closed, request: here.request, files: here.files, asked: here.asked, change: here.change, added: here.added, names: here.names, steps: here.steps, doing: here.doing, asks: here.asks && !here.recheck && !Object.values(here.ready).some((r) => r.result.diff), woke: here.woke, judging: here.judging, answers: here.answers, error: here.error, started: here.started, ended: here.ended, judgingSince: here.judgingSince } }
 }
 
 // ---------- Projects ----------

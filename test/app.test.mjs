@@ -538,7 +538,7 @@ test('a question is told apart from a build, by its words, the plan and what the
   await during('LATE-claude LATE-codex CHATTY what is this?', (l) => !l.asks) // one of them is writing a file
 })
 
-test('the characters run while they build, lie down without usage, and one ends on top', { skip: !findBrowser() && 'no browser here' }, async () => {
+test('the characters hop next to their names while they build, lie down without usage, and one ends on top', { skip: !findBrowser() && 'no browser here' }, async () => {
   const extra = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'extra-')), 'extra-agent.mjs'); fs.symlinkSync(fake, extra)
   const t = await app({ EXTRA_BIN: extra }), browser = await openBrowser({ internet: true })
   const on = async (code) => (await browser.send('Runtime.evaluate', { expression: code, returnByValue: true })).result.value
@@ -547,15 +547,28 @@ test('the characters run while they build, lie down without usage, and one ends 
     await t.post('who', { who: ['claude', 'codex', 'extra'] })
     await browser.go(t.url)
     await t.post('build', { request: 'a menu LATE-claude LATE-extra DRY-codex-2h' })
-    await until(`document.querySelectorAll('.track').length === 3 && !!document.querySelector('.body.down')`)
-    assert.deepEqual(await on(`[...document.querySelectorAll('.track')].map((x) => [x.style.getPropertyValue('--to'), x.querySelectorAll('.zed').length])`), [['0.25', 0], ['0.25', 1], ['0.25', 0]]) // it lies where it got to
+    await until(`document.querySelectorAll('.seat').length === 3 && !!document.querySelector('.body.down')`)
+    assert.deepEqual(await on(`[...document.querySelectorAll('.seat')].map((x) => [!!x.querySelector('.jogs'), x.querySelectorAll('.zed').length])`), [[true, 0], [false, 1], [true, 0]])
     fs.writeFileSync(path.join(t.home, 'go'), '')
     assert.equal(await until(`document.querySelectorAll('.ending.top.now > span').length`), 2) // whoever has nothing to show isn't there
     await t.post('fresh'); await t.post('who', { who: ['claude', 'codex'] })
     fs.rmSync(path.join(t.home, 'go'))
     await t.post('build', { request: 'QUESTION LATE-claude LATE-codex which colour?' })
     assert.equal(await until(`/thinking/.test(document.querySelector('#t-live h2')?.textContent) && document.title`), 'Thinking… · Standout')
-    assert.equal(await on(`document.querySelectorAll('.track, .lane').length`), 0)
+    assert.equal(await on(`document.querySelectorAll('.seat, .lane').length`), 0)
+  } finally { await browser.close() }
+})
+
+test('each line says what that agent is doing, in its own app’s words', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true }), on = async (code) => (await browser.send('Runtime.evaluate', { expression: code, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(code); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(`${code}: ${await on(`document.querySelector('#main').innerText`)}`) }
+  const words = `[...document.querySelectorAll('.lane .word')].map((x) => x.textContent).join('|')`
+  try {
+    await browser.go(t.url)
+    await t.post('build', { request: 'a menu CHATTY LATE-claude LATE-codex' })
+    await until(`${words} === 'Crafting made.txt|Running npm test'`)
+    await t.post('cancel'); await t.post('build', { request: 'a menu LATE-claude LATE-codex' })
+    await until(`/^(Thinking|Cerebrating|Cogitating|Considering|Contemplating|Deliberating|Mulling|Pondering|Ruminating)\\|Thinking$/.test(${words})`) // nothing said yet
   } finally { await browser.close() }
 })
 
