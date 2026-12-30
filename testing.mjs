@@ -20,18 +20,20 @@ export function keptFrom(text) {
 
 const OFFLINE = /no such host|could ?n[o’']t resolve|could not resolve|getaddrinfo|\bENOTFOUND\b|EAI_AGAIN|network is unreachable|name resolution|dial tcp|failed to (download|fetch)|could not transfer artifact|unable to load the service index/i
 const NOT_THERE = /no required module provides|missing go\.sum entry|no matching package named|can't find crate|could not find .+ in (locally installed|any of the sources)|GemNotFound|vendor\/autoload\.php|NETSDK1004|\bNU1101\b|package \S+ does not exist|unchecked dependencies|no such module '/i
-// Whether something failed because a package isn't there. A part of the project itself that can't be found is a real failure.
-function lacksPackage(text, files) {
+export const NEEDS_PACKAGES = 'they need packages that aren’t installed yet'
+// What failed because a package isn't there, by name where that's known. Null if it didn't. A part of the project itself that can't be found is a real failure.
+function lacking(text, files) {
   const own = (name) => /^[./]/.test(name) || files.some((f) => [name.split('.')[0], `${name.split('.')[0]}.py`].includes(f.replace(/^src\//, '').split('/')[0]))
   const names = [...text.matchAll(/(?:No module named|Cannot find (?:module|package)|cannot load such file --) ?['"]?([^\s'"]+)/gi)].map((m) => m[1])
-  return OFFLINE.test(text) || NOT_THERE.test(text) || names.some((n) => !own(n))
+  const missing = [...new Set(names.filter((n) => !own(n)).map((n) => n.replace(/[.,:;]+$/, '')))]
+  return OFFLINE.test(text) || NOT_THERE.test(text) || missing.length ? missing : null
 }
 
 // What a finished test command means. `ready` is false if what it needs wasn't installed first. `files` are the project's own.
 export function readTests(r, ready = true, online = true, files = []) {
   const text = `${r.out}\n${r.err}`, testOutput = text.trim().slice(-1500)
   const unchecked = (why) => ({ test: 'unchecked', testWhy: why })
-  const packages = () => ({ ...unchecked(online ? 'the packages they need couldn’t be installed' : 'they need packages, and the internet is off'), testOutput })
+  const packages = () => ({ ...unchecked(online ? 'the packages they need couldn’t be installed' : NEEDS_PACKAGES), testOutput, ...(!online && { packages: lacking(text, files) ?? [] }) })
   if (r.timedOut) return unchecked('they took too long')
   if (r.code === 127) { const tool = missingTool(text); if (!ready && (!tool || tool === 'pytest')) return packages(); return unchecked(tool ? `${NAMES[tool] ?? tool} isn’t installed` : 'something they need isn’t installed') }
   if (/unable to locate a java runtime/i.test(text)) return unchecked('Java isn’t installed')
@@ -41,7 +43,7 @@ export function readTests(r, ready = true, online = true, files = []) {
   if (r.ok) return { test: 'passed' }
   const needs = keptFrom(text)
   if (needs) return { ...unchecked(`they need ${needs}`), testOutput } // judges still see it, because other tests may have failed too
-  if (!ready && lacksPackage(text, files)) return packages()
+  if (!ready && lacking(text, files)) return packages()
   if (!online && OFFLINE.test(text)) return packages()
   return { test: 'failed', testOutput }
 }

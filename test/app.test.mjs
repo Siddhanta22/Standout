@@ -755,10 +755,69 @@ test('the internet question is asked per project, and agents are told the answer
   assert.equal((await t.post('project', { folder: other })).state.internet, null)
 })
 
+test('the packages question comes once, and installs show while the build goes on', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  const ask = (text) => on(`const box = document.getElementById('ask'); box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event('input')); box.form.requestSubmit()`)
+  try {
+    await browser.go(t.url)
+    await until(`!!document.getElementById('ask')`)
+    await ask('INSTALLS-claude')
+    assert.match(await until(`document.querySelector('.panel')?.textContent`), /Okay to install the packages this needs\?/)
+    await on(`document.getElementById('packages-no').click()`)
+    assert.equal(await until(`[...document.querySelectorAll('.lane p')].map((p) => p.textContent).find((x) => /^Installing/.test(x))`), 'Installing chart.js and date-fns')
+    fs.writeFileSync(path.join(t.home, 'go'), '')
+    await on(`document.getElementById('watch-claude').click()`)
+    assert.match(await until(`document.querySelector('.out')?.textContent`), /added 3 packages/)
+    fs.writeFileSync(path.join(t.home, 'go2'), '')
+    await t.until((x) => !x.live)
+    await until(`!!document.querySelector('.go input')`)
+    await ask('SECOND')
+    const s = await t.until((x) => x.turns.length === 2) // and it isn't asked again
+    assert.equal(s.internet, false)
+  } finally { await browser.close() }
+})
+
+test('while an agent installs something, you see what, and then what it printed', async () => {
+  const t = await app()
+  await t.post('build', { request: 'INSTALLS-claude' })
+  await t.until((x) => x.live?.installing?.claude === 'chart.js and date-fns')
+  fs.writeFileSync(path.join(t.home, 'go'), '')
+  await t.until((x) => x.live && !x.live.installing.claude)
+  assert.ok((await t.get('/api/did/claude')).some((x) => /added 3 packages/.test(x.out)))
+  fs.writeFileSync(path.join(t.home, 'go2'), '')
+  await t.until((x) => !x.live)
+})
+
+test('versions that need packages wait for them, and are then compared without being built again', async () => {
+  const t = await app()
+  await t.post('internet', { allow: false })
+  let s = await t.build('SERVER PACKAGE COUNT')
+  const first = s.id
+  assert.deepEqual([s.outcome.kind, s.outcome.packages, s.versions.claude.packages, s.versions.codex.packages], ['unjudged', true, ['tiny'], ['tiny']])
+  const count = (f) => fs.readFileSync(path.join(t.home, f), 'utf8').trim().split('\n').length
+  assert.equal(fs.existsSync(path.join(t.home, 'judged')), false) // nobody judges what can't be opened
+  // Stopping it leaves the versions as they were.
+  assert.equal((await t.post('compare')).status, 200)
+  await t.post('cancel')
+  assert.deepEqual((await t.state()).turns.map((x) => x.id), [first])
+  await t.post('compare', { run: first })
+  assert.equal((await t.state()).turns.length, 0) // it takes the place of the one that waited
+  const said = []
+  s = await t.until((x) => { if (x.live?.installing?.claude) said.push(x.live.installing.claude); return !x.live })
+  assert.ok(said.includes('tiny'))
+  assert.deepEqual([s.turns.length, s.internet, s.outcome.kind, s.outcome.winner, s.outcome.packages, s.versions.claude.packages], [1, true, 'best', 'claude', undefined, null])
+  assert.ok(s.versions.claude.shot)
+  assert.deepEqual([count('builds'), count('judged')], [2, 2])
+  assert.equal((await t.post('compare')).status, 409)
+  assert.deepEqual((await t.code('claude')).map((f) => f.path).filter((f) => /lock|node_modules/.test(f)), []) // installing changed nothing in the version
+})
+
 test('new packages are offered after Use this, and Undo covers the lock file', async () => {
   const t = await app()
   await t.build('PACKAGE')
-  assert.match((await t.post('open', { name: 'claude' })).error, /packages that aren’t installed/)
+  assert.match((await t.post('open', { name: 'claude' })).error, /needs packages that aren’t installed yet/)
   assert.equal((await t.post('install')).status, 409)
   let s = (await t.post('use', { name: 'claude' })).state
   assert.deepEqual(s.turns.at(-1).needs, ['tiny'])

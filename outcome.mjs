@@ -51,7 +51,7 @@ export const noneOpen = (results) => { const all = Object.values(results).filter
 export function decide(results, verdicts = {}, before = {}) {
   const { same, different } = merge(results, before), left = Object.keys(different).filter((n) => !results[n].failed), matched = Object.keys(same).length > 0
   const o = { ...(matched && left.length === 1 ? { kind: 'same', winner: left[0] } : pick(different, verdicts, before)), ...(matched && { same }) }, broken = o.winner ? failures(results[o.winner], before) : []
-  return broken.length ? { ...o, broken } : o
+  return { ...o, ...(broken.length && { broken }), ...(Object.values(results).some((r) => !r.failed && r.packages) && { packages: true }) }
 }
 function pick(results, verdicts, before) {
   const finished = Object.keys(results).filter((n) => !results[n].failed)
@@ -59,6 +59,7 @@ function pick(results, verdicts, before) {
   if (Object.keys(results).length === 1) return results[finished[0]].diff ? { kind: 'single', winner: finished[0] } : { kind: 'nochange' }
   if (finished.length === 1) return { kind: 'only', winner: finished[0] }
   if (finished.every((n) => !results[n].diff)) return { kind: 'nochange' }
+  if (finished.some((n) => results[n].packages)) return { kind: 'unjudged' } // comparing starts once they are installed
   if (noneOpen(results)) return { kind: 'unjudged', unopened: true }
   const sure = settled(results, before)
   if (sure) return { kind: 'best', winner: sure.winner, judges: 0, lost: sure.lost, reasons: [], concern: '', difference: '' }

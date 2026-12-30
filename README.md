@@ -52,8 +52,8 @@ Claude and Codex build unless you choose otherwise, and Antigravity joins when y
 - **Undo** puts the files back the way they were. You make your own commits.
 - **Private keys stay out.** Files such as `.env` are never copied for the agents, and can't be added to a request.
 - **Agents are kept inside their copies.** The rest of your home folder is blocked while they work.
-- **The internet is your choice.** Standout asks once for each project, and you can change it at the top of the page.
-- **New packages are never installed in your project without asking.**
+- **Packages and the internet are your choice.** Standout asks once for each project if it may install the packages your request needs, which also lets agents access the internet. You see each install as it happens. If you say not now and a version needs packages, you can install them afterwards and have the versions compared then.
+- **Your real project is separate.** Those packages only go into Standout's own copies. Installing them in your project is asked again after you add a version.
 
 Your code and requests do go to the makers of the agents you use (Anthropic, OpenAI or Google), because the agents need them to work.
 

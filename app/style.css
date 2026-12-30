@@ -136,9 +136,8 @@ ul { padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
 .icon { display: inline-flex; align-items: center; gap: 8px; padding: 0 12px; }
 @media (min-width: 1000px) { .with-list { padding-left: 300px; } .narrow-only { display: none; } .with-list .icon span { display: none; } }
 @media (max-width: 999px) { #side { width: min(340px, 88vw); } .with-list { overflow: hidden; } }
-button.where { display: inline-flex; align-items: center; gap: 8px; border: 0; background: none; padding: 0 8px; font-size: 14px; font-weight: 400; color: var(--pale); max-width: 260px; } button.where:hover { color: #fff; } span.where { color: var(--pale); }
-button.where span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } button.where svg { flex: none; }
-@media (max-width: 720px) { span.where { display: none; } button.where { padding: 0; width: 44px; justify-content: center; } button.where span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
+span.where { color: var(--pale); }
+@media (max-width: 720px) { span.where { display: none; } }
 @media (max-width: 440px) { header .row { gap: 4px; flex-wrap: nowrap; } header .main, header button { padding: 0 12px; } .logo { font-size: 17px; gap: 6px; } }
 @media (max-width: 560px) { .icon span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } header { gap: 8px; } }
 .ask { width: 100%; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -149,6 +148,7 @@ button.where span { overflow: hidden; text-overflow: ellipsis; white-space: nowr
 .time { font-variant-numeric: tabular-nums; font-size: 15px; color: var(--soft); }
 .feed { max-height: 280px; overflow: auto; padding: 12px 14px; background: var(--mist); border-radius: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 15px; line-height: 1.45; }
 .did { display: flex; gap: 12px; } .did .time { flex: 0 0 40px; font-size: 13px; line-height: 22px; }
+.did .out { margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; font: 13px/1.5 ui-monospace, 'SF Mono', Menlo, monospace; color: var(--soft); }
 .did p { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; } .did code { font-size: 13px; } .stage p { font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { .pick { transition: none; } .word.fresh, .cast > span, .cast .eyes, .forward > span { animation: none; } .forward > span:not(:last-child) { display: none; } .stages .now::after { animation: none; transform: translateX(-50%); } }
 @media (max-width: 480px) { .tools { gap: 0; } .tools .picker > span + svg { display: none; } .tools .picker { padding: 0 8px; } .tools .main { margin-left: 6px; padding: 0 14px; } #pick-agents:has(.faces > * + *) > span:not(.faces) { display: none; } } /* the characters say who builds it */
@@ -180,4 +180,4 @@ button.where span { overflow: hidden; text-overflow: ellipsis; white-space: nowr
 #side .confirm .main { background: #c8323f; border-color: #c8323f; } #side .confirm .main:hover { background: #ad2734; }
 h1 + .small { margin-top: 6px; }
 main div > .link:first-child { margin-left: -6px; }
-button:has(> svg:first-child):not(.picker, .icon, .bin, .where) { display: inline-flex; align-items: center; gap: 8px; }
+button:has(> svg:first-child):not(.picker, .icon, .bin) { display: inline-flex; align-items: center; gap: 8px; }
