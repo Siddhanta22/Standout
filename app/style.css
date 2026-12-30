@@ -47,7 +47,7 @@ main { max-width: 920px; margin: 0 auto; padding: 28px clamp(16px, 3vw, 32px) 48
 .crew .box { width: 20px; height: 20px; display: grid; place-items: center; border: 2px solid var(--edge); border-radius: 6px; color: #fff; } .crew .on { background: var(--chosen); border-color: var(--chosen); }
 .crew [aria-pressed] .box { border-radius: 50%; } .crew [aria-pressed] .on { background: #fff; } .crew [aria-pressed] .on::after { content: ''; width: 10px; height: 10px; border-radius: 50%; background: var(--chosen); }
 .dock .composer { position: relative; } .dock .menu { top: auto; bottom: calc(100% + 6px); }
-.menu .other { border-top: 1px solid var(--line); border-radius: 0 0 9px 9px; margin-top: 6px; }
+.menu .recent { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 12px; } .menu .other { border-top: 1px solid var(--line); border-radius: 0 0 9px 9px; margin-top: 6px; }
 label { font-size: 15px; font-weight: 600; }
 textarea, input { font: inherit; color: var(--ink); width: 100%; background: #fff; }
 textarea { font-size: 17px; border: 0; padding: 0; resize: vertical; min-height: 84px; }

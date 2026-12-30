@@ -180,10 +180,7 @@ async function send() {
   if (busy()) return say('Another conversation is still building. Wait for it, or stop it there.')
   if (goingOn() === null) return askPick()
   askToNotify()
-  if (!state.project) {
-    if (state.recent?.length) { next = send; ui.panel = 'places'; draw(); say('Choose a project first.'); return document.querySelector('.places button')?.focus() }
-    if (!await chooseProject()) return
-  }
+  if (!state.project && !state.startNew) { next = send; ui.panel = 'places'; draw(); say('Where should this go?'); return document.querySelector('.places button')?.focus() }
   if (!askedInternet(send)) return
   draft = ''; attached = []
   if (await act('build', { request: text, files: toSend(files), change: ui.change ?? goingOn() })) { reset(); write(draft) } else write(text, files)
@@ -588,13 +585,21 @@ function readAlong() {
 // Where the work goes.
 const projectName = () => state.project?.split('/').pop()
 function folder() {
-  const project = projectName(), some = state.recent?.length > 0, open = ui.panel === 'places'
+  const project = state.startNew ? 'New project' : projectName(), some = state.recent?.length > 0, open = ui.panel === 'places'
   return h('span.goes', {},
-    h('button.picker.place', { type: 'button', id: 'pick-places', 'aria-label': project ? `Project: ${project}. Change project` : 'Choose a project', 'aria-expanded': some ? String(open) : null,
-      onclick: () => { if (!some) return chooseProject(); next = null; ui.panel = open ? null : 'places'; draw() } }, svg(ICONS.folder), h('span', {}, project ?? 'Choose a project'), svg(ICONS.down, 16)),
-    open && h('.menu.places', { role: 'group', 'aria-label': 'Recent projects' }, h('p.small.soft', {}, 'Recent projects'),
-      state.recent.map((p) => h('button', { type: 'button', 'aria-current': p.folder === state.project ? 'true' : null, onclick: () => goIn(p.folder) }, svg(ICONS.folder), h('span', {}, h('b', {}, p.name), h('span.small.soft', {}, p.where)), p.folder === state.project && svg(ICONS.tick, 16))),
-      h('button.other', { type: 'button', onclick: () => goIn() }, 'Choose another folder…')))
+    h('button.picker.place', { type: 'button', id: 'pick-places', 'aria-label': project ? `Project: ${project}. Change project` : 'Choose a project', 'aria-expanded': String(open),
+      onclick: () => { next = null; ui.panel = open ? null : 'places'; draw() } }, svg(ICONS.folder), h('span', {}, project ?? 'Choose a project'), svg(ICONS.down, 16)),
+    open && h('.menu.places', { role: 'group', 'aria-label': 'Project' },
+      h('button', { type: 'button', id: 'start-new', 'aria-current': state.startNew ? 'true' : null, onclick: startNew }, svg(ICONS.plus), h('span', {}, h('b', {}, 'Start something new'), h('span.small.soft', {}, 'We’ll make a folder for it')), state.startNew && svg(ICONS.tick, 16)),
+      some && h('p.small.soft.recent', {}, 'Recent projects'),
+      some && state.recent.map((p) => h('button', { type: 'button', 'aria-current': p.folder === state.project ? 'true' : null, onclick: () => goIn(p.folder) }, svg(ICONS.folder), h('span', {}, h('b', {}, p.name), h('span.small.soft', {}, p.where)), p.folder === state.project && svg(ICONS.tick, 16))),
+      h('button.other', { type: 'button', onclick: () => goIn() }, some ? 'Choose another folder…' : 'Choose a folder…')))
+}
+async function startNew() {
+  const then = next
+  next = null; ui.panel = null
+  if (!await act('startnew')) return
+  if (then) then(); else focusAsk()
 }
 // If you were sending something when it asked, that goes on.
 async function goIn(folder) {
@@ -904,6 +909,7 @@ const ICONS = {
   stop: '<rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor"/>',
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4"/><path d="m13 7 4 4"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
   clip: '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7l-8.500 8.500a1.700 1.700 0 0 1-2.400-2.400L14.500 7"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',

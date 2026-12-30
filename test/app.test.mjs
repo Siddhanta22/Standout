@@ -1038,10 +1038,22 @@ test('the first screen fits the project, asks where to build, and the characters
     assert.ok(start < 0 && await look('claude') > start) // the cursor moved to the right, so they look further right
     await type('do it')
     await on(`document.getElementById('ask').form.requestSubmit()`)
-    assert.match(await until(`document.querySelector('.places')?.textContent`), /project.*Choose another folder…/)
-    await on(`document.querySelector('.places button').click()`)
+    assert.match(await until(`document.querySelector('.places')?.textContent`), /Start something new.*project.*Choose another folder…/)
+    await on(`document.querySelectorAll('.places button')[1].click()`)
     await t.until((s) => s.screen === 'chat' && !s.live) // picking it sends what you had typed
     assert.equal((await t.state()).request, 'do it')
+    // Something new: it asks about packages first, then makes the folder and builds.
+    await t.post('fresh')
+    await until(`document.querySelector('h1')?.textContent === 'What should we build?'`)
+    await type('a tiny shop')
+    await on(`document.getElementById('ask').form.requestSubmit()`)
+    await until(`document.getElementById('start-new')`)
+    await on(`document.getElementById('start-new').click()`)
+    await until(`document.getElementById('packages-no')`)
+    assert.equal(await on(`return document.getElementById('pick-places').textContent`), 'New project')
+    await on(`document.getElementById('packages-no').click()`)
+    await t.until((s) => s.screen === 'chat' && !s.live)
+    assert.equal(path.basename((await t.state()).project), 'tiny-shop')
   } finally { await browser.close() }
 })
 
@@ -1203,6 +1215,40 @@ test('Up next in the chat: add, edit, remove, stop, and pick a version', { skip:
     const s = await t.until((x) => !x.live && x.turns?.length === 2)
     assert.deepEqual([s.turns[1].request, s.next], ['make it green\nand a map', null])
   } finally { await browser.close() }
+})
+
+test('something new gets its own folder, named after the request, and only once you build', async () => {
+  const t = await app(), made = () => { try { return fs.readdirSync(path.join(t.home, 'Standout')).sort() } catch { return null } }
+  const begin = async (request) => (await fetch(`${t.url}/api/build`, { method: 'POST', headers: { origin: t.url, 'content-type': 'application/json' }, body: JSON.stringify({ request }) })).json()
+  await t.post('fresh')
+  assert.match((await begin('hello')).error, /Choose a project/)
+  let s = (await t.post('startnew')).state
+  assert.deepEqual([s.startNew, s.project, s.internet], [true, null, null])
+  s = (await t.post('internet', { allow: false })).state // asked before there's a folder
+  assert.deepEqual([s.internet, made()], [false, null])
+  assert.match((await begin('   ')).error, /Type what you want/)
+  assert.equal(made(), null)
+  s = (await begin('A quiz game about the world’s capitals!')).state
+  assert.deepEqual([made(), path.basename(s.project), s.internet, s.startNew], [['quiz-game-worlds-capitals'], 'quiz-game-worlds-capitals', false, false])
+  s = await t.until((x) => !x.live)
+  assert.equal(s.outcome.kind, 'best')
+  await t.post('use', { name: 'claude' })
+  assert.ok(fs.existsSync(path.join(t.home, 'Standout', 'quiz-game-worlds-capitals', 'made.txt')))
+  // The same words again get a folder of their own, and odd ones still work.
+  for (const [request, folder] of [['a quiz game about the worlds capitals', 'quiz-game-worlds-capitals-2'], ['../../ ???', 'new-project'], ['Un café à Paris', 'un-café-à-paris']]) {
+    await t.post('fresh'); await t.post('startnew')
+    s = (await begin(request)).state
+    assert.equal(path.basename(s.project).normalize('NFC'), folder)
+    assert.equal(path.basename(path.dirname(s.project)), 'Standout')
+    await t.post('cancel')
+  }
+  // If it can't start, no folder is left behind.
+  await t.post('fresh'); await t.post('startnew')
+  const before = made()
+  const bad = await fetch(`${t.url}/api/build`, { method: 'POST', headers: { origin: t.url, 'content-type': 'application/json' }, body: JSON.stringify({ request: 'broken file', files: [{ name: 'x.zip', data: Buffer.from('PK\u0003\u0004').toString('base64') }] }) })
+  assert.equal(bad.status, 400)
+  s = await t.state()
+  assert.deepEqual([made(), s.startNew, s.project], [before, true, null])
 })
 
 test('any folder from the folder window works, and Git is set up when it has none', async () => {
