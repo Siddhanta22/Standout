@@ -90,7 +90,7 @@ test('typing goes on from the best result, and with no clear best your message w
     assert.deepEqual(await shown((x) => x.length), [['claude', true], ['codex', false]])
     assert.deepEqual(await on(`return [document.querySelector('.turn h2').textContent, document.querySelector('.tag').textContent]`), ['Claude’s stands out', 'Standout'])
     await on(`document.getElementById('list').click()`)
-    assert.match(await on(`return document.querySelector('.chat').textContent`), /Claude’s stands out/)
+    assert.match(await on(`return document.querySelector('.chat').title`), /Claude’s stands out/)
     await on(`document.getElementById('list').click()`)
     await type('SECOND SPLIT')
     let s = await t.until((x) => x.turns.length === 2)
@@ -613,6 +613,8 @@ test('searching looks at names and at what you wrote', async () => {
   const two = (await t.state()).chat, find = async (text) => (await t.post('search', { text })).found
   assert.deepEqual(await find('opening H'), { [one]: '' })
   assert.deepEqual(await find('HEADER'), { [one]: 'Make the header green' })
+  await t.post('reopen', { id: one }); await t.build('We need a form where customers can order a birthday cake')
+  assert.equal((await find('order a'))[one], '…customers can order a birthday cake')
   assert.deepEqual(await find('quiz'), { [two]: 'a quiz' })
   assert.deepEqual([await find('by claude'), await find(' '), (await t.post('search', {})).status], [{}, {}, 400])
 })
