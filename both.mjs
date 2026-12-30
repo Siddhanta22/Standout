@@ -357,7 +357,7 @@ async function makePlan(names, bins, copy, request, runDir) {
   if (old && !added.length && fs.existsSync(old)) fs.copyFileSync(old, file)
   else {
     let answer = null
-    for (const name of names) if ((answer = await quick(name, bins[name], planPrompt(task(request), overview(copy)), planSchema, path.join(runDir, `plan-${name}`)))) break
+    for (const name of names) if ((answer = await quick(name, bins[name], planPrompt(task(request), overview(copy)), planSchema, path.join(runDir, `plan-${name}-${randomBytes(3).toString('hex')}`)))) break
     fs.writeFileSync(file, JSON.stringify(readPlan(answer), null, 2))
   }
   return readPlan(JSON.parse(fs.readFileSync(file, 'utf8')))
@@ -376,6 +376,7 @@ async function tryOut(name, copy, plan, { bins, project, request, note, demo, ru
   const none = { shots: [], tried: [] }
   if (!plan.visible || stopped.has(name) || (!isPage(copy) && !canStart(copy))) return none
   const screens = path.join(runDir, 'screens'), dir = path.join(runDir, randomBytes(4).toString('hex')) // no names, because the tester could see them
+  fs.rmSync(path.join(screens, `${name}-used.png`), { force: true }) // from before you added something
   const refused = (e) => /couldn’t start/.test(e.message)
   const use = async (app) => {
     const shots = await screenshots(app.url, screens, name, { demo, internet: online })
@@ -808,12 +809,15 @@ async function main() {
     const started = awake(), earlier = Number(results[name]?.minutes || 0)
     const gitDir = path.join(runDir, `${name}.git`)
     const log = (r) => fs.appendFileSync(path.join(runDir, `${name}.log`), `${r.out}\n${r.err}\n`)
+    // It was done already. If it doesn't manage what you added, that version is still there.
+    const done = results[name] && { result: results[name], copy: copies[name], had: took[name], shots: results[name].shots.map((f) => [f, fs.readFileSync(f)]) }
+    const both = [gitDir, path.join(runDir, 'made', name)]
     try {
-      if (results[name]) { // it was done, so its version comes back out to be worked on
+      if (done) { // it works on a copy of it
+        for (const dir of both) if (fs.existsSync(dir)) copyFolder(dir, `${dir}-done`)
         fs.rmSync(path.join(runDir, `ready-${name}.json`), { force: true })
-        const home = copies[name], out = work(name)
-        copyFolder(home, out); copies[name] = out
-        fs.rmSync(home, { recursive: true, force: true })
+        const out = work(name)
+        copyFolder(copies[name], out); copies[name] = out
         begun[name] = soFar(name, gitDir, took[name])
       }
       let r, said, demo
@@ -838,6 +842,17 @@ async function main() {
     } catch (e) { // one agent's trouble must not cost you the others' work
       results[name] = { ...EMPTY(name), failed: `something went wrong: ${e.message.slice(0, 300)}` }
     }
+    if (done && (results[name].failed || stopped.has(name))) {
+      if (folders[name]) tidy(name)
+      copies[name] = done.copy
+      for (const dir of both) if (fs.existsSync(`${dir}-done`)) { fs.rmSync(dir, { recursive: true, force: true }); fs.renameSync(`${dir}-done`, dir) }
+      took[name] = added.length
+      for (const [f, picture] of done.shots) fs.writeFileSync(f, picture)
+      results[name] = { ...done.result, missed: [done.result.missed, ...added.slice(done.had)].filter(Boolean).join('\n') }
+      keep(runDir, name, copies[name], results[name])
+      return step(name, 'Finished')
+    }
+    if (done) for (const old of [done.copy, ...both.map((dir) => `${dir}-done`)]) fs.rmSync(old, { recursive: true, force: true })
     settle(name)
     if (stopped.has(name)) Object.assign(results[name], { failed: 'you stopped it', unavailable: false, out: false, checks: {} })
     const { failed, unavailable, out, back } = results[name]

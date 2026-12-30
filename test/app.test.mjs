@@ -627,6 +627,21 @@ test('a message right after the last one joins it, and Send now reaches everyone
   assert.equal((await t.state()).request, s.request)
 })
 
+test('a finished version stays when its agent can’t manage what you added', async () => {
+  const t = await app()
+  await t.post('build', { request: 'UNADDED-claude LATE-codex' })
+  await t.until((x) => x.steps?.claude === 'Finished')
+  await t.post('wait', { request: 'and a map' }); await t.post('sendnow')
+  await t.until((x) => x.steps?.claude === 'Building')
+  await t.until((x) => x.steps?.claude === 'Finished')
+  fs.writeFileSync(path.join(t.home, 'go'), '')
+  const s = await t.until((x) => !x.live)
+  assert.deepEqual([s.versions.claude.failed, s.versions.claude.missed, s.versions.codex.missed], [null, 'and a map', undefined])
+  assert.deepEqual((await t.code('claude', 'made.txt')).lines.map((l) => l[2]).filter(Boolean), ['<b>by claude</b>'])
+  assert.equal((await t.post('use', { name: 'claude' })).status, 200)
+  assert.equal(t.read('made.txt'), '<b>by claude</b>\n')
+})
+
 test('Send now while they compare waits for the result, and nothing is lost', async () => {
   const t = await app()
   await t.post('build', { request: 'SLOW-judges' })

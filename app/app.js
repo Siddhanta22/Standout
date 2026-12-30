@@ -438,6 +438,8 @@ function openButton(t, name, kind = '') {
   return t.versions[name].page && !t.versions[name].packages && h(`button${kind && `.${kind}`}`, { type: 'button', id: `open-${key}`, disabled: starting, onclick: () => openPage(t.id, name) }, starting ? 'Starting…' : 'Open it')
 }
 const canFix = (t) => state.turns?.at(-1)?.id === t?.id && !t?.lost && !state.live
+// It was done when you added something, and didn't manage that part.
+const withoutIt = ({ missed }) => missed && h('p.small', {}, `This one doesn’t have what you added: “${missed.length > 80 ? `${missed.slice(0, 80).trim()}…` : missed}”`)
 const noteFor = (key, t, name) => {
   const note = ui.notes[key], last = canFix(t)
   return h('div', { role: 'status' }, note && (note.crash === undefined ? h('p.small', {}, note) : h('.stack', {}, h('p', {}, 'This version needs a fix before it opens.'),
@@ -465,7 +467,7 @@ function versionButtons(t, name) {
     broken && h('button.main', { type: 'button', id: `fix-${t.id}/${name}`, onclick: () => askFix(t.id, name, v.crash) }, 'Ask for a fix'),
     t.live && v.changed && h('button', { type: 'button', id: `use-${name}`, onclick: () => use(t.id, name) }, 'Add to my project'),
     !broken && openButton(t, name, t.live ? 'link' : ''),
-    v.changed && button('See what changed', () => showCode(t.id, name), 'link')), t.closed?.[name] && h('p.small', {}, 'It was closed so another version could be checked. You can open it again.'), noteFor(`${t.id}/${name}`, t, name))
+    v.changed && button('See what changed', () => showCode(t.id, name), 'link')), t.closed?.[name] && h('p.small', {}, 'It was closed so another version could be checked. You can open it again.'), withoutIt(v), noteFor(`${t.id}/${name}`, t, name))
 }
 
 function picture(t, name, first = '') {
@@ -588,7 +590,7 @@ function goOn(t) {
       h('label', { for: open ? id : null }, pictures && h('img.shot', { src: v[n].shot, alt: `Screenshot of ${NAMES[n]}’s version` }),
         h('span.name', {}, open && h('input', { type: 'radio', name: `go-${t.id}`, id, checked: n === picked, onchange: () => goOnWith(t.id, n) }), face(n), `${NAMES[n]}’s`,
           bestTag(o, n) && !crashed(t, n) && h('span.tag', {}, bestTag(o, n)))),
-      h('.more', {}, matches(t, n), fileName(v[n]), v[n].packages && h('p.small.soft', {}, 'Needs ', ...packageNames(v[n].packages)), !pictures && !o.advice && v[n].points.good[0] && h('p.small', {}, v[n].points.good[0]),
+      h('.more', {}, matches(t, n), withoutIt(v[n]), fileName(v[n]), v[n].packages && h('p.small.soft', {}, 'Needs ', ...packageNames(v[n].packages)), !pictures && !o.advice && v[n].points.good[0] && h('p.small', {}, v[n].points.good[0]),
         broken && [h('p.small', {}, 'Needs a fix before it opens.'), h('div', {}, h('button', { type: 'button', id: `fix-${t.id}/${n}`, onclick: () => askFix(t.id, n, v[n].crash) }, 'Ask for a fix'))],
         h('.links', {}, !broken && openButton(t, n, 'link'), button('See what changed', () => showCode(t.id, n), 'link')), noteFor(`${t.id}/${n}`, t, n)))
   }
