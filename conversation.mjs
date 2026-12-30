@@ -1,5 +1,6 @@
 // What a follow-up request starts from, and what the agents are told about earlier ones.
 // A turn is one finished request: { id, request, results, outcome, used, undone, from, on, also }.
+import { NAMES } from './agents.mjs'
 import { DEMO } from './files.mjs'
 
 // Versions that are exactly the same count as one.
@@ -77,7 +78,15 @@ export function withoutSample(note) {
 }
 const brief = (note, max) => cut(readNote(note).said, max)
 
-// Requests, choices and passed-over ideas, never the whole chat. No agent is named, so the judges stay blind.
+// What they were told, when nothing was changed. The newest is kept in full, because "do that" can mean any part of it.
+// Agents are named there, as they were on the page: "go with Codex's" has to make sense. That says nothing about who made which version now.
+function told(t, newest) {
+  const said = Object.keys(t.results).filter((n) => !t.results[n].failed && t.results[n].note), first = t.outcome.winner ?? t.outcome.said
+  if (!newest || said.length < 2) return [`   Nothing was changed. The answer was: ${brief(t.results[first ?? said[0]]?.note, newest ? 4000 : 600)}`]
+  return ['   Nothing was changed. They read these answers:', ...said.toSorted((a, b) => (b === first) - (a === first)).map((n) => `   ${NAMES[n]}${n === first ? ' (the one that stood out)' : ''}: ${brief(t.results[n].note, n === first || !first ? 4000 : 1500)}`)]
+}
+
+// Requests, choices and passed-over ideas, never the whole chat. No version's maker is named, so the judges stay blind.
 export function remember(all, from) {
   const turns = all.filter((t) => !all.some((x) => x.also === t.id)) // a second agent's try replaces the first turn
   if (!turns.length) return ''
@@ -92,7 +101,7 @@ export function remember(all, from) {
       for (const n of finished(t).filter((x) => x !== kept && x !== t.outcome.same?.[kept])) lines.push(`   They passed over another version: ${brief((t.outcome.winner === kept && (t.outcome.differences?.[n] ?? t.outcome.difference)) || t.results[n].note, 300)}`)
     } else if (t.undone) lines.push('   They tried a version of this and took it out again.')
     else if (t.outcome.kind === 'failed') lines.push('   This was not finished.')
-    else if (!finished(t).length) lines.push(`   Nothing was changed. The answer was: ${brief(Object.values(t.results).find((v) => !v.failed)?.note, 600)}`)
+    else if (!finished(t).length) lines.push(...told(t, t === recent.at(-1)))
     else lines.push('   They used none of the versions.')
     return lines.join('\n')
   })

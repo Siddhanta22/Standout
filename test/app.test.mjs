@@ -1327,6 +1327,48 @@ test('the project name opens your real project in Finder or VS Code', { skip: !f
   } finally { await browser.close() }
 })
 
+test('a question gets the best answer in full, with the others a click away', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  const card = `document.querySelector('.turn:last-of-type .card')`
+  try {
+    await t.post('internet', { allow: false })
+    let s = await t.build('QUESTION which one')
+    assert.deepEqual([s.outcome.kind, s.outcome.winner, s.outcome.answers, s.outcome.says, s.notAdded], ['best', 'claude', true, { claude: 'Paint it blue.', codex: 'Paint it green.' }, []])
+    const judged = fs.readFileSync(path.join(t.home, 'replies-codex'), 'utf8')
+    assert.ok(judged.includes('is what the developer Code would use') && !/Claude/.test(judged)) // they never learn who said what
+    await browser.go(t.url)
+    assert.equal(await until(`${card}?.querySelector('h2')?.textContent`), 'Claude’s stands out')
+    assert.deepEqual(await on(`const c = ${card}; return [c.querySelector('.advice').textContent, [...c.querySelectorAll('h3')].map((x) => x.textContent), [...c.querySelectorAll('.gist')].map((x) => x.textContent), c.querySelectorAll('.go, input, .option').length]`),
+      ['Claude saw what matters. Codex missed it.', ['Claude says', 'Codex says'], ['Paint it green.'], 0])
+    // All of it, with its own names back, laid out, and never run as a page.
+    assert.deepEqual(await on(`const w = ${card}.querySelector('.written'); return [w.firstChild.textContent, w.querySelectorAll('li').length, w.querySelector('td').textContent, w.querySelector('pre').textContent, w.querySelector('a').href, w.textContent.includes('<b>this</b>'), w.textContent.endsWith('The end.')]`),
+      ['blue is what Claude Code would use.', 2, 'File', 'save(1)', 'https://example.com/guide', true, true])
+    await on(`${card}.querySelector('h3 button').click()`)
+    assert.equal(await until(`${card}.querySelectorAll('.written')[1]?.firstChild.textContent`), 'green is what Claude Code would use.')
+    // The next message knows both answers, by the names on the page.
+    s = await t.build('TELL go with that')
+    const told = await (async () => { await t.post('use', { name: 'claude' }); return t.read('told.txt') })()
+    assert.match(told, /They read these answers:\n +Claude \(the one that stood out\): blue[^]*The end\.[^]*\n +Codex: green/)
+  } finally { await browser.close() }
+})
+
+test('answers can be a close call, the same, or left uncompared, and a change still gets the usual card', async () => {
+  const t = await app()
+  let s = await t.build('QUESTION SPLIT')
+  assert.deepEqual([s.outcome.kind, s.outcome.answers, s.outcome.winner, s.outcome.advice, Object.keys(s.outcome.says)], ['near', true, undefined, 'It depends on you.', ['claude', 'codex']])
+  s = await t.build('QUESTION EVEN')
+  assert.deepEqual([s.outcome.kind, s.outcome.answers, s.outcome.says], ['equal', true, undefined])
+  s = await t.build('QUESTION DEAF-claude DEAF-codex')
+  assert.deepEqual([s.outcome.kind, s.outcome.answers], ['unjudged', true])
+  s = await t.build('QUESTION WORDLESS-claude WORDLESS-codex') // the judges' own reasons are still there
+  assert.deepEqual([s.outcome.kind, s.outcome.says, s.outcome.reasons], ['best', undefined, ['this answer is better']])
+  s = await t.build('QUESTION EDITS-codex') // one answers, the other changes something
+  assert.deepEqual([s.outcome.answers, s.versions.claude.changed, s.versions.codex.changed, s.versions.claude.note.endsWith('The end.')], [undefined, false, true, true])
+  assert.equal((await t.build('NOTHING')).outcome.kind, 'nochange') // asked for a change that is already there
+})
+
 test('any folder from the folder window works, and Git is set up when it has none', async () => {
   const t = await app()
   const picks = (line) => fs.writeFileSync(t.window, `#!/bin/sh\n${line}\n`, { mode: 0o755 })

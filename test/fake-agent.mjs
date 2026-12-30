@@ -34,6 +34,21 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   const advice = best ? `The ${best} version is by ${by(best)}. ${names.filter((n) => n !== best).map((n) => `${n}'s is by ${by(n)}.`).join(' ')}\n\nYou still **must do this**.` : names.map((n) => `Pick the ${n} version if you like ${by(n)}.`).join('\n\n')
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify({ advice }))
   else console.log(JSON.stringify({ structured_output: { advice } }))
+} else if (prompt.includes('people replied separately')) { // the lines about what each one said
+  if (says(`WORDLESS-${me}`)) process.exit(1)
+  fs.writeFileSync(`${process.env.HOME}/said-prompt`, prompt)
+  const all = [...prompt.matchAll(/<reply_(\w+)>\n(\w*)/g)], best = /^(\w+)'s reply was chosen/m.exec(prompt)?.[1]
+  const answer = { advice: best ? `${best} saw what matters. ${all.filter(([, n]) => n !== best).map(([, n]) => `${n} missed it.`).join(' ')}` : 'It depends on you.', says: Object.fromEntries(all.map(([, n, colour]) => [n, `Paint it ${colour}.`])) }
+  if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
+  else console.log(JSON.stringify({ structured_output: answer }))
+} else if (prompt.includes('<answer_A>')) { // judges what was said when nobody changed anything
+  if (says('SLOW-judges')) await new Promise((r) => setTimeout(r, 60_000))
+  if (says(`DEAF-${me}`)) process.exit(1)
+  fs.writeFileSync(`${process.env.HOME}/replies-${me}`, prompt)
+  const wanted = says('SPLIT') ? { claude: 'blue', codex: 'green' }[me] : 'blue', at = [...prompt.matchAll(/<answer_([A-Z])>\n(\w*)/g)], even = says('EVEN')
+  const answer = { asked: says('QUESTION'), winner: even ? 'same' : (at.find(([, , colour]) => colour === wanted) ?? at[0])[1], reasons: even ? [] : ['this answer is better'], concern: '', ...(at.length > 2 ? { differences: Object.fromEntries(at.map(([, l]) => [l, ''])) } : { difference: '' }) }
+  if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
+  else console.log(JSON.stringify({ structured_output: answer }))
 } else if (args.includes('--output-schema') || args.includes('--json-schema')) {
   if (says('PAUSE-judges') && !fs.existsSync(`${process.env.HOME}/paused-${me}`)) { fs.writeFileSync(`${process.env.HOME}/paused-${me}`, ''); await new Promise((r) => setTimeout(r, 60_000)) }
   if (says('SLOW-judges')) await new Promise((r) => setTimeout(r, 60_000))
@@ -68,6 +83,10 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   if (says('NOTES')) console.log(JSON.stringify(me === 'claude' ? { type: 'result', result: 'Made it. I also saved `both-demo.js` for the pictures.\n\nTo get started:\n- Run npm start with your Claude key' } : { type: 'item.completed', item: { type: 'agent_message', text: 'Made it.\n\nTo get started:\n- Run npm start with your Claude key' } }))
   if (says('LOOK')) { fs.appendFileSync(`${process.env.HOME}/looked`, `${me} built with ${fs.existsSync('both-files') ? fs.readdirSync('both-files') : 'none'}, ${args.filter((a) => a.includes('both-files')).length} attached\n`); if (says('KEEP')) fs.copyFileSync('both-files/like this.png', 'logo.png') }
   if (says('TELL')) fs.writeFileSync('told.txt', prompt)
+  if (says('QUESTION')) { // answers it, with a bit of everything an answer can hold
+    const text = `${{ claude: 'blue', codex: 'green', extra: 'red' }[me]} is what Claude Code would use.\n\n## Why\n\n- **One** \`thing\`\n- Another\n\n| Way | Cost |\n|---|---|\n| File | None |\n\n\`\`\`js\nsave(1)\n\`\`\`\n\nSee [the guide](https://example.com/guide) and <b>this</b>.\n\n${'It goes on. '.repeat(90)}The end.`
+    console.log(JSON.stringify(me === 'claude' ? { type: 'result', result: text } : { type: 'item.completed', item: { type: 'agent_message', text } }))
+  }
   if (says('TWICE')) { // says one thing after building, and another after the screenshots
     const again = prompt.includes('<your_message>'), text = again ? `Everything ${me} changed.` : 'First words.\n\nTo get started:\n- Run it'
     if (again) fs.writeFileSync(`${process.env.HOME}/again-${me}`, prompt)
@@ -77,7 +96,7 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   else if (says('REBUILD')) fs.writeFileSync('second.txt', fs.existsSync('dist') ? 'leftovers' : 'no leftovers')
   else if (says(`STYLES-${me}`) || says('STYLES-all')) fs.writeFileSync('style.css', `h1 { color: red } /* ${me} */`)
   else if (says('SECOND')) fs.writeFileSync('second.txt', `second by ${me}\n`)
-  else if (!says('NOTHING')) { fs.writeFileSync('made.txt', `<b>by ${me}</b>\n`); fs.writeFileSync('readme.txt', `line one\nedited by ${me}\n`) }
+  else if (!says('NOTHING') && (!says('QUESTION') || says(`EDITS-${me}`))) { fs.writeFileSync('made.txt', `<b>by ${me}</b>\n`); fs.writeFileSync('readme.txt', `line one\nedited by ${me}\n`) }
   if (says('SCRIPTS')) fs.writeFileSync('package.json', JSON.stringify({ scripts: { build: 'mkdir -p dist && echo built > dist/out.js' } }))
   if (says(`NESTED-${me}`)) { fs.mkdirSync('inner'); execFileSync('git', ['init', '-q'], { cwd: 'inner' }) }
   if (says('SERVER')) {

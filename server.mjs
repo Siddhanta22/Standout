@@ -41,7 +41,7 @@ const dirOf = (id) => path.join(RUNS, id)
 // What the page needs to know about one version.
 // What a version said when it couldn't start, for the agent that has to fix it.
 const crashOf = (v) => { const t = v.tried?.find((x) => x.what === 'It opens' && x.worked === 'no'); return t && t.saw.replace(/^It couldn’t start\.\s*/, '') }
-const brief = (v) => ({ failed: v.failed, crash: crashOf(v), unavailable: !!v.unavailable, diff: !!v.diff, note: v.note, start: v.start, model: v.model, minutes: v.minutes, files: v.files, packages: v.packages ?? null, build: v.checks.build, test: v.checks.test, testWhy: v.checks.testWhy, buildWhy: v.checks.buildWhy, shot: v.shots?.length ? (v.shots.some((f) => f.endsWith('-used.png')) ? 'used' : 'desktop') : null, tried: v.tried ?? [] })
+const brief = (v) => ({ failed: v.failed, crash: crashOf(v), unavailable: !!v.unavailable, diff: !!v.diff, note: v.said ?? v.note, start: v.start, model: v.model, minutes: v.minutes, files: v.files, packages: v.packages ?? null, build: v.checks.build, test: v.checks.test, testWhy: v.checks.testWhy, buildWhy: v.checks.buildWhy, shot: v.shots?.length ? (v.shots.some((f) => f.endsWith('-used.png')) ? 'used' : 'desktop') : null, tried: v.tried ?? [] })
 
 // A finished request never changes, so the big file is read once. What was used or undone is read every time.
 const cache = new Map()
@@ -55,7 +55,7 @@ function readRun(id) {
     if (r.outcome.kind === 'failed' && Object.values(r.results).every((v) => v.failed === 'you stopped it')) r.outcome.stopped = true
     if (r.outcome.kind === 'failed' && Object.values(r.results).every((v) => v.unavailable)) r.outcome.unavailable = true
     cache.set(id, { id, chat: turn.chat ?? id, who: agentsOf(turn.who), ticked: turn.ticked ?? null, from: turn.from ?? null, on: turn.on ?? [], added: turn.added ?? null, also: turn.also ?? null, recheck: turn.recheck ?? null, files: turn.files ?? [], asked: turn.asked ?? null,
-      request: r.request, project: r.project, copies: r.copies, outcome: r.outcome.winner && !r.results[r.outcome.winner].diff ? { ...r.outcome, unchanged: true } : r.outcome, points: Object.fromEntries(Object.keys(results).map((n) => [n, points(r.verdicts, n, contenders(r.results, r.before))])), results, at: startedAt(id) })
+      request: r.request, project: r.project, copies: r.copies, outcome: r.outcome, points: Object.fromEntries(Object.keys(results).map((n) => [n, points(r.verdicts, n, contenders(r.results, r.before))])), results, at: startedAt(id) })
   }
   const used = readJson(path.join(dirOf(id), 'restore.json'))?.name ?? null, choice = readJson(path.join(dirOf(id), 'choice.json'))
   return { ...cache.get(id), used, undone: used ? null : choice?.used ?? null, skipped: used ? choice?.skipped ?? [] : [] }
@@ -271,7 +271,7 @@ function start({ from, also: other, done, files = [], chat = settings.chat, ...j
       if (['Finished', 'Stopped', 'Not available'].includes(m.step)) run.ended[m.agent] ??= Date.now()
       else add(m.agent, { step: m.step })
     }
-    if (m.judging) { run.judging = true; run.judgingSince = Date.now() }
+    if (m.judging) { run.judging = true; run.answers = !!m.answers; run.judgingSince = Date.now() }
   })
   child.on('close', () => {
     if (live !== run) return // cancelled
@@ -413,7 +413,7 @@ function listChats(runs) {
   // Attempts you stopped don't count, and a conversation with nothing else is only listed while it's open.
   const chats = Object.values(Object.groupBy(runs, (t) => t.chat)).filter((turns) => turns[0].chat === settings.chat || turns.some((t) => !t.outcome.stopped)).map((all) => {
     const kept = all.filter((t) => !t.outcome.stopped), turns = kept.length ? kept : all.slice(-1), last = turns.at(-1)
-    return { id: last.chat, request: turns[0].request, count: turns.length, project: path.basename(last.project), kind: last.outcome.kind, winner: last.outcome.winner ?? null, broken: !!last.outcome.broken, judges: last.outcome.judges ?? null, unchanged: !!last.outcome.unchanged, unopened: !!last.outcome.unopened, packages: !!last.outcome.packages, stopped: !!last.outcome.stopped, unavailable: !!last.outcome.unavailable, used: turns.findLast((t) => t.used)?.used ?? null, at: last.at, building: false }
+    return { id: last.chat, request: turns[0].request, count: turns.length, project: path.basename(last.project), kind: last.outcome.kind, winner: last.outcome.winner ?? null, broken: !!last.outcome.broken, judges: last.outcome.judges ?? null, answers: !!last.outcome.answers, unopened: !!last.outcome.unopened, packages: !!last.outcome.packages, stopped: !!last.outcome.stopped, unavailable: !!last.outcome.unavailable, used: turns.findLast((t) => t.used)?.used ?? null, at: last.at, building: false }
   })
   for (const chat of new Set(cutOff())) {
     const p = pausedIn(chat, runs.filter((t) => t.chat === chat))
@@ -479,7 +479,7 @@ function state() {
   const undoable = applied(), { from, choose } = base(turns), next = upNext(settings.chat)
   return { ...common, screen: 'chat', from: from?.name ?? null, choose: choose ?? null, next: next && { request: next.request, files: next.files }, notAdded: notAdded(turns), turns: turns.map((t) => show(t, turns, undoable)),
     paused: paused && { id: paused.id, at: startedAt(paused.id), request: paused.job.request, files: paused.job.files ?? [], asked: paused.job.asked ?? null, question: paused.question, added: paused.job.added ?? null, names: paused.names, kept: paused.kept, lost: paused.lost },
-    live: here && { id: here.id, at: startedAt(here.id), versions: Object.fromEntries(here.names.filter(early).map((n) => [n, version(here.id, n, here.ready[n].copy, brief(here.ready[n].result))])), whys: here.whys, installing: here.installing, recheck: !!here.recheck, closed: here.closed, request: here.request, files: here.files, asked: here.asked, change: here.change, added: here.added, names: here.names, steps: here.steps, judging: here.judging, error: here.error, started: here.started, ended: here.ended, judgingSince: here.judgingSince } }
+    live: here && { id: here.id, at: startedAt(here.id), versions: Object.fromEntries(here.names.filter(early).map((n) => [n, version(here.id, n, here.ready[n].copy, brief(here.ready[n].result))])), whys: here.whys, installing: here.installing, recheck: !!here.recheck, closed: here.closed, request: here.request, files: here.files, asked: here.asked, change: here.change, added: here.added, names: here.names, steps: here.steps, judging: here.judging, answers: here.answers, error: here.error, started: here.started, ended: here.ended, judgingSince: here.judgingSince } }
 }
 
 // ---------- Projects ----------
