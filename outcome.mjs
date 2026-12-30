@@ -50,15 +50,27 @@ export const noneOpen = (results) => { const all = Object.values(results).filter
 // Turns the results and the judges' answers into the one thing the user sees.
 export function decide(results, verdicts = {}, before = {}) {
   const { same, different } = merge(results, before), left = Object.keys(different).filter((n) => !results[n].failed), matched = Object.keys(same).length > 0
-  const o = { ...(matched && left.length === 1 ? { kind: 'same', winner: left[0] } : pick(different, verdicts, before)), ...(matched && { same }) }, broken = o.winner ? failures(results[o.winner], before) : []
+  const o = { ...(matched && left.length === 1 ? { kind: 'same', winner: left[0] } : pick(different, verdicts, before)), ...(matched && { same }) }, broken = o.winner && !o.answers ? failures(results[o.winner], before) : []
   return { ...o, ...(broken.length && { broken }), ...(Object.values(results).some((r) => !r.failed && r.packages) && { packages: true }) }
+}
+// Nobody changed anything, so what they said is the result. `answers` means it was a question. If they were asked for
+// a change instead, your project already does it, and `said` is whoever explained that best.
+function whatTheySaid(finished, verdicts) {
+  const heard = Object.keys(verdicts).filter((n) => !verdicts[n].error)
+  if (!heard.length) return Object.keys(verdicts).length ? { kind: 'unjudged', answers: true } : { kind: 'nochange' }
+  const { same = [], ...votes } = Object.groupBy(heard, (n) => verdicts[n].winner), most = Math.max(0, ...Object.values(votes).map((x) => x.length)), leaders = Object.keys(votes).filter((n) => votes[n].length === most)
+  if (heard.filter((n) => verdicts[n].asked).length * 2 < heard.length) return { kind: 'nochange', said: leaders[0] ?? finished[0] }
+  if (same.length > most) return { kind: 'equal', answers: true, winner: leaders[0] ?? finished[0] }
+  const voice = (n) => { const v = verdicts[votes[n].find((judge) => judge !== n) ?? votes[n][0]]; return { reasons: v.reasons.slice(0, 3), concern: v.concern } }
+  if (leaders.length > 1) return { kind: 'near', answers: true, for: Object.fromEntries(leaders.map((n) => [n, voice(n)])) }
+  return { kind: 'best', answers: true, winner: leaders[0], judges: heard.length - same.length, ...voice(leaders[0]) }
 }
 function pick(results, verdicts, before) {
   const finished = Object.keys(results).filter((n) => !results[n].failed)
   if (finished.length === 0) return { kind: 'failed' }
   if (Object.keys(results).length === 1) return results[finished[0]].diff ? { kind: 'single', winner: finished[0] } : { kind: 'nochange' }
   if (finished.length === 1) return { kind: 'only', winner: finished[0] }
-  if (finished.every((n) => !results[n].diff)) return { kind: 'nochange' }
+  if (finished.every((n) => !results[n].diff)) return whatTheySaid(finished, verdicts)
   if (finished.some((n) => results[n].packages)) return { kind: 'unjudged' } // comparing starts once they are installed
   if (noneOpen(results)) return { kind: 'unjudged', unopened: true }
   const sure = settled(results, before)

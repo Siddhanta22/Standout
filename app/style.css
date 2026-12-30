@@ -196,3 +196,10 @@ button:has(> svg:first-child):not(.picker, .icon, .bin) { display: inline-flex; 
 .next .row { justify-content: flex-end; gap: 4px; color: var(--soft); } :is(.next, .bar) .icon { width: 36px; min-height: 36px; padding: 0; display: grid; place-items: center; border: 0; background: none; color: inherit; } :is(.next, .bar) .icon:hover { background: var(--shade); } :is(.next, .bar) .icon:last-child { margin-right: -9px; } .next .link { margin: 0 6px; }
 .bar { align-self: flex-end; display: flex; align-items: center; gap: 2px; margin: -14px 0 -10px; color: var(--soft); opacity: 0; } .bar > span { margin-right: 6px; }
 .turn:has(> .asked:hover) > .bar, .turn:has(> .asked:focus) > .bar, .bar:hover, .bar:focus-within { opacity: 1; }
+.says { border-top: 1px solid var(--line); padding-top: 16px; } .says:first-child { border-top: 0; padding-top: 0; } .says h3 { margin: 0; font-size: inherit; line-height: inherit; }
+.says h3 button { width: 100%; min-height: 44px; margin: -8px 0; padding: 0; display: flex; align-items: center; justify-content: space-between; border: 0; background: none; font-weight: 700; text-align: left; } .says [aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+.says { gap: 10px; } .says .who { font-size: 16px; } .gist { padding-left: 26px; margin-top: 2px; color: var(--soft); } .written a { color: inherit; }
+.written { gap: 12px; } .written > * { overflow-wrap: anywhere; } .written li.in { margin-left: 22px; } .written code { font-size: 14px; background: var(--mist); border-radius: 5px; padding: 1px 6px; }
+.written pre, .wide { overflow-x: auto; } .written pre { padding: 12px 14px; border-radius: 10px; background: var(--mist); font: 13.5px/1.6 ui-monospace, 'SF Mono', Menlo, monospace; overflow-wrap: normal; }
+.wide table { border-collapse: collapse; } .wide th, .wide td { padding: 8px 14px 8px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: normal; }
+.worth { padding: 12px 14px; border-radius: 10px; background: var(--mist); }

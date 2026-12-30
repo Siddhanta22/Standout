@@ -88,10 +88,15 @@ test('typing goes on from the best result, and with no clear best your message w
   try {
     await browser.go(t.url)
     assert.deepEqual(await shown((x) => x.length), [['claude', true], ['codex', false]])
+    assert.deepEqual(await on(`return [document.querySelector('.turn h2').textContent, document.querySelector('.tag').textContent]`), ['Claude’s stands out', 'Standout'])
+    await on(`document.getElementById('list').click()`)
+    assert.match(await on(`return document.querySelector('.chat').textContent`), /Claude’s stands out/)
+    await on(`document.getElementById('list').click()`)
     await type('SECOND SPLIT')
     let s = await t.until((x) => x.turns.length === 2)
     assert.equal(s.turns[0].continued, 'claude')
     assert.deepEqual((await shown((x) => x.length && !x.some(([, on]) => on))).map(([n]) => n).sort(), ['claude', 'codex'])
+    assert.equal(await on(`return document.querySelector('.turn:last-of-type h2').textContent`), 'A close call')
     await type('do it again')
     await new Promise((r) => setTimeout(r, 500))
     s = await t.state()
@@ -114,7 +119,7 @@ test('the line above the message box counts what isn’t in your project, and ad
     await browser.go(t.url)
     await until('2 changes not in your project yet')
     await on(`document.getElementById('pick-changes').click()`)
-    assert.deepEqual(await on(`return [...document.querySelectorAll('.changes li')].map((x) => [...x.children].map((y) => y.textContent))`), [['do it', 'Claude', 'Best result'], ['SECOND', 'Claude', 'Best result']])
+    assert.deepEqual(await on(`return [...document.querySelectorAll('.changes li')].map((x) => [...x.children].map((y) => y.textContent))`), [['do it', 'Claude', 'Standout'], ['SECOND', 'Claude', 'Standout']])
     assert.equal(t.read('made.txt'), null)
     await on(`document.getElementById('add-all').click()`)
     await until(null)
@@ -1320,6 +1325,50 @@ test('the project name opens your real project in Finder or VS Code', { skip: !f
     fs.renameSync(t.project, `${t.project}-moved`)
     assert.match((await t.post('show', { how: 'finder' })).error, /moved or was deleted/)
   } finally { await browser.close() }
+})
+
+test('a question gets the best answer in full, with the others a click away', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  const card = `document.querySelector('.turn:last-of-type .card')`
+  try {
+    await t.post('internet', { allow: false })
+    let s = await t.build('QUESTION which one')
+    assert.deepEqual([s.outcome.kind, s.outcome.winner, s.outcome.answers, s.outcome.says, s.notAdded], ['best', 'claude', true, { claude: 'Paint it blue.', codex: 'Paint it green.' }, []])
+    const judged = fs.readFileSync(path.join(t.home, 'replies-codex'), 'utf8')
+    assert.ok(judged.includes('is what the developer Code would use') && !/Claude/.test(judged)) // they never learn who said what
+    await browser.go(t.url)
+    assert.equal(await until(`${card}?.querySelector('h2')?.textContent`), 'Claude’s stands out')
+    assert.deepEqual(await on(`const c = ${card}; return [c.querySelector('.advice, .worth'), c.children[1].className, [...c.querySelectorAll('h3')].map((x) => x.textContent), [...c.querySelectorAll('.gist')].map((x) => x.textContent), c.querySelectorAll('.go, input, .option').length]`),
+      [null, 'stack written', ['Codex says'], ['Paint it green.'], 0])
+    // All of it, with its own names back, laid out, and never run as a page.
+    assert.deepEqual(await on(`const w = ${card}.querySelector('.written'); return [w.firstChild.textContent, w.querySelectorAll('li').length, w.querySelector('td').textContent, w.querySelector('pre').textContent, w.querySelector('a').href, w.textContent.includes('<b>this</b>'), w.textContent.endsWith('The end.')]`),
+      ['blue is what Claude Code would use.', 2, 'File', 'save(1)', 'https://example.com/guide', true, true])
+    await on(`${card}.querySelector('h3 button').click()`)
+    assert.equal(await until(`${card}.querySelectorAll('.written')[1]?.firstChild.textContent`), 'green is what Claude Code would use.')
+    await t.build('QUESTION MISSED')
+    assert.equal(await until(`${card}.querySelector('.worth')?.textContent`), 'Worth knowing: Paint needs a dry day.')
+    // The next message knows both answers, by the names on the page.
+    s = await t.build('TELL go with that')
+    const told = await (async () => { await t.post('use', { name: 'claude' }); return t.read('told.txt') })()
+    assert.match(told, /They read these answers:\n +Claude \(the one that stood out\): blue[^]*The end\.[^]*\n +Codex: green/)
+  } finally { await browser.close() }
+})
+
+test('answers can be a close call, the same, or left uncompared, and a change still gets the usual card', async () => {
+  const t = await app()
+  let s = await t.build('QUESTION SPLIT')
+  assert.deepEqual([s.outcome.kind, s.outcome.answers, s.outcome.winner, s.outcome.advice, Object.keys(s.outcome.says)], ['near', true, undefined, 'It depends on you.', ['claude', 'codex']])
+  s = await t.build('QUESTION EVEN')
+  assert.deepEqual([s.outcome.kind, s.outcome.answers, s.outcome.says], ['equal', true, undefined])
+  s = await t.build('QUESTION DEAF-claude DEAF-codex')
+  assert.deepEqual([s.outcome.kind, s.outcome.answers], ['unjudged', true])
+  s = await t.build('QUESTION WORDLESS-claude WORDLESS-codex') // the answer is still there
+  assert.deepEqual([s.outcome.kind, s.outcome.says, s.outcome.advice], ['best', undefined, undefined])
+  s = await t.build('QUESTION EDITS-codex') // one answers, the other changes something
+  assert.deepEqual([s.outcome.answers, s.versions.claude.changed, s.versions.codex.changed, s.versions.claude.note.endsWith('The end.')], [undefined, false, true, true])
+  assert.equal((await t.build('NOTHING')).outcome.kind, 'nochange') // asked for a change that is already there
 })
 
 test('any folder from the folder window works, and Git is set up when it has none', async () => {

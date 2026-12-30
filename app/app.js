@@ -461,6 +461,50 @@ function matches(t, name) {
   return others.length > 0 && h('p', {}, `${list(others)} made exactly the same change.`)
 }
 
+// What an agent wrote, laid out as it meant it.
+const inline = (text) => text.split(/(\*\*.+?\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\))/).map((x) => {
+  const [, label, href] = /^\[([^\]]+)\]\((https?:.+)\)$/.exec(x) ?? []
+  return href ? h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, label) : x.length > 4 && x.startsWith('**') ? h('b', {}, inline(x.slice(2, -2))) : x.length > 2 && x.startsWith('`') ? h('code', {}, x.slice(1, -1)) : x
+})
+function written(text) {
+  const out = [], lines = text.trim().split('\n'), item = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/, cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim())
+  const table = (i) => lines[i]?.includes('|') && /^[\s:|-]*-[\s:|-]*$/.test(lines[i + 1] ?? '') && lines[i + 1].includes('|')
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i], fence = /^\s*(`{3,})/.exec(line)?.[1]
+    if (!line.trim() || /^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { i++; continue }
+    if (fence) {
+      const code = []
+      for (i++; i < lines.length && !lines[i].trim().startsWith(fence); i++) code.push(lines[i])
+      i++; out.push(h('pre', { tabindex: '0' }, code.join('\n')))
+    } else if (table(i)) {
+      const head = cells(line), rows = []
+      for (i += 2; i < lines.length && lines[i].includes('|'); i++) rows.push(cells(lines[i]))
+      out.push(h('.wide', { tabindex: '0' }, h('table', {}, h('thead', {}, h('tr', {}, head.map((c) => h('th', {}, inline(c))))), h('tbody', {}, rows.map((r) => h('tr', {}, r.map((c) => h('td', {}, inline(c)))))))))
+    } else if (item.test(line)) {
+      const first = item.exec(line)[2], items = []
+      for (let m; i < lines.length; i++) {
+        if ((m = item.exec(lines[i]))) { if (!m[1] && items.length && /\d/.test(m[2]) !== /\d/.test(first)) break; items.push({ in: m[1].length > 1, text: m[3] }) }
+        else if (lines[i].trim() && /^\s/.test(lines[i]) && !lines[i].trim().startsWith('```')) items.at(-1).text += ` ${lines[i].trim()}`
+        else if (lines[i].trim() || !item.test(lines[i + 1] ?? '')) break
+      }
+      const kids = items.map((x) => h(`li${x.in ? '.in' : ''}`, {}, inline(x.text)))
+      out.push(/\d/.test(first) ? h('ol', { start: String(Number.parseInt(first, 10)) }, kids) : h('ul', {}, kids))
+    } else if (/^#{1,6}\s/.test(line)) { out.push(h('p', {}, h('b', {}, inline(line.replace(/^#+\s+|\s+#+$/g, '').replace(/\*\*/g, ''))))); i++ } else {
+      const words = [line.trim()]
+      for (i++; i < lines.length && lines[i].trim() && !item.test(lines[i]) && !/^(#{1,6}\s|\s*```)/.test(lines[i]) && !table(i); i++) words.push(lines[i].trim())
+      out.push(h('p', {}, inline(words.join(' '))))
+    }
+  }
+  return h('.stack.written', {}, out)
+}
+const inWords = (t, n) => [t.versions[n].note ? written(t.versions[n].note) : h('p', {}, 'It didn’t say anything.'), t.versions[n].start && getStarted(t.versions[n].start)]
+const says = (t, n, how = 'says') => h('.stack.says', {}, h('h3', {}, who(n, `${NAMES[n]} ${how}`)), inWords(t, n))
+// One you can open, with the gist of it below its name.
+function saysToo(t, n, how = 'says') {
+  const key = `${t.id}/${n}`, open = ui.open.includes(key), gist = t.outcome.says?.[n]
+  return h('.stack.says', {}, h('div', {}, h('h3', {}, h('button', { type: 'button', id: `says-${key}`, 'aria-expanded': String(open), onclick: () => toggle('open', key) }, who(n, `${NAMES[n]} ${how}`), svg(ICONS.down, 18))), gist && h('p.gist', {}, gist)), open && inWords(t, n))
+}
+
 // "chart.js, date-fns and 3 more", with the names in bold.
 function packageNames(names) {
   const shown = names.length > 4 ? names.slice(0, 3) : names, more = names.length - shown.length
@@ -504,7 +548,7 @@ function readyNow(live) {
   return h(`.card${live.versions[names[0]].shot ? '.split' : '.stack'}`, {}, card(names[0]))
 }
 
-const OUTCOMES = { best: (x) => (x.unchanged ? 'Nothing to change' : `${x.broken ? 'Closest' : x.judges === 1 ? 'Recommended' : 'Best result'}: ${NAMES[x.winner]}`), near: () => 'No clear best', equal: (x) => (x.broken ? 'The versions need more work' : 'The versions are about the same'), only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, same: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.packages ? 'Almost there' : x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
+const OUTCOMES = { best: (x) => (x.broken ? `Closest: ${NAMES[x.winner]}` : x.judges === 1 ? `Recommended: ${NAMES[x.winner]}` : `${NAMES[x.winner]}’s stands out`), near: () => 'A close call', equal: (x) => (x.answers ? 'They agree' : x.broken ? 'The versions need more work' : 'The versions are about the same'), only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, same: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.answers ? 'Answered' : x.packages ? 'Almost there' : x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
 // Past conversations, on the left. Always there on a wide window, and one click away on a narrow one.
 const wide = matchMedia('(min-width: 1000px)')
 const chatList = () => state.chats ?? state.history ?? []
@@ -703,7 +747,7 @@ async function follow() {
 const canStop = (live, n) => !live.added && !live.recheck && !['Finished', 'Stopped', 'Not available'].includes(live.steps[n]) && live.names.some((x) => x !== n && !['Stopped', 'Not available'].includes(live.steps[x]))
 function confirmCancel(live) {
   const done = live.judging ? live.names : live.added || live.recheck ? [] : live.names.filter((n) => live.steps[n] === 'Finished')
-  const text = live.judging ? 'Every version is finished, so you can choose one yourself instead of waiting.' : done.length ? `${list(done)} ${done.length > 1 ? 'have finished, so you can look at those versions' : 'has finished, so you can look at that version'} now.` : live.recheck ? 'Your versions stay as they are.' : 'The work so far will be lost.'
+  const text = live.answers ? 'Every agent has answered, so you can read them yourself instead of waiting.' : live.judging ? 'Every version is finished, so you can choose one yourself instead of waiting.' : done.length ? `${list(done)} ${done.length > 1 ? 'have finished, so you can look at those versions' : 'has finished, so you can look at that version'} now.` : live.recheck ? 'Your versions stay as they are.' : 'The work so far will be lost.'
   return h('.card.stack.asking', { role: 'group', 'aria-label': 'Stop this build?' }, h('div', {}, h('p', {}, h('b', {}, 'Stop this build?')), h('p.small', {}, text)),
     h('.row', {}, done.length > 0 && button('See what’s finished', async () => { ui.cancelling = false; await act('finish') }, 'main'),
       h(`button${done.length ? '' : '.main'}`, { type: 'button', id: 'keep-building', onclick: keepBuilding }, 'Keep building'), button('Stop it', cancel)))
@@ -770,20 +814,29 @@ function reply(t, latest) {
       latest && !busy() && [h('div', {}, h('button.main', { type: 'button', id: 'install-compare', onclick: () => { askToNotify(); act('compare', { run: t.id }) } }, `Install ${it ? 'it' : 'them'} and ${one ? 'check' : 'compare'}`)),
         state.internet !== true && h('p.small.soft', {}, 'This also lets agents access the internet for this project.')])
   }
+  // You asked something and nobody changed anything, so there is nothing to pick.
+  if (o.answers) {
+    const n = o.winner, others = rest(n), more = names.length > 2 ? 'They all' : 'Both'
+    const card = (...content) => h('.card.stack', {}, content, others.map((x) => saysToo(t, x, o.kind === 'equal' ? 'says the same' : 'says')), missing)
+    if (o.kind === 'best') return card(heading(marked(o.judges === 1 ? `Recommended: ${NAMES[n]}` : `${NAMES[n]}’s stands out`)), inWords(t, n), o.advice && h('p.worth', {}, h('b', {}, 'Worth knowing: '), inline(o.advice)))
+    if (o.kind === 'equal') return card(heading('They agree'), says(t, n))
+    if (o.kind === 'near') return card(heading('A close call'), o.advice ? advice(o.advice) : h('p', {}, `${more} have a point. Read them and go with the one that suits you.`))
+    return card(heading('Here’s what they said'))
+  }
   const kinds = {
     best: () => {
       const n = o.winner
       const lost = o.lost?.map((l) => { const those = l.in ?? rest(n); return l.what === 'It opens' ? `${theirs(those)} ${those.length > 1 ? 'need' : 'needs'} a fix before ${those.length > 1 ? 'they open' : 'it opens'}.` : `This works here, but not in ${theirs(those)}: ${l.what[0].toLowerCase()}${l.what.slice(1).replace(/\.$/, '')}.` })
-      return results(heading(!v[n].changed ? 'Nothing to change' : o.broken || crashed(t, n) ? 'Closest, but not finished' : marked(o.judges === 1 ? 'Recommended' : 'Best result')),
+      return results(heading(o.broken || crashed(t, n) ? 'Closest, but not finished' : marked(o.judges === 1 ? 'Recommended' : `${NAMES[n]}’s stands out`)),
         o.advice ? advice(o.advice, () => steppingForward(t, n)) : [who(n, `${NAMES[n]}’s version`), reasons(lost ?? o.reasons), o.concern && h('p.small.soft', {}, `Watch out: ${o.concern}`), wrong()],
-        o.broken && h('p', {}, 'Say what to fix below, and it carries on from here.'), !v[n].changed && h('p', {}, `${NAMES[n]} says your project already does this, so there is nothing to use.`))
+        o.broken && h('p', {}, 'Say what to fix below, and it carries on from here.'), !v[n].changed && says(t, n))
     },
     single: () => versionCard(t, o.winner, readiness(t, o.winner), note(t, o.winner), facts(t, o.winner), versionButtons(t, o.winner), h('div', {}, tryToo(o.winner))),
     same: () => versionCard(t, o.winner, readiness(t, o.winner), note(t, o.winner), facts(t, o.winner), missing, versionButtons(t, o.winner)),
     near: () => {
       const shown = Object.keys(o.for), all = (among) => shown.every(among), they = shown.length > 2 ? 'They all' : 'Both', failing = (x) => o.failing?.includes(x) || crashed(t, x)
-      const text = all(failing) ? `${they} need more work` : !o.advice && 'No clear best'
-      return results(text && heading(text), o.advice ? advice(o.advice) : [h('p', {}, 'Each has something going for it. Go on with the one that suits you.'),
+      const text = all(failing) ? `${they} need more work` : 'A close call'
+      return results(heading(text), o.advice ? advice(o.advice) : [h('p', {}, 'Each has something going for it. Go on with the one that suits you.'),
         shown.map((n) => h('.stack', {}, who(n, `${NAMES[n]}’s version`), reasons(o.for[n].reasons.slice(0, 2)), o.for[n].concern && h('p.small.soft', {}, `Watch out: ${o.for[n].concern}`)))])
     },
     // Nothing to choose between, so one is picked already.
@@ -796,10 +849,11 @@ function reply(t, latest) {
       h('p', {}, o.unopened ? `${finished.length > 2 ? 'All' : 'Both'} versions are built, but each needs a fix before it opens. Pick the one you want to continue with.` : `${o.skipped ? '' : 'We couldn’t pick one this time. '}Have a look at each and go on with the one you like.`)),
     only: () => {
       const n = o.winner, others = names.filter((x) => x !== n)
-      return versionCard(t, n, `Only ${NAMES[n]} finished`, (o.broken || crashed(t, n)) && h('p', {}, 'Something you asked for doesn’t work yet. Say what to fix below.'), others.map((x) => gone(x, others.length === 1 ? ', so there was nothing to compare' : '')),
-        v[n].changed ? [facts(t, n), versionButtons(t, n), h('div', {}, tryToo(n))] : [h('p', {}, `${NAMES[n]} says your project already does this.`), rerun])
+      const who = others.map((x) => gone(x, others.length === 1 ? ', so there was nothing to compare' : ''))
+      if (!v[n].changed) return h('.card.stack', {}, heading(`Only ${NAMES[n]} finished`), who, says(t, n), rerun)
+      return versionCard(t, n, `Only ${NAMES[n]} finished`, (o.broken || crashed(t, n)) && h('p', {}, 'Something you asked for doesn’t work yet. Say what to fix below.'), who, facts(t, n), versionButtons(t, n), h('div', {}, tryToo(n)))
     },
-    nochange: () => h('.card.stack', {}, names.length > 1 ? h('p.small.soft', {}, finished.length === names.length ? 'Every agent checked' : `${list(finished)} checked`) : who(names[0], NAMES[names[0]]), heading(names.length > 1 ? 'Nothing to change' : 'No changes made'), note(t, finished[0]), missing),
+    nochange: () => h('.card.stack', {}, names.length > 1 && [h('p.small.soft', {}, finished.length === names.length ? 'Every agent checked' : `${list(finished)} checked`), heading('Nothing to change')], says(t, o.said ?? finished[0]), missing),
     failed: () => {
       const stopped = names.every((n) => v[n].failed === STOPPED), whys = names.filter((n) => v[n].failed !== STOPPED)
       const same = new Set(whys.map((n) => v[n].failed)).size === 1 && whys.length === names.length
@@ -849,7 +903,7 @@ function startsFrom() {
 }
 
 // Whether a version is the one we recommended, or the one you went with.
-const bestTag = (o, n) => o.kind === 'best' && n === o.winner && (o.broken ? 'Closest' : o.judges === 1 ? 'Recommended' : 'Best result')
+const bestTag = (o, n) => o.kind === 'best' && n === o.winner && (o.broken ? 'Closest' : o.judges === 1 ? 'Recommended' : 'Standout')
 const howPicked = (o, n) => bestTag(o, n) || (['best', 'near', 'unjudged'].includes(o.kind) ? 'Your choice' : null)
 
 // What you've made here that your project doesn't have yet. Once it's in, this goes away.
