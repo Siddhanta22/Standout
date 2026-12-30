@@ -65,6 +65,24 @@ test('Word files, PDFs, drawings and pictures are read, and a link to somewhere 
   assert.match(told, /Carrot \$22/); assert.match(told, /both-results\/A\/old\.pdf-2\.png/); assert.match(told, /broken\.docx: nobody could look inside/)
 })
 
+test('a link to a folder somewhere else is never followed, for reading or opening', async () => {
+  const dir = folder(), private_ = folder()
+  put(private_, { 'secret.csv': 'a,b' })
+  fs.symlinkSync(private_, path.join(dir, 'out'))
+  assert.deepEqual(await readMade(dir, binary('out/secret.csv'), folder()), [])
+  assert.equal(spareCopy(dir, ['out/secret.csv']), null)
+})
+
+test('a broken file is unread rather than half read, and other ways of writing a sheet work', mac, async () => {
+  const dir = folder(), out = folder(), parts = (sheetXml, p = '') => ({ 'xl/workbook.xml': `<${p}workbook ${NS}><${p}sheets><${p}sheet name="S" r:id="a"/></${p}sheets></${p}workbook>`, 'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="a" Target="worksheets/sheet1.xml"/></Relationships>', 'xl/worksheets/sheet1.xml': sheetXml })
+  zipped(dir, 'cut.xlsx', parts('<worksheet><sheetData><row><c r="A1"><v>1</v></c><c r="A2"'))
+  zipped(dir, 'x.xlsx', parts('<x:worksheet><x:sheetData><x:row><x:c r="A1"><x:v>7</x:v></x:c></x:row></x:sheetData></x:worksheet>', 'x:'))
+  put(dir, { 'zero.docx': '', 'long.csv': `a,b\n${'cake,1\n'.repeat(200_000)}` })
+  const by = Object.fromEntries((await readMade(dir, binary('cut.xlsx', 'x.xlsx', 'zero.docx', 'long.csv'), out)).map((m) => [m.path, m]))
+  assert.deepEqual([by['cut.xlsx'].unread, by['zero.docx'].unread, by['long.csv'].all], [true, true, false])
+  assert.match(fs.readFileSync(path.join(out, by['x.xlsx'].words), 'utf8'), /A1: 7/)
+})
+
 test('text too long for a judge’s message says where the rest is', () => {
   const out = folder()
   fs.writeFileSync(path.join(out, '1.txt'), 'x'.repeat(70_000))
@@ -86,6 +104,59 @@ test('a readable copy from its maker stands in for the file, and only for that o
   await readCopies(dir, made, out)
   assert.deepEqual(unreadIn(made), ['b.key'])
   assert.match(tellMade(made, out, 'x'), /poster\.pages \(from a readable copy its maker made\)[\s\S]*Sale today/)
+})
+
+test('a price list in Word keeps its prices on the right, and its table as wide as in Word', mac, async () => {
+  const dir = folder(), out = folder(), row = (tabs, a, b) => `<w:p><w:pPr>${tabs}</w:pPr><w:r><w:t>${a}</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>${b}</w:t></w:r></w:p>`, W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+  const make = (name, tabs, body = row(tabs, 'Carrot &amp; nut', '$22')) => zipped(dir, name, {
+    '[Content_Types].xml': `<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+    '_rels/.rels': `<Relationships xmlns="${PACK}/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`,
+    'word/document.xml': `<w:document ${W}><w:body>${body}</w:body></w:document>` })
+  make('right.docx', '<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9000"/></w:tabs>'); make('plain.docx', '')
+  const table = (wide) => `<w:tbl><w:tblPr><w:tblW w:w="${wide * 2}" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="${wide}"/><w:gridCol w:w="${wide}"/></w:tblGrid><w:tr>${['Carrot', '$22'].map((t) => `<w:tc><w:tcPr><w:tcW w:w="${wide}" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>${t}</w:t></w:r></w:p></w:tc>`).join('')}</w:tr></w:tbl><w:p/>`
+  make('table-a.docx', '', table(2000)); make('table-b.docx', '', table(4500))
+  const made = await readMade(dir, binary('plain.docx', 'right.docx', 'table-a.docx', 'table-b.docx'), out), sizes = made.map((m) => fs.readFileSync(path.join(out, m.pictures[0])))
+  assert.deepEqual(made.map((m) => m.pictures.length), [1, 1, 1, 1])
+  assert.notDeepEqual(sizes[0], sizes[1])
+  assert.notDeepEqual(sizes[2], sizes[3])
+})
+
+test('a Word page keeps its size, colour, border and cell spacing', mac, async () => {
+  const dir = folder(), out = folder(), W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"', side = (s) => `<w:${s} w:val="single" w:sz="48" w:space="24" w:color="FF0000"/>`
+  const make = (name, before, frame) => zipped(dir, name, {
+    '[Content_Types].xml': `<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+    '_rels/.rels': `<Relationships xmlns="${PACK}/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`,
+    'word/document.xml': `<w:document ${W}>${before}<w:body><w:p><w:r><w:t>Cakes</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>${frame}</w:sectPr></w:body></w:document>` })
+  make('plain.docx', '', ''); make('dressed.docx', '<w:background w:color="00FF00"/>', `<w:pgBorders w:offsetFrom="page">${['top', 'left', 'bottom', 'right'].map(side).join('')}</w:pgBorders>`)
+  const made = await readMade(dir, binary('dressed.docx', 'plain.docx'), out), png = (m) => path.join(out, m.pictures[0])
+  // The colour of one spot, in points from the top left, by cutting the picture down to it.
+  const spot = (m, x, y) => { const bmp = path.join(folder(), 'a.bmp'); execFileSync('/usr/bin/sips', ['-s', 'format', 'bmp', '-c', '1', '1', '--cropOffset', String(y * 2), String(x * 2), png(m), '--out', bmp], { stdio: 'ignore' }); const b = fs.readFileSync(bmp), at = b.readUInt32LE(10); return [b[at + 2], b[at + 1], b[at]].map((v) => (v > 200 ? 1 : v < 90 ? 0 : -1)).join('') }
+  for (const m of made) assert.deepEqual([16, 20].map((i) => fs.readFileSync(png(m)).readUInt32BE(i)), [1224, 1584]) // a whole Letter page
+  const [dressed, plain] = made[0].path === 'dressed.docx' ? made : made.toReversed()
+  assert.deepEqual([spot(dressed, 10, 400), spot(dressed, 27, 400), spot(plain, 10, 400), spot(plain, 27, 400)], ['010', '100', '111', '111'])
+})
+
+test('slides are drawn one at a time, all in order, and a long deck says some are missing', mac, async () => {
+  const dir = folder(), out = folder(), NAMES = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"', type = 'application/vnd.openxmlformats-officedocument.presentationml'
+  const rel = (id, kind, to) => `<Relationship Id="${id}" Type="${REL}/${kind}" Target="${to}"/>`, EMPTY = '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>'
+  const deck = (name, count) => zipped(dir, name, {
+    '[Content_Types].xml': `<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="${type}.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="${type}.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="${type}.slideLayout+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${Array.from({ length: count }, (_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="${type}.slide+xml"/>`).join('')}</Types>`,
+    '_rels/.rels': `<Relationships xmlns="${PACK}/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
+    'ppt/presentation.xml': `<p:presentation ${NAMES}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="m"/></p:sldMasterIdLst><p:sldIdLst>${Array.from({ length: count }, (_, i) => `<p:sldId id="${256 + i}" r:id="r${i + 1}"/>`).join('')}</p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`,
+    'ppt/_rels/presentation.xml.rels': `<Relationships xmlns="${PACK}/relationships">${Array.from({ length: count }, (_, i) => `<Relationship Id="r${i + 1}" Type="${REL}/slide" Target="slides/slide${i + 1}.xml"/>`).join('')}${rel('m', 'slideMaster', 'slideMasters/slideMaster1.xml')}</Relationships>`,
+    'ppt/slideMasters/slideMaster1.xml': `<p:sldMaster ${NAMES}>${EMPTY}<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="l"/></p:sldLayoutIdLst></p:sldMaster>`,
+    'ppt/slideMasters/_rels/slideMaster1.xml.rels': `<Relationships xmlns="${PACK}/relationships">${rel('l', 'slideLayout', '../slideLayouts/slideLayout1.xml')}${rel('t', 'theme', '../theme/theme1.xml')}</Relationships>`,
+    'ppt/slideLayouts/slideLayout1.xml': `<p:sldLayout ${NAMES}>${EMPTY}</p:sldLayout>`,
+    'ppt/slideLayouts/_rels/slideLayout1.xml.rels': `<Relationships xmlns="${PACK}/relationships">${rel('m', 'slideMaster', '../slideMasters/slideMaster1.xml')}</Relationships>`,
+    'ppt/theme/theme1.xml': `<a:theme ${NAMES} name="T"><a:themeElements><a:clrScheme name="T">${['dk1', 'lt1', 'dk2', 'lt2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink'].map((c) => `<a:${c}><a:srgbClr val="${c.startsWith('lt') ? 'FFFFFF' : '000000'}"/></a:${c}>`).join('')}</a:clrScheme><a:fontScheme name="T"><a:majorFont><a:latin typeface="Arial"/></a:majorFont><a:minorFont><a:latin typeface="Arial"/></a:minorFont></a:fontScheme><a:fmtScheme name="T"/></a:themeElements></a:theme>`,
+    ...Object.fromEntries(Array.from({ length: count }, (_, i) => [`ppt/slides/_rels/slide${i + 1}.xml.rels`, `<Relationships xmlns="${PACK}/relationships">${rel('l', 'slideLayout', '../slideLayouts/slideLayout1.xml')}</Relationships>`])),
+    ...Object.fromEntries(Array.from({ length: count }, (_, i) => [`ppt/slides/slide${i + 1}.xml`, `<p:sld ${NAMES}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="t"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="900000" y="900000"/><a:ext cx="6000000" cy="2000000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="8E2C48"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>Cake ${i + 1}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`])) })
+  deck('short.pptx', 3); deck('long.pptx', 14)
+  const by = Object.fromEntries((await readMade(dir, binary('short.pptx', 'long.pptx'), out)).map((m) => [m.path, m]))
+  const tall = (m) => m.pictures.reduce((sum, p) => sum + fs.readFileSync(path.join(out, p)).readUInt32BE(20), 0) / 2
+  assert.deepEqual([by['short.pptx'].all, by['long.pptx'].all], [true, false])
+  assert.deepEqual([tall(by['short.pptx']), tall(by['long.pptx'])], [3 * 550, 4 * 1600]) // nothing left out, and as much as fits
+  assert.match(fs.readFileSync(path.join(out, by['long.pptx'].words), 'utf8'), /Cake 14/) // its words are all there
 })
 
 test('documents a project already had are read too', mac, async () => {
