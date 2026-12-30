@@ -527,6 +527,37 @@ test('you can follow each agent live, with its running time', async () => {
   assert.equal((await fetch(`${t.url}/api/did/claude`)).status, 404)
 })
 
+test('a question is told apart from a build, by its words, the plan and what the agents do', async () => {
+  const t = await app(), during = async (request, ok) => { await t.post('build', { request }); const s = await t.until((x) => x.live && ok(x.live)); await t.post('cancel'); await t.post('fresh'); return s.live }
+  const going = (l) => l.steps.claude === 'Building'
+  assert.equal((await during('LATE-claude LATE-codex which colours suit a bakery?', going)).asks, true)
+  assert.equal((await during('Can you add a menu LATE-claude LATE-codex?', going)).asks, false)
+  await during('LATE-claude LATE-codex PLANASKS tell me what this does', (l) => l.asks)
+  await during('LATE-claude LATE-codex PLANBUILDS shouldn’t it say hello?', (l) => !l.asks)
+  await during('LATE-claude LATE-codex CHATTY what is this?', (l) => !l.asks) // one of them is writing a file
+})
+
+test('the characters run while they build, lie down without usage, and one ends on top', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const extra = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'extra-')), 'extra-agent.mjs'); fs.symlinkSync(fake, extra)
+  const t = await app({ EXTRA_BIN: extra }), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: code, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 150; i++) { const x = await on(code); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  try {
+    await t.post('who', { who: ['claude', 'codex', 'extra'] })
+    await browser.go(t.url)
+    await t.post('build', { request: 'a menu LATE-claude LATE-extra DRY-codex-2h' })
+    await until(`document.querySelectorAll('.track').length === 3 && !!document.querySelector('.body.down')`)
+    assert.deepEqual(await on(`[...document.querySelectorAll('.track')].map((x) => [x.style.getPropertyValue('--to'), x.querySelectorAll('.zed').length])`), [['0.25', 0], ['0.25', 1], ['0.25', 0]]) // it lies where it got to
+    fs.writeFileSync(path.join(t.home, 'go'), '')
+    assert.equal(await until(`document.querySelectorAll('.ending.top.now > span').length`), 2) // whoever has nothing to show isn't there
+    await t.post('fresh'); await t.post('who', { who: ['claude', 'codex'] })
+    fs.rmSync(path.join(t.home, 'go'))
+    await t.post('build', { request: 'QUESTION LATE-claude LATE-codex which colour?' })
+    assert.equal(await until(`/thinking/.test(document.querySelector('#t-live h2')?.textContent) && document.title`), 'Thinking… · Standout')
+    assert.equal(await on(`document.querySelectorAll('.track, .lane').length`), 0)
+  } finally { await browser.close() }
+})
+
 test('switching conversations while one is building', async () => {
   const t = await app()
   await t.build('first')

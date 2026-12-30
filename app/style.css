@@ -97,19 +97,39 @@ input { min-height: 44px; border: 1px solid var(--edge); border-radius: 10px; pa
 .cast > .still { animation: none; }
 @keyframes hop { 0%, 34%, 100% { translate: 0; animation-timing-function: cubic-bezier(.2, .7, .3, 1); } 14% { translate: 0 -6px; animation-timing-function: cubic-bezier(.6, 0, .8, .4); } 26% { translate: 0; } }
 @keyframes blink { 0%, 95%, 100% { scale: 1; } 97.5% { scale: 1 .1; } }
-.forward { position: relative; display: inline-block; width: 18px; height: 18px; } .forward > span { position: absolute; inset: 0; }
-.forward > span:not(:last-child) { animation: slip .9s cubic-bezier(.16, 1, .3, 1) var(--passed) both; }
-.forward > :last-child { animation: forward 1.1s cubic-bezier(.16, 1, .3, 1) var(--passed) both; }
-@keyframes slip { from { translate: var(--from); } to { translate: 0; scale: .4; opacity: 0; } }
-@keyframes forward { from { scale: .7; } 45% { scale: 1.5; } to { scale: 1; } }
-.stages { display: flex; gap: 4px; flex: 0 0 150px; } .stages i { flex: 1; height: 8px; border-radius: 99px; background: var(--shade); }
-.stages .done { background: var(--ink); } .stages .now { position: relative; overflow: hidden; }
-.stages .now::after { content: ''; position: absolute; inset: 0; border-radius: 99px; background: var(--ink); animation: fill 1.8s cubic-bezier(.4, 0, .2, 1) infinite; animation-delay: inherit; }
-@keyframes fill { 0% { transform: translateX(-100%); } 60%, 75% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } }
+.track { --move: .9s cubic-bezier(.4, 0, .2, 1) var(--moved) both; position: relative; flex: 0 1 240px; height: 34px; }
+.lane > :is(.time, .link) { min-width: 44px; text-align: right; } .track:last-child { margin-right: 120px; }
+.track::before, .track i { content: ''; position: absolute; left: 0; bottom: 4px; height: 3px; border-radius: 99px; background: var(--shade); } .track::before { right: 0; }
+.track i { width: calc(11px + (100% - 22px) * var(--to)); background: var(--ink); } .spot { position: absolute; bottom: 7px; left: calc((100% - 22px) * var(--to)); width: 22px; height: 22px; }
+.moving i { animation: fill var(--move); } .moving .spot { animation: along var(--move); }
+@keyframes fill { from { width: calc(11px + (100% - 22px) * var(--from)); } } @keyframes along { from { left: calc((100% - 22px) * var(--from)); } }
+.body { display: block; height: 22px; transform-origin: 50% 100%; } .jogs { animation: jog 1.4s infinite var(--jog); } .runs { animation: run .42s 2 var(--moved), jog 1.4s infinite calc(var(--moved) + .9s); } .runs.there { animation: run .42s 2 var(--moved); }
+@keyframes run { 0%, 100% { translate: 0; rotate: 9deg; scale: 1.06 .94; } 50% { translate: 0 -6px; rotate: 9deg; scale: .97 1.04; } }
+@keyframes jog { 0%, 15%, 30%, 45%, 100% { translate: 0; scale: 1; } 7.5%, 22.5%, 37.5% { translate: 0 -5px; scale: .97 1.04; } }
+.grey { filter: grayscale(1) opacity(.5); } .sits { scale: 1.12 .78; filter: grayscale(.6) opacity(.7); }
+.down { display: inline-flex; rotate: 90deg; filter: grayscale(.85) opacity(.55); } .body.down { display: block; transform-origin: 80% 100%; translate: 2px 1px; animation: faint 1s var(--fell) both; }
+@keyframes faint { 0% { rotate: 0deg; translate: 0; filter: none; } 20% { rotate: -12deg; } 40% { rotate: 9deg; } 58% { rotate: -6deg; filter: none; } 100% { rotate: 90deg; translate: 2px 1px; } }
+.wakes { transform-origin: 80% 100%; animation: wake .7s cubic-bezier(.3, 1.5, .5, 1) var(--woke) both, jog 1.4s infinite calc(var(--woke) + .8s); } @keyframes wake { from { rotate: 90deg; } 60% { rotate: -8deg; translate: 0 -9px; } to { rotate: 0deg; translate: 0; } }
+.ghost { position: absolute; left: 5px; bottom: 14px; color: var(--edge); opacity: 0; animation: ghost 2.4s calc(var(--fell) + .9s) ease-out both; } .ghost svg { display: block; } @keyframes ghost { 0% { opacity: 0; translate: 0 6px; } 25% { opacity: .9; } 100% { opacity: 0; translate: 6px -22px; } }
+.zed { position: absolute; left: 24px; bottom: 6px; font-size: 12px; line-height: 1; font-weight: 700; color: var(--soft); animation: zed 2.6s calc(var(--fell) + 3s) infinite backwards; } @keyframes zed { 0% { opacity: 0; translate: 0; } 30% { opacity: 1; } 100% { opacity: 0; translate: 6px -11px; } }
+.bout { display: grid; justify-items: center; gap: 4px; padding: 4px 0 6px; text-align: center; } .pit { position: relative; width: 122px; height: 88px; }
+.pit i { position: absolute; border-radius: 50%; background: var(--shade); animation: puff 1s infinite calc(var(--puff) - var(--late)); } @keyframes puff { 0%, 100% { scale: .84; } 50% { scale: 1.12; } }
+.pit > span { position: absolute; left: 50px; top: 34px; transform: translate(var(--x), -24px); animation: bout 5.2s linear infinite var(--bout); }
+@keyframes bout { 0%, 100% { transform: translate(0, 0) rotate(var(--turn)) translateX(24px) rotate(calc(-1 * var(--turn))); } 62% { transform: translate(0, 0) rotate(calc(var(--turn) + 1080deg)) translateX(24px) rotate(calc(-1 * var(--turn) - 1060deg)); }
+  69%, 93% { transform: translate(var(--x), -24px) rotate(calc(var(--turn) + 1080deg)) translateX(0) rotate(calc(-1 * var(--turn) - 1080deg)); } }
+.pit .eyes { animation: peek 5.2s infinite var(--bout); } @keyframes peek { 0%, 70%, 92%, 100% { translate: 0; } 75%, 80% { translate: -2px 0; } 85%, 90% { translate: 2px 0; } }
+.verdict { flex-wrap: nowrap; } .ending { position: relative; flex: none; display: flex; align-items: flex-end; } .ending > span { display: flex; transform-origin: 50% 100%; } .ending.tired { gap: 5px; } .ending.tired > span { scale: 1.04 .92; } .ending.calm { gap: 1px; }
+.ending.top { padding-top: 18px; gap: 2px; justify-content: center; } .ending.top > :first-child { position: absolute; top: 0; left: calc(50% - 10px); z-index: 1; }
+.ending.step { gap: 3px; } .ending.step > :first-child { scale: 1.2; margin-right: 5px; } .ending.step > :not(:first-child) { scale: .85; opacity: .55; }
+.now.top > :first-child { animation: land .75s cubic-bezier(.3, 1.4, .5, 1) var(--came) both; } @keyframes land { from { translate: 0 -34px; opacity: 0; } 55% { scale: 1.15; opacity: 1; } to { translate: 0; } }
+.now.top > :not(:first-child) { animation: squash .6s calc(var(--came) + .25s) both; } @keyframes squash { 40% { scale: 1.16 .72; } }
+.now.tired > span { animation: pant .55s 5 var(--came); } @keyframes pant { 50% { scale: .98 1.05; } }
+.now.calm > span { animation: settle .6s var(--came) both; } @keyframes settle { 40% { translate: 0 -6px; } }
+.now.step > :first-child { animation: ahead .7s cubic-bezier(.16, 1, .3, 1) var(--came) both; } @keyframes ahead { from { translate: 12px; scale: .85; } }
 .word { display: inline-block; } .word.fresh { animation: arrive .45s cubic-bezier(.16, 1, .3, 1); }
 @keyframes arrive { from { opacity: 0; transform: translateY(7px); } }
 .lane { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; border-top: 1px solid var(--line); padding-top: 14px; }
-.lane.out .face, .crew [aria-disabled] .box, .crew [aria-disabled] .face { opacity: .4; } .lane.out .who, .lane.out p, .crew [aria-disabled] b { color: var(--soft); } .crew [aria-disabled] { cursor: default; } .crew [aria-disabled]:hover { background: none; } .crew button:has(br) { padding-block: 7px; } .hush { border-top: 1px solid var(--line); padding-top: 14px; }
+.crew [aria-disabled] .box { opacity: .4; } .lane.out .who, .lane.out p, .crew [aria-disabled] b { color: var(--soft); } .crew [aria-disabled] { cursor: default; } .crew [aria-disabled]:hover { background: none; } .crew button:has(br) { padding-block: 7px; } .hush { border-top: 1px solid var(--line); padding-top: 14px; }
 .lane .who { flex: 0 0 110px; } .lane p { flex: 1 1 140px; }
 .split { display: flex; flex-wrap: wrap; gap: 28px; } .split > * { flex: 1 1 320px; min-width: 0; }
 .shot { display: block; width: 100%; aspect-ratio: 1280 / 900; object-fit: cover; object-position: top; border-radius: 8px; box-shadow: 0 6px 18px rgba(20, 24, 43, .18); }
@@ -167,13 +187,13 @@ span.where { position: relative; } .where .picker { max-width: 260px; background
 #notice { position: fixed; z-index: 6; bottom: 20px; left: 50%; transform: translateX(-50%); max-width: min(560px, calc(100vw - 32px)); width: max-content; }
 .on-chat #notice { bottom: 246px; } @media (min-width: 1000px) { .with-list #notice { margin-left: 150px; max-width: min(560px, calc(100vw - 332px)); } } /* under the page, not across the list */
 #notice:not(:empty) { background: var(--ink); color: #fff; border-radius: 12px; padding: 12px 18px; font-size: 15px; }
-@media (max-width: 720px) { .lane .who { flex: 1 1 100%; } .lane p { flex: 1 1 90px; } .stages { flex-basis: 74px; } .mat { padding: 10px; } .picker { gap: 6px; } .dock .row { flex-wrap: nowrap; } .lines { border-left: 0; border-top: 1px solid var(--line); } .files { max-height: 300px; } .card { padding: 18px; } .composer.card { padding-bottom: 10px; } .tools { margin-right: -8px; } .dock .composer { padding: 12px 14px 8px; } .dock .tools { margin-right: -6px; } .code { padding: 0; } }
+@media (max-width: 720px) { .lane .who { flex: 1 1 100%; } .lane p { flex: 1 1 90px; } .track { flex: 1 1 100%; order: 1; } .track:last-child { margin-right: 0; } .mat { padding: 10px; } .picker { gap: 6px; } .dock .row { flex-wrap: nowrap; } .lines { border-left: 0; border-top: 1px solid var(--line); } .files { max-height: 300px; } .card { padding: 18px; } .composer.card { padding-bottom: 10px; } .tools { margin-right: -8px; } .dock .composer { padding: 12px 14px 8px; } .dock .tools { margin-right: -6px; } .code { padding: 0; } }
 .time { font-variant-numeric: tabular-nums; font-size: 15px; color: var(--soft); }
 .feed { max-height: 280px; overflow: auto; padding: 12px 14px; background: var(--mist); border-radius: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 15px; line-height: 1.45; }
 .did { display: flex; gap: 12px; } .did .time { flex: 0 0 40px; font-size: 13px; line-height: 22px; }
 .did .out { margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; font: 13px/1.5 ui-monospace, 'SF Mono', Menlo, monospace; color: var(--soft); }
 .did p { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; } .did code { font-size: 13px; } .stage p { font-weight: 600; }
-@media (prefers-reduced-motion: reduce) { .dots i { animation: none; } .perch > span, .perch > .away, .perch .eyes { transition: none; animation: none; } .word.fresh, .cast > span, .cast .eyes, .forward > span { animation: none; } .forward > span:not(:last-child) { display: none; } .stages .now::after { animation: none; transform: translateX(-50%); } }
+@media (prefers-reduced-motion: reduce) { .dots i { animation: none; } .perch > span, .perch > .away, .perch .eyes { transition: none; animation: none; } .word.fresh, .cast > span, .cast .eyes, .track *, .pit *, .ending > span { animation: none !important; } .ghost { display: none; } }
 @media (max-width: 480px) { .sit .composer.card { padding: 16px 16px 8px; } .home .tools { margin-right: -8px; } .home .attach { margin-right: auto; } .goes { position: absolute; top: calc(100% + 8px); left: -10px; max-width: 100%; } .home .line { margin-top: 48px; } .tools { gap: 0; } .tools .picker > span + svg { display: none; } .tools .picker { padding: 0 8px; } .tools .main { margin-left: 6px; padding: 0 14px; } .dock .picker .faces { display: none; } .builds { position: static; } .crew { right: 8px; } }
 .asking { scroll-margin-bottom: 210px; border-top: 1px solid var(--line); padding-top: 14px; } .dock .asking { padding: 16px 18px; } .dock .asking .row { flex-wrap: wrap; }
 .tools .stop { flex: none; margin-left: 10px; padding: 0 14px; } .tools .stop + .main { margin-left: 8px; }
