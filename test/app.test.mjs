@@ -534,6 +534,7 @@ test('a question is told apart from a build, by its words, the plan and what the
   assert.equal((await during('Can you add a menu LATE-claude LATE-codex?', going)).asks, false)
   await during('LATE-claude LATE-codex PLANASKS tell me what this does', (l) => l.asks)
   await during('LATE-claude LATE-codex PLANBUILDS shouldn’t it say hello?', (l) => !l.asks)
+  await during('LATE-codex is this right?', (l) => l.asks); await during('LATE-codex is this right?', (l) => l.versions.claude && !l.asks) // it changed something after all
   await during('LATE-claude LATE-codex CHATTY what is this?', (l) => !l.asks) // one of them is writing a file
 })
 
