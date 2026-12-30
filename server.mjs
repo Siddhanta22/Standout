@@ -380,7 +380,7 @@ function deleteChat(id) {
   if (mine.some(stillRuns)) throw new Problem('This conversation is still building. Cancel it first.', 409)
   if (live?.chat === id) live = null
   for (const [key, p] of previews) if (mine.includes(p.run)) closePreview(key)
-  save({ applied: (settings.applied ?? []).filter((dir) => !mine.includes(path.basename(dir))), ...(settings.chat === id && { chat: null, ...unpick() }) })
+  save({ applied: (settings.applied ?? []).filter((dir) => !mine.includes(path.basename(dir))), ...(settings.chat === id && { chat: null, project: null, ...unpick() }) })
   for (const run of mine) { fs.rmSync(dirOf(run), { recursive: true, force: true }); cache.delete(run) }
 }
 
@@ -400,7 +400,7 @@ function state() {
   const common = { project, internet: project ? allowed(project) : null, level: settings.level, who: nextAgents(turns, here ?? paused?.job), chat: settings.chat, chats: listChats(runs), building: live?.child ? { chat: live.chat, request: live.request } : null }
   if (!turns.length && !here && !paused) {
     const last = applied().at(-1)
-    return { ...common, chat: null, screen: 'home', last: last ? { id: last.id, request: last.request, name: last.used, project: path.basename(last.project) } : null }
+    return { ...common, chat: null, screen: 'home', recent: recent(runs), started: project ? hasWork(project) : false, last: last ? { id: last.id, request: last.request, name: last.used, project: path.basename(last.project) } : null }
   }
   const undoable = applied(), { from, choose } = base(turns)
   return { ...common, screen: 'chat', from: from?.name ?? null, choose: choose ?? null, notAdded: notAdded(turns), turns: turns.map((t) => show(t, turns, undoable)),
@@ -410,12 +410,18 @@ function state() {
 
 // ---------- Projects ----------
 
+// Where you've built before, newest first, so going back takes one click.
+const recent = (runs) => [...new Set(runs.map((t) => t.project).reverse())].filter((p) => fs.existsSync(p)).slice(0, 5)
+  .map((p) => ({ folder: p, name: path.basename(p), where: path.dirname(p).replace(os.homedir(), '~') }))
+// Hidden files, such as Git's own, don't count.
+const hasWork = (folder) => { try { return fs.readdirSync(folder).some((f) => !f.startsWith('.')) } catch { return false } }
+
 const repoOf = (folder) => { const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: folder, encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : null }
 
 let choosing = null // one folder window at a time, even with two tabs open
 const ask = (command, args) => new Promise((resolve) => execFile(command, args, { timeout: 300_000 }, (error, out, err) => resolve({ error, err, answer: out.trim().replace(/(.)\/$/, '$1') })))
 async function openWindow() {
-  const start = settings.project && fs.existsSync(path.dirname(settings.project)) ? path.dirname(settings.project) : os.homedir()
+  const near = settings.project ?? recent(allRuns())[0]?.folder, start = near && fs.existsSync(path.dirname(near)) ? path.dirname(near) : os.homedir()
   for (const [command, args] of folderWindows(start)) {
     const { error, err, answer } = await ask(process.env.FOLDER_WINDOW || command, args)
     if (!error) return answer ? { folder: fromWindow(answer) } : {}
@@ -529,7 +535,7 @@ const actions = {
   stop: ({ name }) => { if (ALL.includes(name) && live?.child?.connected) live.child.send({ stop: name }) },
   finish: finishNow,
   cancel,
-  fresh: () => leave(null),
+  fresh: () => { leave(null); save({ project: null }) }, // each new request says where it goes
   reopen: ({ id }) => reopen(id),
   delete: ({ id }) => deleteChat(id),
   use: ({ run, name, force }) => use(run, name, force === true),

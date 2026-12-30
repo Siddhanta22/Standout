@@ -180,7 +180,10 @@ async function send() {
   if (busy()) return say(working() ? 'Wait for this one to finish, or cancel it.' : 'Another conversation is still building. Wait for it, or cancel it there.')
   if (goingOn() === null) return askPick()
   askToNotify()
-  if (!state.project && !await chooseProject()) return
+  if (!state.project) {
+    if (state.recent?.length) { next = send; ui.panel = 'places'; draw(); say('Choose a project first.'); return document.querySelector('.places button')?.focus() }
+    if (!await chooseProject()) return
+  }
   if (!askedInternet(send)) return
   draft = ''; attached = []
   if (await act('build', { request: text, files: toSend(files), change: ui.change ?? goingOn() })) { reset(); write(draft) } else write(text, files)
@@ -491,7 +494,7 @@ addEventListener('keydown', (e) => {
 // A click anywhere else closes an open panel, once that click has done its own job.
 addEventListener('click', (e) => {
   const open = ui.panel
-  if (!open || open === 'path' || e.target.closest?.('.panel, .picker, .changes, #pick-changes')) return
+  if (!open || open === 'path' || e.target.closest?.('.panel, .menu, .picker, .changes, #pick-changes')) return
   setTimeout(() => { if (ui.panel === open) { ui.panel = null; next = null; draw() } })
 })
 
@@ -510,33 +513,74 @@ function side() {
 
 // ---------- Ideas in the empty box ----------
 
-const IDEAS = ['Build a habit tracker I can use on my phone', 'Add dark mode to my site', 'Make a quiz game about world capitals', 'Fix the menu that won’t close on mobile', 'Turn my notes into a searchable page', 'Redesign the pricing page', 'Build a booking page from my notes']
+const IDEAS = ['Build a habit tracker I can use on my phone', 'Make a quiz game about world capitals', 'Turn my notes into a searchable page', 'Build a booking page for a hair salon', 'Make a recipe box I can search', 'Build a portfolio site for my photos']
 let hint = IDEAS[0]
-// Many tries, one that stands out. It moves on with each new idea.
-let spot = 9
-const place = (pick) => { pick?.style.setProperty('--x', spot % 6); pick?.style.setProperty('--y', Math.floor(spot / 6)); return pick }
-const field = () => h('.field', { 'aria-hidden': 'true' }, Array.from({ length: 18 }, () => h('i')), place(h('.pick', {}, svg(ICONS.tick, 30))))
 async function showIdeas() {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms))
   const still = matchMedia('(prefers-reduced-motion: reduce)')
   const show = (text) => { hint = text; const box = document.getElementById('ask'); if (box) box.placeholder = text }
   for (let i = 1; ; i++) {
     await wait(2500)
-    while (still.matches || draft || document.hidden || state?.screen !== 'home') await wait(500)
+    while (still.matches || draft || document.hidden || state?.screen !== 'home' || state.started) await wait(500)
     const idea = IDEAS[i % IDEAS.length]
-    spot = (spot + 7) % 18; place(document.querySelector('.pick'))
-    for (let n = 1; n <= idea.length && !draft && state?.screen === 'home'; n++) { show(idea.slice(0, n)); await wait(35) }
-    if (state?.screen === 'home') show(idea)
+    for (let n = 1; n <= idea.length && !draft && state?.screen === 'home' && !state.started; n++) { show(idea.slice(0, n)); await wait(35) }
+    if (state?.screen === 'home' && !state.started) show(idea)
   }
 }
 showIdeas()
 
 // ---------- Screens ----------
 
-// Where the work goes. It sits outside the box, because it isn't part of what you ask.
+// Your ticked agents sit on the box and read along as you type. The same characters stay on the page through every
+// redraw, so one you untick can drop behind the box.
+let perch, resting
+const seats = () => (perch ??= h('.perch', { 'aria-hidden': 'true' }, ALL.map((n) => h('span.away', { 'data-name': n }, face(n, 26)))))
+function seat() {
+  void perch.offsetWidth // start from where they were
+  ;[...perch.children].forEach((x, i) => { x.style.setProperty('--blink', `-${(Date.now() + i * 1700) % BLINK}ms`); x.classList.toggle('away', !state.who.includes(x.dataset.name)) })
+}
+// Where the cursor is on the page: the same text in a hidden copy of the box shows where it ends.
+function cursorAt(box) {
+  const s = getComputedStyle(box), copy = h('div', {}, box.value.slice(0, box.selectionEnd)), end = h('span', {}, '\u200b'), at = box.getBoundingClientRect()
+  copy.style.cssText = `position:absolute;visibility:hidden;top:0;left:0;white-space:pre-wrap;overflow-wrap:break-word;width:${box.clientWidth}px;font:${s.font};letter-spacing:${s.letterSpacing}`
+  copy.append(end); document.body.append(copy)
+  const x = at.left + end.offsetLeft, y = at.top + end.offsetTop + end.offsetHeight / 2 - box.scrollTop
+  copy.remove()
+  return [x, y]
+}
+function readAlong() {
+  const box = document.getElementById('ask')
+  if (!perch?.isConnected || !box || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const [x, y] = cursorAt(box)
+  for (const one of perch.children) {
+    const r = one.getBoundingClientRect(), dx = x - r.left - r.width / 2, dy = y - r.top - r.height / 2, far = Math.max(1, Math.hypot(dx, dy))
+    one.style.setProperty('--ex', `${(dx / far * 2.1).toFixed(2)}px`); one.style.setProperty('--ey', `${(dy / far * 2.3).toFixed(2)}px`)
+  }
+  clearTimeout(resting)
+  resting = setTimeout(() => { for (const one of perch.children) { one.style.removeProperty('--ex'); one.style.removeProperty('--ey') } }, 1600)
+}
+
+// Where the work goes.
+const projectName = () => state.project?.split('/').pop()
 function folder() {
-  const project = state.project?.split('/').pop()
-  return h('button.picker.place', { type: 'button', 'aria-label': project ? `Project: ${project}. Change project` : 'Choose a project', onclick: chooseProject }, svg(ICONS.folder), h('span', {}, project ?? 'Choose a project'), svg(ICONS.down, 16))
+  const project = projectName(), some = state.recent?.length > 0, open = ui.panel === 'places'
+  return h('span.goes', {},
+    h('button.picker.place', { type: 'button', id: 'pick-places', 'aria-label': project ? `Project: ${project}. Change project` : 'Choose a project', 'aria-expanded': some ? String(open) : null,
+      onclick: () => { if (!some) return chooseProject(); next = null; ui.panel = open ? null : 'places'; draw() } }, svg(ICONS.folder), h('span', {}, project ?? 'Choose a project'), svg(ICONS.down, 16)),
+    open && h('.menu.places', { role: 'group', 'aria-label': 'Recent projects' }, h('p.small.soft', {}, 'Recent projects'),
+      state.recent.map((p) => h('button', { type: 'button', 'aria-current': p.folder === state.project ? 'true' : null, onclick: () => goIn(p.folder) }, svg(ICONS.folder), h('span', {}, h('b', {}, p.name), h('span.small.soft', {}, p.where)), p.folder === state.project && svg(ICONS.tick, 16))),
+      h('button.other', { type: 'button', onclick: () => goIn() }, 'Choose another folder…')))
+}
+// If you were sending something when it asked, that goes on.
+async function goIn(folder) {
+  const then = next
+  next = null; ui.panel = null
+  if (!folder) { if (!await chooseProject()) return } else {
+    const r = await act('project', { folder })
+    if (!r) return
+    if (r.setUp) say(`Git was set up in ${r.chosen}.`)
+  }
+  if (then) then(); else focusAsk()
 }
 // The box you type in: large on the start page, at the bottom of a conversation.
 function composer(first) {
@@ -544,13 +588,14 @@ function composer(first) {
   return h('form.card.stack.composer', { onsubmit: (e) => { e.preventDefault(); send() } },
     !first && h('label.hidden', { for: 'ask' }, state.paused?.question ? state.paused.question.question : 'Ask for a change'),
     attachments(attached, (p) => h('button', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => write(draft, attached.filter((x) => x !== p)) }, svg(ICONS.cross, 14))),
-    h('textarea', { id: 'ask', placeholder: first ? hint : !state.paused?.question ? 'Ask for a change' : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
+    h('textarea', { id: 'ask', placeholder: first ? (state.started ? 'Describe a change, or paste an error' : hint) : !state.paused?.question ? 'Ask for a change' : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (first) readAlong(); if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
       onpaste: (e) => { const files = [...e.clipboardData.files]; if (files.length && !e.clipboardData.getData('text/plain')) { e.preventDefault(); addFiles(files) } }, // copied text can bring a picture of itself along
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!e.repeat) send() } } }),
     h('.tools', {},
       h('input', { id: 'files', type: 'file', multiple: true, hidden: true, onchange: (e) => addFiles([...e.target.files]) }),
       h('button.picker.attach', { type: 'button', id: 'add-files', 'aria-label': 'Add files', title: 'Add files', onclick: () => document.getElementById('files').click() }, svg(ICONS.clip, 20)),
-      picker('agents', faces(by), crew(by)),
+      first && folder(),
+      picker('agents', first ? null : faces(by), first && by.length > 1 ? `${by.length} agents` : crew(by)),
       picker('models', null, by.length > 1 ? LEVELS[state.level] : AGENTS[by[0]].models[state.level].name),
       h('button.main', { type: 'submit', disabled: busy() }, first ? 'Build it' : 'Send')))
 }
@@ -773,10 +818,10 @@ function goTo(run) {
 }
 
 const screens = {
-  home: () => h('.home', {}, h('.hero', {}, h('h1', { tabindex: '-1' }, h('label', { for: 'ask' }, 'What should we build?')), field()), composer(true),
-    h('.under', {}, folder(), state.who.length > 1 && h('p.small.soft', {}, `${list(state.who)} each give it their best. You get the one that stands out.`)),
+  home: () => [h('.home', {}, h('h1', { tabindex: '-1' }, h('label', { for: 'ask' }, state.started ? `What’s next for ${projectName()}?` : 'What should we build?')), h('.sit', {}, seats(), composer(true)),
+    h('p.small.soft.line', {}, state.who.length > 1 && 'Each agent gives it their best. You get the one that stands out.'),
     ui.panel && panels[ui.panel]?.(), elsewhere(),
-    state.last && h('.row.between', {}, h('p.small.soft.last', {}, `${NAMES[state.last.name]}’s version is in ${state.last.project}: “${state.last.request.slice(0, 90)}${state.last.request.length > 90 ? '…' : ''}”`), button('Undo it', () => undo(state.last.id)))),
+    state.last && h('.row.between', {}, h('p.small.soft.last', {}, `${NAMES[state.last.name]}’s version is in ${state.last.project}: “${state.last.request.slice(0, 90)}${state.last.request.length > 90 ? '…' : ''}”`), button('Undo it', () => undo(state.last.id)))), seat],
 
   chat() {
     const { live, paused } = state, parts = live && !live.error ? progress(live) : []

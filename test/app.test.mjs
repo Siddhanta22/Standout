@@ -33,6 +33,8 @@ async function app(env = {}) {
   let newest
   const seen = (x) => { newest = x.turns?.at(-1)?.id ?? x.last?.id ?? newest; return flat(x) }
   t.post = async (what, data = {}, headers = {}) => {
+    // A new request starts without a project, so this picks the usual one, as you would.
+    if (what === 'build' && !(await t.state()).project) await t.post('project', { folder: project })
     const r = await fetch(`${t.url}/api/${what}`, { method: 'POST', headers: { origin: t.url, 'content-type': 'application/json', ...headers }, body: JSON.stringify({ run: newest, ...data }) })
     const body = await r.json()
     return { status: r.status, ...body, ...(body.state && { state: seen(body.state) }) }
@@ -995,6 +997,52 @@ test('a second agent can try the same request, and then both are judged', async 
   assert.equal((await t.post('also')).status, 409)
   await t.post('use', { name: 'codex' })
   assert.equal(t.read('made.txt'), '<b>by codex</b>\n')
+})
+
+test('a new request starts without a project, and offers the ones you used before', async () => {
+  const t = await app()
+  let s = await t.state()
+  assert.deepEqual([s.project, s.started, s.recent], [t.project, true, []]) // it has a file in it
+  await t.build('first')
+  s = (await t.post('fresh')).state
+  assert.deepEqual([s.project, s.started, s.recent.map((p) => p.folder)], [null, false, [t.project]])
+  const empty = path.join(t.root, 'empty'); fs.mkdirSync(empty)
+  s = (await t.post('project', { folder: empty })).state
+  assert.deepEqual([s.project, s.started], [empty, false]) // Git's own folder doesn't count as work
+  await t.build('second')
+  assert.deepEqual((await t.post('fresh')).state.recent.map((p) => p.name), ['empty', 'project'])
+  await t.post('reopen', { id: (await t.state()).chats[0].id })
+  assert.equal((await t.post('delete', { id: (await t.state()).chat })).state.project, null)
+  await t.build('third'); await t.post('fresh')
+  fs.rmSync(empty, { recursive: true })
+  assert.deepEqual((await t.state()).recent.map((p) => p.name), ['project']) // a folder that is gone isn't offered
+})
+
+test('the first screen fits the project, asks where to build, and the characters read along', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  const type = (text) => on(`const box = document.getElementById('ask'); box.focus(); box.value = ${JSON.stringify(text)}; box.setSelectionRange(${text.length}, ${text.length}); box.dispatchEvent(new Event('input'))`)
+  const look = (name) => on(`return Number.parseFloat(document.querySelector('.perch [data-name=${name}]').style.getPropertyValue('--ex'))`)
+  try {
+    await t.post('internet', { allow: false })
+    await browser.go(t.url)
+    assert.equal(await until(`document.querySelector('h1')?.textContent`), 'What’s next for project?')
+    assert.equal(await on(`return document.getElementById('ask').placeholder`), 'Describe a change, or paste an error')
+    await t.build('first'); await t.post('fresh')
+    await until(`document.querySelector('h1')?.textContent === 'What should we build?'`)
+    assert.deepEqual(await on(`return [...document.querySelectorAll('.perch > :not(.away)')].map((x) => x.dataset.name)`), ['claude', 'codex'])
+    await type('a')
+    const start = await look('claude')
+    await type('a much longer line of words that goes on')
+    assert.ok(start < 0 && await look('claude') > start) // the cursor moved to the right, so they look further right
+    await type('do it')
+    await on(`document.getElementById('ask').form.requestSubmit()`)
+    assert.match(await until(`document.querySelector('.places')?.textContent`), /project.*Choose another folder…/)
+    await on(`document.querySelector('.places button').click()`)
+    await t.until((s) => s.screen === 'chat' && !s.live) // picking it sends what you had typed
+    assert.equal((await t.state()).request, 'do it')
+  } finally { await browser.close() }
 })
 
 test('any folder from the folder window works, and Git is set up when it has none', async () => {
