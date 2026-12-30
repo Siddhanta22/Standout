@@ -550,7 +550,7 @@ async function fitIn(id, name, tries = 0) {
   const theirs = changedBy(t, look.conflicts), place = path.join(dirOf(id), `fit-${Date.now()}`), full = readJson(path.join(dirOf(id), 'result.json')).results[name]
   fs.mkdirSync(place)
   fs.writeFileSync(path.join(place, 'turn.json'), JSON.stringify({ fit: true, of: dirOf(id), name, version: copy, project: t.project, request: inFull(t), theirs: theirs.map((x) => x.request), checks: full.checks, crash: t.results[name].crash,
-    who: [name, ...ALL.filter((n) => n !== name)].filter((n, i, all) => !isOut(n) || all.every(isOut)), level: readJson(path.join(dirOf(id), 'turn.json'), {}).level ?? settings.level, internet: allowed(t.project) === true }))
+    who: [name, ...agentsOf(t.ticked ?? t.who).filter((n) => n !== name)].filter((n, i, all) => !isOut(n) || all.every(isOut)), level: readJson(path.join(dirOf(id), 'turn.json'), {}).level ?? settings.level, internet: allowed(t.project) === true }))
   const child = fork(path.join(HERE, 'both.mjs'), ['--run', place], { silent: true, env: { ...process.env, BOTH_RUNS: RUNS, STANDOUT_PORT: String(server.address().port) } })
   const f = { child, place, id: path.basename(place), run: id, name, with: theirs.map((x) => x.name), asks: null, asked: false, error: null, names: [], steps: {}, doing: {}, started: {}, ended: {}, did: {} }
   fits.set(t.chat, f)
