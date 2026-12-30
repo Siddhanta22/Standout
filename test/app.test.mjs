@@ -598,6 +598,25 @@ test('a conversation gets a short name, and yours wins', async () => {
   assert.equal((await t.state()).chats[0].name, null)
 })
 
+test('opening the name and leaving it as it was saves nothing', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true }), on = async (code) => (await browser.send('Runtime.evaluate', { expression: code, returnByValue: true })).result.value
+  const nap = (ms) => new Promise((r) => setTimeout(r, ms))
+  try {
+    await t.build(`a menu ${'with a long wish list '.repeat(6)}`)
+    const id = (await t.state()).chat, name = async () => (await t.state()).chats[0].name
+    await browser.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, mobile: false, deviceScaleFactor: 1 }) // wide enough for the list
+    await browser.go(t.url)
+    for (let i = 0; i < 100 && !await on(`!!document.getElementById('rename-${id}')`); i++) await nap(100)
+    await on(`document.getElementById('rename-${id}').click()`)
+    assert.equal(await on(`document.getElementById('new-name').value.length`), 60)
+    await on(`document.querySelector('#main h2').click()`); await nap(500)
+    assert.deepEqual([await on(`!!document.getElementById('new-name')`), await name()], [false, null])
+    await on(`document.getElementById('rename-${id}').click()`); await on(`document.execCommand('insertText', false, 'Menu')`)
+    await on(`document.querySelector('#main h2').click()`); await nap(500)
+    assert.equal(await name(), 'Menu')
+  } finally { await browser.close() }
+})
+
 test('the list only moves when you send something, and says what you haven’t opened', async () => {
   const t = await app()
   await t.build('older')

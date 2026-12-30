@@ -640,11 +640,11 @@ async function look(text) {
   try { const { found } = await post('search', { text }); if (mine === looking) { ui.found = found; draw() } } catch (e) { say(whatWent(e)) }
 }
 async function saveName() {
-  const { id, text } = ui.renaming ?? {}
+  const { id, text, was } = ui.renaming ?? {}
   if (!id) return
   ui.renaming = null
   const old = chatList().find((x) => x.id === id)
-  if (!old || text.trim() === called(old)) return draw()
+  if (!old || text === was) return draw() // opened and left as it was
   if (text.trim()) old.name = text.trim()
   acted++; draw()
   try { const r = await post('rename', { id, name: text }); acted++; if (r.state.chat === state.chat) { state = r.state; draw() } } catch (e) { say(whatWent(e)) }
@@ -660,7 +660,7 @@ function chatLine(x) {
     h('input', { id: 'new-name', 'aria-label': 'Name', value: ui.renaming.text, maxlength: '60', autocomplete: 'off', oninput: (e) => { ui.renaming.text = e.target.value } }))
   return [h('button.chat', { type: 'button', id: `chat-${x.id}`, title: [x.name && x.request.slice(0, 200), `${when} · ${about(x)}`].filter(Boolean).join('\n'), 'aria-current': x.id === state.chat ? 'true' : null, onclick: () => reopen(x.id) },
       h('span.ask', {}, name), ui.found?.[x.id] && h('span.small.soft.ask', {}, ui.found[x.id])), sign(x),
-    state.chats && h('.acts', {}, h('button', { type: 'button', id: `rename-${x.id}`, title: 'Rename', 'aria-label': `Rename “${name.slice(0, 60)}”`, onclick: () => { ui.renaming = { id: x.id, text: called(x).slice(0, 60) }; ui.deleting = null; draw(); document.getElementById('new-name')?.select() } }, svg(ICONS.pencil, 16)),
+    state.chats && h('.acts', {}, h('button', { type: 'button', id: `rename-${x.id}`, title: 'Rename', 'aria-label': `Rename “${name.slice(0, 60)}”`, onclick: () => { const was = called(x).slice(0, 60); ui.renaming = { id: x.id, text: was, was }; ui.deleting = null; draw(); document.getElementById('new-name')?.select() } }, svg(ICONS.pencil, 16)),
       !x.building && h('button.bin', { type: 'button', id: `delete-${x.id}`, title: 'Delete', 'aria-label': `Delete “${name.slice(0, 60)}”`, onclick: () => { ui.deleting = x.id; ui.renaming = null; draw(); document.getElementById('confirm-delete')?.focus() } }, svg(ICONS.bin, 16)))]
 }
 function side() {
