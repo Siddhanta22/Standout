@@ -71,7 +71,15 @@ const CAST = {
 const UNKNOWN = ['#545b74', '<path d="M2 19v-7a10 10 0 0 1 20 0v7a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z"/>', 12]
 const face = (n, size = 18) => { const [colour, body, eyes, look = '#fff'] = CAST[n] ?? UNKNOWN; return h('span.face', { 'aria-hidden': 'true' }, svg(`<g fill="${colour}" stroke="none">${body}</g><g class="eyes" fill="${look}" stroke="none"><ellipse cx="8.7" cy="${eyes}" rx="1.7" ry="2.5"/><ellipse cx="15.3" cy="${eyes}" rx="1.7" ry="2.5"/></g>`, size)) }
 const who = (n, text) => h('span.who', {}, face(n), text)
-const asked = (x) => [!x.added && attachments(sentWith(x)), h('p.asked', { tabindex: '0', 'aria-label': 'Your request' }, x.added ? `Have ${NAMES[x.added]} try it too` : x.request), !x.added && x.asked && [h('p.said', {}, x.asked.question), h('p.asked', {}, x.asked.answer)]]
+const asked = (x) => [!x.added && attachments(sentWith(x)), h('p.asked', { tabindex: '0', id: `asked-${x.id}`, 'aria-label': 'Your request' }, x.added ? `Have ${NAMES[x.added]} try it too` : x.request), !x.added && x.asked && [h('p.said', {}, x.asked.question), h('p.asked', {}, x.asked.answer)], !x.added && sentBar(x)]
+// Shown when you point at a message you sent, or tap it.
+const sentAt = (at) => { const d = new Date(at), today = d.toDateString() === new Date().toDateString(); return d.toLocaleString('en-GB', { ...(!today && { day: 'numeric', month: 'short' }), hour: '2-digit', minute: '2-digit' }) }
+const sentBar = (x) => h('.bar', {}, h('span.small', {}, sentAt(x.at)),
+  h('button.icon', { type: 'button', id: `copy-${x.id}`, 'aria-label': 'Copy this message', title: 'Copy', onclick: () => copyText(inFull(x)) }, svg(ICONS.copy, 17)),
+  !state.paused?.question && h('button.icon', { type: 'button', id: `reuse-${x.id}`, 'aria-label': 'Use this message again', title: 'Use again', onclick: () => useAgain(x) }, svg(ICONS.again, 17)))
+async function copyText(text) { try { await navigator.clipboard.writeText(text); say('Copied.') } catch { say('That couldn’t be copied. Select it and copy it yourself.') } }
+// Back into the box with its files, after anything you've already typed.
+const useAgain = (x) => write([draft, inFull(x)].filter((y) => y.trim()).join('\n'), [...attached, ...sentWith(x)].slice(0, MOST))
 const toggle = (list, id) => { ui[list] = ui[list].includes(id) ? ui[list].filter((x) => x !== id) : [...ui[list], id]; draw() }
 
 let acted = 0 // counts clicks, so an older status reply can't undo a newer screen
@@ -132,6 +140,9 @@ const sentWith = (x) => (x.files ?? []).map((file) => ({ name: file, src: `/api/
 const inFull = (x) => (x.asked ? `${x.request}\n\n${x.asked.answer}` : x.request) // to send or edit it again without being asked again
 const toSend = (list) => list.map(({ name, data, run, file }) => (run ? { run, file } : { name, data }))
 const readFile = (f, how) => new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ok(null); r[how](f) })
+// A long paste, such as an error, becomes a file, so there's room to say what's wrong.
+const PASTED = 'Pasted text.txt', isLong = (text) => text.length > 4000 || text.trim().split('\n').length > 25
+const fileLabel = (p) => (/^Pasted text( \(\d+\))?\.txt$/.test(p.name) ? [p.name.slice(0, -4), p.lines && h('span.soft', {}, ` ${p.lines.toLocaleString('en-US')} ${p.lines === 1 ? 'line' : 'lines'}`)] : p.name)
 async function addFiles(files) {
   const chat = state.chat, added = []
   let problem
@@ -140,7 +151,7 @@ async function addFiles(files) {
     const answer = bytes === null ? { problem: `${f.name} couldn’t be read. Folders can’t be added.` } : bytes.length > LARGEST ? { problem: 'Each file can be up to 10 MB.' } : check(f.name, new Uint8Array(bytes))
     if (answer.problem) { problem ??= answer.problem; continue }
     const type = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf' }[answer.kind] ?? 'text/plain;charset=utf-8' // so opening one shows it, and never runs it
-    added.push({ name: f.name, picture: type.startsWith('image/'), src: URL.createObjectURL(new Blob([bytes], { type })), data: (await readFile(f, 'readAsDataURL')).split(',')[1] ?? '' })
+    added.push({ name: f.name, lines: f.name === PASTED && new TextDecoder().decode(bytes).trim().split('\n').length, picture: type.startsWith('image/'), src: URL.createObjectURL(new Blob([bytes], { type })), data: (await readFile(f, 'readAsDataURL')).split(',')[1] ?? '' })
   }
   if (state.chat !== chat) return // you've moved to another conversation meanwhile
   if (attached.length + added.length > MOST) problem = `You can add up to ${MOST} files.`
@@ -149,7 +160,7 @@ async function addFiles(files) {
 }
 const attachments = (list, extra) => list.length > 0 && h('.thumbs', {}, list.map((p) => {
   const picture = p.picture ?? isPicture(p.name)
-  return h(`.thumb${picture ? '' : '.file'}`, {}, h('a', { href: p.src, target: '_blank', rel: 'noopener', title: p.name, 'aria-label': `Open ${p.name}` }, picture ? h('img', { src: p.src, alt: '' }) : [svg(ICONS.file), h('span', {}, p.name)]), extra?.(p))
+  return h(`.thumb${picture ? '' : '.file'}`, {}, h('a', { href: p.src, target: '_blank', rel: 'noopener', title: p.name, 'aria-label': `Open ${p.name}` }, picture ? h('img', { src: p.src, alt: '' }) : [svg(ICONS.file), h('span', {}, fileLabel(p))]), extra?.(p))
 }))
 // Dropping one anywhere on the page adds it. Without this, the browser would leave the page to show it.
 const carries = (e) => [...e.dataTransfer?.types ?? []].includes('Files')
@@ -180,10 +191,7 @@ async function send() {
   if (busy()) return say('Another conversation is still building. Wait for it, or stop it there.')
   if (goingOn() === null) return askPick()
   askToNotify()
-  if (!state.project) {
-    if (state.recent?.length) { next = send; ui.panel = 'places'; draw(); say('Choose a project first.'); return document.querySelector('.places button')?.focus() }
-    if (!await chooseProject()) return
-  }
+  if (!state.project && !state.startNew) { next = send; ui.panel = 'places'; draw(); say('Where should this go?'); return document.querySelector('.places button')?.focus() }
   if (!askedInternet(send)) return
   draft = ''; attached = []
   if (await act('build', { request: text, files: toSend(files), change: ui.change ?? goingOn() })) { reset(); write(draft) } else write(text, files)
@@ -588,13 +596,21 @@ function readAlong() {
 // Where the work goes.
 const projectName = () => state.project?.split('/').pop()
 function folder() {
-  const project = projectName(), some = state.recent?.length > 0, open = ui.panel === 'places'
+  const project = state.startNew ? 'New project' : projectName(), some = state.recent?.length > 0, open = ui.panel === 'places'
   return h('span.goes', {},
-    h('button.picker.place', { type: 'button', id: 'pick-places', 'aria-label': project ? `Project: ${project}. Change project` : 'Choose a project', 'aria-expanded': some ? String(open) : null,
-      onclick: () => { if (!some) return chooseProject(); next = null; ui.panel = open ? null : 'places'; draw() } }, svg(ICONS.folder), h('span', {}, project ?? 'Choose a project'), svg(ICONS.down, 16)),
-    open && h('.menu.places', { role: 'group', 'aria-label': 'Recent projects' }, h('p.small.soft', {}, 'Recent projects'),
-      state.recent.map((p) => h('button', { type: 'button', 'aria-current': p.folder === state.project ? 'true' : null, onclick: () => goIn(p.folder) }, svg(ICONS.folder), h('span', {}, h('b', {}, p.name), h('span.small.soft', {}, p.where)), p.folder === state.project && svg(ICONS.tick, 16))),
-      h('button.other', { type: 'button', onclick: () => goIn() }, 'Choose another folder…')))
+    h('button.picker.place', { type: 'button', id: 'pick-places', 'aria-label': project ? `Project: ${project}. Change project` : 'Choose a project', 'aria-expanded': String(open),
+      onclick: () => { next = null; ui.panel = open ? null : 'places'; draw() } }, svg(ICONS.folder), h('span', {}, project ?? 'Choose a project'), svg(ICONS.down, 16)),
+    open && h('.menu.places', { role: 'group', 'aria-label': 'Project' },
+      h('button', { type: 'button', id: 'start-new', 'aria-current': state.startNew ? 'true' : null, onclick: startNew }, svg(ICONS.plus), h('span', {}, h('b', {}, 'Start something new'), h('span.small.soft', {}, 'We’ll make a folder for it')), state.startNew && svg(ICONS.tick, 16)),
+      some && h('p.small.soft.recent', {}, 'Recent projects'),
+      some && state.recent.map((p) => h('button', { type: 'button', 'aria-current': p.folder === state.project ? 'true' : null, onclick: () => goIn(p.folder) }, svg(ICONS.folder), h('span', {}, h('b', {}, p.name), h('span.small.soft', {}, p.where)), p.folder === state.project && svg(ICONS.tick, 16))),
+      h('button.other', { type: 'button', onclick: () => goIn() }, some ? 'Choose another folder…' : 'Choose a folder…')))
+}
+async function startNew() {
+  const then = next
+  next = null; ui.panel = null
+  if (!await act('startnew')) return
+  if (then) then(); else focusAsk()
 }
 // If you were sending something when it asked, that goes on.
 async function goIn(folder) {
@@ -624,7 +640,7 @@ function composer(first) {
     !first && h('label.hidden', { for: 'ask' }, state.paused?.question ? state.paused.question.question : 'What’s next?'),
     attachments(attached, (p) => h('button', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => write(draft, attached.filter((x) => x !== p)) }, svg(ICONS.cross, 14))),
     h('textarea', { id: 'ask', placeholder: first ? (state.started ? 'Describe a change, or paste an error' : hint) : !state.paused?.question ? 'What’s next?' : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (working()) document.getElementById('send').hidden = !draft.trim() && !attached.length; if (first) readAlong(); if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
-      onpaste: (e) => { const files = [...e.clipboardData.files]; if (files.length && !e.clipboardData.getData('text/plain')) { e.preventDefault(); addFiles(files) } }, // copied text can bring a picture of itself along
+      onpaste: (e) => { const files = [...e.clipboardData.files]; const text = e.clipboardData.getData('text/plain'); if (files.length && !text) { e.preventDefault(); addFiles(files) } else if (isLong(text) && attached.length < MOST) { e.preventDefault(); addFiles([new File([text], PASTED, { type: 'text/plain' })]) } }, // copied text can bring a picture of itself along
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!e.repeat) send() } } }),
     h('.tools', {},
       h('input', { id: 'files', type: 'file', multiple: true, hidden: true, onchange: (e) => addFiles([...e.target.files]) }),
@@ -904,6 +920,10 @@ const ICONS = {
   stop: '<rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor"/>',
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4"/><path d="m13 7 4 4"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+  again: '<path d="M4 10h11a5 5 0 0 1 0 10h-3"/><path d="m8 6-4 4 4 4"/>',
+  code: '<path d="m8 7-5 5 5 5M16 7l5 5-5 5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
   clip: '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7l-8.500 8.500a1.700 1.700 0 0 1-2.400-2.400L14.500 7"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
@@ -919,9 +939,14 @@ const ICONS = {
 // A button that opens a panel under the request box.
 const faces = (names) => h('span.faces', { 'aria-hidden': 'true' }, names.map((n) => face(n)))
 
+function where() {
+  const open = ui.panel === 'project', name = projectName(), show = (how) => { closePanel(); act('show', { how }) }
+  return h('span.where', {}, h('button.picker', { type: 'button', id: 'pick-project', 'aria-label': `Project: ${name}`, 'aria-expanded': String(open), onclick: () => { ui.panel = open ? null : 'project'; next = null; draw() } }, h('span', {}, name), svg(ICONS.down, 16)),
+    open && h('.menu', { role: 'group', 'aria-label': name }, h('button', { type: 'button', id: 'show-finder', onclick: () => show('finder') }, svg(ICONS.folder), 'Show in Finder'), h('button', { type: 'button', id: 'show-editor', onclick: () => show('editor') }, svg(ICONS.code), 'Open in VS Code')))
+}
 function top() {
   return [h('.row', {}, chatList().length > 0 && h('button.icon', { type: 'button', id: 'list', title: 'Conversations', 'aria-expanded': String(listShown()), 'aria-controls': 'side', onclick: toggleList }, svg(ICONS.list), h('span', {}, 'Conversations')), h('.logo', {}, svg(ICONS.mark, 26), 'Standout')),
-    h('.row', {}, state.screen === 'chat' && h('span.small.where', {}, state.project?.split('/').pop()),
+    h('.row', {}, state.screen === 'chat' && state.project && where(),
     state.screen === 'chat' && button('New request', fresh))].filter(Boolean)
 }
 

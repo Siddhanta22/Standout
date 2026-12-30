@@ -8,7 +8,7 @@ It runs on your own computer, in your browser. This is an early prototype.
 
 ## How it works
 
-1. Choose a project folder and describe what you want. You can add up to 5 files, such as pictures, PDFs, text, CSV or code. If your first request in an empty folder is very vague, Standout asks one short question, which you can skip.
+1. Choose a project folder, or **Start something new** to get one made for you in `~/Standout`, and describe what you want. You can add up to 5 files, such as pictures, PDFs, text, CSV or code. If your first request in an empty folder is very vague, Standout asks one short question, which you can skip.
 2. Each agent builds it in its own copy of your project, including changes you haven't committed.
 3. Each finished version is started in a spare copy and tried in a hidden browser: what you asked for is done with made-up details, the same list for every version. Your project's own tests run too, in whatever language it uses. While this happens, a version can't reach your databases or anything else already running on your computer. If it needs Postgres and you have it installed, it gets an empty database of its own, deleted right after. If it needs anything else, you see "not checked" instead of a failure. Tests are skipped when every version only changed styles, pictures or documents.
 4. A version that fails something another one does can't win. The agents then judge what's left, without being told who made which.

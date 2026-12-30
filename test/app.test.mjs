@@ -23,7 +23,7 @@ async function app(env = {}) {
   fs.mkdirSync(project); fs.writeFileSync(path.join(project, 'readme.txt'), 'line one\nmine\n'); execFileSync('git', ['init', '-q'], { cwd: project })
   const t = { root, project, home, window, read: (f) => { try { return fs.readFileSync(path.join(project, f), 'utf8') } catch { return null } } }
   t.start = async () => {
-    const child = spawn(process.execPath, [path.join(import.meta.dirname, '../server.mjs')], { env: { ...process.env, PORT: '0', BOTH_RUNS: runs, HOME: home, FOLDER_WINDOW: window, TERMINAL_WINDOW: path.join(root, 'terminal'), CLAUDE_BIN: fake, CODEX_BIN: fake, ...env }, stdio: ['ignore', 'pipe', 'inherit'] })
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, '../server.mjs')], { env: { ...process.env, PORT: '0', BOTH_RUNS: runs, HOME: home, FOLDER_WINDOW: window, TERMINAL_WINDOW: path.join(root, 'terminal'), OPEN_WINDOW: path.join(root, 'open'), CLAUDE_BIN: fake, CODEX_BIN: fake, ...env }, stdio: ['ignore', 'pipe', 'inherit'] })
     servers.push(child); t.child = child
     t.url = await new Promise((ok) => child.stdout.on('data', (d) => { const m = /http:\S+/.exec(d); if (m) ok(m[0]) }))
   }
@@ -1038,10 +1038,22 @@ test('the first screen fits the project, asks where to build, and the characters
     assert.ok(start < 0 && await look('claude') > start) // the cursor moved to the right, so they look further right
     await type('do it')
     await on(`document.getElementById('ask').form.requestSubmit()`)
-    assert.match(await until(`document.querySelector('.places')?.textContent`), /project.*Choose another folder…/)
-    await on(`document.querySelector('.places button').click()`)
+    assert.match(await until(`document.querySelector('.places')?.textContent`), /Start something new.*project.*Choose another folder…/)
+    await on(`document.querySelectorAll('.places button')[1].click()`)
     await t.until((s) => s.screen === 'chat' && !s.live) // picking it sends what you had typed
     assert.equal((await t.state()).request, 'do it')
+    // Something new: it asks about packages first, then makes the folder and builds.
+    await t.post('fresh')
+    await until(`document.querySelector('h1')?.textContent === 'What should we build?'`)
+    await type('a tiny shop')
+    await on(`document.getElementById('ask').form.requestSubmit()`)
+    await until(`document.getElementById('start-new')`)
+    await on(`document.getElementById('start-new').click()`)
+    await until(`document.getElementById('packages-no')`)
+    assert.equal(await on(`return document.getElementById('pick-places').textContent`), 'New project')
+    await on(`document.getElementById('packages-no').click()`)
+    await t.until((s) => s.screen === 'chat' && !s.live)
+    assert.equal(path.basename((await t.state()).project), 'tiny-shop')
   } finally { await browser.close() }
 })
 
@@ -1202,6 +1214,111 @@ test('Up next in the chat: add, edit, remove, stop, and pick a version', { skip:
     await until(`!document.getElementById('up-next')`)
     const s = await t.until((x) => !x.live && x.turns?.length === 2)
     assert.deepEqual([s.turns[1].request, s.next], ['make it green\nand a map', null])
+  } finally { await browser.close() }
+})
+
+test('something new gets its own folder, named after the request, and only once you build', async () => {
+  const t = await app(), made = () => { try { return fs.readdirSync(path.join(t.home, 'Standout')).sort() } catch { return null } }
+  const begin = async (request) => (await fetch(`${t.url}/api/build`, { method: 'POST', headers: { origin: t.url, 'content-type': 'application/json' }, body: JSON.stringify({ request }) })).json()
+  await t.post('fresh')
+  assert.match((await begin('hello')).error, /Choose a project/)
+  let s = (await t.post('startnew')).state
+  assert.deepEqual([s.startNew, s.project, s.internet], [true, null, null])
+  s = (await t.post('internet', { allow: false })).state // asked before there's a folder
+  assert.deepEqual([s.internet, made()], [false, null])
+  assert.match((await begin('   ')).error, /Type what you want/)
+  assert.equal(made(), null)
+  s = (await begin('A quiz game about the world’s capitals!')).state
+  assert.deepEqual([made(), path.basename(s.project), s.internet, s.startNew], [['quiz-game-worlds-capitals'], 'quiz-game-worlds-capitals', false, false])
+  s = await t.until((x) => !x.live)
+  assert.equal(s.outcome.kind, 'best')
+  await t.post('use', { name: 'claude' })
+  assert.ok(fs.existsSync(path.join(t.home, 'Standout', 'quiz-game-worlds-capitals', 'made.txt')))
+  // The same words again get a folder of their own, and odd ones still work.
+  for (const [request, folder] of [['a quiz game about the worlds capitals', 'quiz-game-worlds-capitals-2'], ['../../ ???', 'new-project'], ['Un café à Paris', 'un-café-à-paris']]) {
+    await t.post('fresh'); await t.post('startnew')
+    s = (await begin(request)).state
+    assert.equal(path.basename(s.project).normalize('NFC'), folder)
+    assert.equal(path.basename(path.dirname(s.project)), 'Standout')
+    await t.post('cancel')
+  }
+  // If it can't start, no folder is left behind.
+  await t.post('fresh'); await t.post('startnew')
+  const before = made()
+  const bad = await fetch(`${t.url}/api/build`, { method: 'POST', headers: { origin: t.url, 'content-type': 'application/json' }, body: JSON.stringify({ request: 'broken file', files: [{ name: 'x.zip', data: Buffer.from('PK\u0003\u0004').toString('base64') }] }) })
+  assert.equal(bad.status, 400)
+  s = await t.state()
+  assert.deepEqual([made(), s.startNew, s.project], [before, true, null])
+})
+
+test('a long paste becomes a file, and a short one stays in the box', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  // True when the page took it over, so the box didn't get it as words.
+  const paste = (code) => on(`const d = new DataTransfer(); d.setData('text/plain', ${code}); return !document.getElementById('ask').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }))`)
+  try {
+    await t.post('internet', { allow: false })
+    await browser.go(t.url)
+    await until(`document.getElementById('ask')`)
+    assert.equal(await paste(`'one\\ntwo'`), false)
+    assert.equal(await paste(`Array.from({ length: 120 }, (_, i) => 'error ' + i).join('\\n')`), true)
+    assert.equal(await until(`document.querySelector('.composer .thumb a')?.textContent`), 'Pasted text 120 lines')
+    assert.equal(await paste(`'x'.repeat(5000)`), true)
+    await until(`document.querySelectorAll('.composer .thumb').length === 2`)
+    await on(`const box = document.getElementById('ask'); box.value = 'fix this'; box.dispatchEvent(new Event('input')); document.getElementById('send').click()`)
+    const s = await t.until((x) => x.screen === 'chat' && !x.live)
+    assert.deepEqual([s.request, s.files], ['fix this', ['Pasted text.txt', 'Pasted text (2).txt']])
+    assert.match(await (await fetch(`${t.url}/api/file/${s.id}/Pasted%20text.txt`)).text(), /^error 0\nerror 1\n/)
+    assert.equal(await until(`document.querySelector('.turn .thumb a')?.textContent`), 'Pasted text')
+  } finally { await browser.close() }
+})
+
+test('a message you sent can be copied or used again, with its files', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(async () => { ${code} })()`, returnByValue: true, awaitPromise: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  try {
+    await t.post('internet', { allow: false })
+    await t.post('build', { request: 'make it green', files: [{ name: 'a.txt', data: Buffer.from('one').toString('base64') }] })
+    const { id } = await t.until((s) => !s.live)
+    await browser.go(t.url)
+    await until(`document.getElementById('reuse-${id}')`)
+    await browser.send('Emulation.setFocusEmulationEnabled', { enabled: true })
+    assert.equal(await on(`return getComputedStyle(document.querySelector('.bar')).opacity`), '0')
+    await on(`document.getElementById('asked-${id}').focus()`) // as a tap does
+    assert.equal(await on(`return getComputedStyle(document.querySelector('.bar')).opacity`), '1')
+    assert.match(await on(`return document.querySelector('.bar span').textContent`), /^\d\d:\d\d$/)
+    await on(`navigator.clipboard.writeText = async (x) => { window.copied = x }; document.getElementById('copy-${id}').click()`)
+    assert.equal(await until(`window.copied`), 'make it green')
+    await on(`const box = document.getElementById('ask'); box.value = 'and please'; box.dispatchEvent(new Event('input')); document.getElementById('reuse-${id}').click()`)
+    assert.deepEqual(await on(`return [document.getElementById('ask').value, document.querySelector('.composer .thumb a').textContent]`), ['and please\nmake it green', 'a.txt'])
+    await on(`document.getElementById('send').click()`)
+    const s = await t.until((x) => !x.live && x.turns?.length === 2)
+    assert.deepEqual([s.request, s.files], ['and please\nmake it green', ['a.txt']])
+  } finally { await browser.close() }
+})
+
+test('the project name opens your real project in Finder or VS Code', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true }), opened = path.join(t.root, 'opened')
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  const asked = async () => { for (let i = 0; i < 50 && !fs.existsSync(opened); i++) await new Promise((r) => setTimeout(r, 100)); const x = fs.readFileSync(opened, 'utf8').trim(); fs.rmSync(opened); return x }
+  fs.writeFileSync(path.join(t.root, 'open'), `#!/bin/sh\necho "$@" > '${opened}.part' && mv '${opened}.part' '${opened}'\n`, { mode: 0o755 }) // stands in for macOS opening things
+  try {
+    await t.build('first')
+    await browser.go(t.url)
+    for (const [id, wanted] of [['show-finder', t.project], ['show-editor', `-a Visual Studio Code ${t.project}`]]) {
+      await until(`document.getElementById('pick-project')`)
+      await on(`document.getElementById('pick-project').click()`)
+      await until(`document.getElementById('${id}')`)
+      await on(`document.getElementById('${id}').click()`)
+      assert.equal(await asked(), wanted)
+      assert.equal(await on(`return document.querySelector('.where .menu')`), null)
+    }
+    assert.equal((await t.post('show', { how: 'other' })).status, 404)
+    fs.renameSync(t.project, `${t.project}-moved`)
+    assert.match((await t.post('show', { how: 'finder' })).error, /moved or was deleted/)
   } finally { await browser.close() }
 })
 

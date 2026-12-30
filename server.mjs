@@ -148,6 +148,7 @@ function build(request, who, change, files = [], later) {
   if (typeof request !== 'string' || !request.trim()) throw new Problem('Type what you want first.')
   const chat = later?.chat ?? settings.chat, turns = turnsOf(chat)
   const cut = pausedIn(chat, turns), project = turns.at(-1)?.project ?? cut?.job.project ?? settings.project
+  if (!project && settings.startNew && !later) return buildNew(request, who, files)
   if (!project) throw new Problem('Choose a project folder first.')
   const { from, choose } = change ? chosen(turns, change) : base(turns)
   if (choose) throw new Problem('Choose which version should change first.')
@@ -158,6 +159,22 @@ function build(request, who, change, files = [], later) {
   start({ ...(later && { chat, level: later.level }), request: request.trim(), project, change, files: seen, mayAsk: !turns.length && !seen.length && mightBeVague(request), who: change?.fix ? [change.name] : ticked, ticked, from, memory: remember(turns.filter((t) => !t.outcome.stopped && !t.outcome.unavailable), from),
     on: from ? turns.find((t) => t.id === from.run).on : turns.filter((t) => t.used).map((t) => t.id) })
   if (cut) fs.writeFileSync(path.join(dirOf(cut.id), 'turn.json'), JSON.stringify({ ...cut.job, replaced: true })) // you moved on from it
+}
+
+// The first request of something new. If it can't start, the folder made for it goes again.
+function buildNew(request, who, files) {
+  const { startNew } = settings, folder = newFolder(request)
+  try {
+    setProject(folder)
+    if (typeof startNew.internet === 'boolean') save({ internet: { ...settings.internet, [settings.project]: startNew.internet } })
+    build(request, who, undefined, files)
+  } catch (e) {
+    const { [settings.project]: _, ...internet } = settings.internet ?? {}
+    if (settings.project && path.basename(settings.project) === path.basename(folder)) save({ internet })
+    fs.rmSync(folder, { recursive: true, force: true })
+    save({ project: null, startNew })
+    throw e
+  }
 }
 
 // New ones from the page, or { run, file } for ones that came with an earlier request.
@@ -445,7 +462,7 @@ const version = (id, n, copy, { diff, shot, note, ...v }) => ({ ...v, note: read
 function show(t, turns, undoable) {
   const user = turns.find((x) => cameWith(x, turns).some((y) => y.run === t.id))
   const versions = Object.fromEntries(Object.entries(t.results).map(([n, v]) => [n, { ...version(t.id, n, t.copies[n], v), points: t.points[n] }]))
-  return { id: t.id, request: t.request, files: t.files, asked: t.asked, added: t.added, versions, outcome: t.outcome, used: t.used, undone: t.undone, cameWith: cameWith(t, turns), inProject: t.used ?? (user ? cameWith(user, turns).find((y) => y.run === t.id).name : null), skipped: t.skipped,
+  return { id: t.id, at: t.at, request: t.request, files: t.files, asked: t.asked, added: t.added, versions, outcome: t.outcome, used: t.used, undone: t.undone, cameWith: cameWith(t, turns), inProject: t.used ?? (user ? cameWith(user, turns).find((y) => y.run === t.id).name : null), skipped: t.skipped,
     canUndo: !!t.used && canUndo(t, undoable), needs: t.used && canUndo(t, undoable) ? needs(t) : [], continued: turns.find((x) => x.from?.run === t.id)?.from.name ?? null, compared: turns.find((x) => x.also === t.id)?.added ?? null, includes: !!t.from, lost: !t.used && lostBase(t, turns) }
 }
 
@@ -453,15 +470,16 @@ function state() {
   const runs = allRuns(), here = live?.chat === settings.chat ? live : null, turns = runs.filter((t) => t.chat === settings.chat && t.id !== here?.recheck)
   const paused = here ? null : pausedIn(settings.chat, turns)
   const project = turns.at(-1)?.project ?? here?.project ?? paused?.job.project ?? settings.project
-  const common = { project, internet: project ? allowed(project) : null, level: settings.level, who: nextAgents(turns, here ?? paused?.job), chat: settings.chat, chats: listChats(runs), building: live?.child ? { chat: live.chat, request: live.request } : null }
+  const startNew = !project && !!settings.startNew
+  const common = { project, startNew, internet: project ? allowed(project) : startNew ? settings.startNew.internet ?? null : null, level: settings.level, who: nextAgents(turns, here ?? paused?.job), chat: settings.chat, chats: listChats(runs), building: live?.child ? { chat: live.chat, request: live.request } : null }
   if (!turns.length && !here && !paused) {
     const last = applied().at(-1)
     return { ...common, chat: null, screen: 'home', recent: recent(runs), started: project ? hasWork(project) : false, last: last ? { id: last.id, request: last.request, name: last.used, project: path.basename(last.project) } : null }
   }
   const undoable = applied(), { from, choose } = base(turns), next = upNext(settings.chat)
   return { ...common, screen: 'chat', from: from?.name ?? null, choose: choose ?? null, next: next && { request: next.request, files: next.files }, notAdded: notAdded(turns), turns: turns.map((t) => show(t, turns, undoable)),
-    paused: paused && { id: paused.id, request: paused.job.request, files: paused.job.files ?? [], asked: paused.job.asked ?? null, question: paused.question, added: paused.job.added ?? null, names: paused.names, kept: paused.kept, lost: paused.lost },
-    live: here && { id: here.id, versions: Object.fromEntries(here.names.filter(early).map((n) => [n, version(here.id, n, here.ready[n].copy, brief(here.ready[n].result))])), whys: here.whys, installing: here.installing, recheck: !!here.recheck, closed: here.closed, request: here.request, files: here.files, asked: here.asked, change: here.change, added: here.added, names: here.names, steps: here.steps, judging: here.judging, error: here.error, started: here.started, ended: here.ended, judgingSince: here.judgingSince } }
+    paused: paused && { id: paused.id, at: startedAt(paused.id), request: paused.job.request, files: paused.job.files ?? [], asked: paused.job.asked ?? null, question: paused.question, added: paused.job.added ?? null, names: paused.names, kept: paused.kept, lost: paused.lost },
+    live: here && { id: here.id, at: startedAt(here.id), versions: Object.fromEntries(here.names.filter(early).map((n) => [n, version(here.id, n, here.ready[n].copy, brief(here.ready[n].result))])), whys: here.whys, installing: here.installing, recheck: !!here.recheck, closed: here.closed, request: here.request, files: here.files, asked: here.asked, change: here.change, added: here.added, names: here.names, steps: here.steps, judging: here.judging, error: here.error, started: here.started, ended: here.ended, judgingSince: here.judgingSince } }
 }
 
 // ---------- Projects ----------
@@ -487,6 +505,25 @@ async function openWindow() {
 }
 const chooseFolder = () => (choosing ??= openWindow().finally(() => { choosing = null }))
 
+// Something new gets a folder of its own, named after what you asked for. Nothing is made until you press Build it.
+const PLAIN = new Set('a an the and or of for to in on at with about from by as my me i we our us you your it its is are be that this which who can could will would should want need like please make build create design write add use using some new simple small'.split(' '))
+function folderName(request) {
+  const words = request.normalize('NFC').toLowerCase().replace(/['’]/g, '').match(/[\p{L}\p{M}\p{N}]+/gu) ?? [], main = words.filter((w) => !PLAIN.has(w))
+  let name = ''
+  for (const w of (main.length ? main : words).slice(0, 4)) if (!name || name.length + w.length < 40) name += (name && '-') + w.slice(0, 40)
+  return name || 'new-project'
+}
+function newFolder(request) {
+  let all = path.join(os.homedir(), 'Standout')
+  if (fs.existsSync(path.join(all, '.git'))) all += ' projects' // someone keeps this app's own code there
+  const name = folderName(request)
+  fs.mkdirSync(all, { recursive: true })
+  for (let i = 1; ; i++) {
+    const folder = path.join(all, i === 1 ? name : `${name}-${i}`)
+    try { fs.mkdirSync(folder); return folder } catch (e) { if (e.code !== 'EEXIST') throw new Problem('A folder couldn’t be made for this. Choose one instead.') }
+  }
+}
+
 // Any folder will do: if it has no Git history of its own, it gets one. Files in it aren't touched.
 function setProject(chosen) {
   const full = path.resolve(chosen.trim().replace(/^~(?=\/|$)/, os.homedir()))
@@ -500,7 +537,7 @@ function setProject(chosen) {
     spawnSync('git', ['init', '-q'], { cwd: folder })
     if (repoOf(folder) !== folder) throw new Problem(`Git couldn’t be set up in ${name}. Check that Git is installed and that you can change files in that folder.`)
   }
-  save({ project: folder })
+  save({ project: folder, startNew: null })
   return { chosen: name, setUp }
 }
 
@@ -559,6 +596,15 @@ const openEditor = (id, name) => new Promise((resolve, reject) => {
   execFile(...editor(folder), (e) => (e ? reject(new Problem('VS Code didn’t open. Is it installed?')) : resolve({})))
 })
 
+// Your real project, whatever versions there are of it.
+const showProject = (how) => new Promise((resolve, reject) => {
+  const { project } = state()
+  if (!project || !fs.existsSync(project)) throw new Problem('The project folder has moved or was deleted.')
+  if (!['finder', 'editor'].includes(how)) throw new Problem('Not found.', 404)
+  const [command, args] = how === 'editor' ? editor(project) : ['open', [project]]
+  execFile(process.env.OPEN_WINDOW || command, args, (e) => (e ? reject(new Problem(how === 'editor' ? 'VS Code didn’t open. Is it installed?' : 'Finder didn’t open. Try again.')) : resolve({})))
+})
+
 // Opens Terminal with the agent's own sign-in running. You sign in there yourself; Standout never sees it.
 const signIn = (name) => new Promise((resolve, reject) => {
   if (!ALL.includes(name)) throw new Problem('Unknown agent.')
@@ -579,7 +625,8 @@ const actions = {
   level: ({ level }) => { if (!['best', 'fast'].includes(level)) throw new Problem('Unknown level.'); save({ level }) },
   internet: ({ allow }) => {
     const { project } = state()
-    if (!project || typeof allow !== 'boolean') throw new Problem('Choose a project first.')
+    if ((!project && !settings.startNew) || typeof allow !== 'boolean') throw new Problem('Choose a project first.')
+    if (!project) return save({ startNew: { internet: allow } })
     save({ internet: { ...settings.internet, [project]: allow } })
   },
   who: ({ who }) => save({ who: choice(who) }),
@@ -594,13 +641,15 @@ const actions = {
   stop: ({ name }) => { if (ALL.includes(name) && live?.child?.connected) live.child.send({ stop: name }) },
   finish: finishNow,
   cancel,
-  fresh: () => { leave(null); save({ project: null }) }, // each new request says where it goes
+  startnew: () => { if (state().screen === 'home') save({ project: null, startNew: {} }) },
+  fresh: () => { leave(null); save({ project: null, startNew: null }) }, // each new request says where it goes
   reopen: ({ id }) => reopen(id),
   delete: ({ id }) => deleteChat(id),
   use: ({ run, name, force }) => use(run, name, force === true),
   undo: ({ run, force }) => takeBack(run, force === true),
   open: ({ run, name }) => openVersion(run, name),
   install: ({ run }) => install(run),
+  show: ({ how }) => showProject(how),
   signin: ({ name }) => signIn(name),
   editor: ({ run, name }) => openEditor(run, name),
 }
