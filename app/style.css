@@ -202,3 +202,4 @@ button:has(> svg:first-child):not(.picker, .icon, .bin) { display: inline-flex; 
 .written { gap: 12px; } .written > * { overflow-wrap: anywhere; } .written li.in { margin-left: 22px; } .written code { font-size: 14px; background: var(--mist); border-radius: 5px; padding: 1px 6px; }
 .written pre, .wide { overflow-x: auto; } .written pre { padding: 12px 14px; border-radius: 10px; background: var(--mist); font: 13.5px/1.6 ui-monospace, 'SF Mono', Menlo, monospace; overflow-wrap: normal; }
 .wide table { border-collapse: collapse; } .wide th, .wide td { padding: 8px 14px 8px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: normal; }
+.worth { padding: 12px 14px; border-radius: 10px; background: var(--mist); }

@@ -16,7 +16,7 @@ It runs on your own computer, in your browser. This is an early prototype.
 6. Under **Go on with**, every version sits side by side: open one to try it, or see what changed, in words and in code. Your next message goes on from the one that's picked, which is the one that stands out unless you pick another. When it's a close call, you pick.
 7. Above the message box you see how many changes aren't in your project yet. **Add to my project** puts them all in. You then see what's needed to get started, such as the command that runs it.
 
-You can also just ask something, such as "Should I save the orders in a file, or do I need a database?" Nothing in your project changes. The agents check each other's answers against your code, and you read the best one in full, with the gist of the others below it.
+You can also just ask something, such as "Should I save the orders in a file, or do I need a database?" Nothing in your project changes. The agents check each other's answers against your code, and you read the best one in full. Below it are the gist of the others and, only when it matters, what the best one got wrong or left out.
 
 You can send your next message while the agents still build. It waits in the chat as **Up next**, where you can change or remove it, and goes out by itself when one version stands out.
 

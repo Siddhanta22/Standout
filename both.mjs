@@ -572,10 +572,10 @@ async function advise(judges, bins, request, results, before, o, verdicts, copie
       fs.mkdirSync(own)
       const to = answerIn(own, o.answers ? saidSchema(called) : adviceSchema), r = await start('judge', name, bins[name], { dir: fs.realpathSync(dir), pictures, ...to }, { cwd: dir, input: prompt, limit: ADVICE_TIME_LIMIT, agent: 'judges' })
       try {
-        const answer = how(name).read(r, to.answerFile), text = readAdvice(answer.advice, called, winner ? [winner] : o.answers ? [] : Object.keys(o.for))
+        const answer = how(name).read(r, to.answerFile), text = readAdvice(answer.advice, called, o.answers ? [] : winner ? [winner] : Object.keys(o.for))
         if (!o.answers && text) return { advice: text }
-        const says = o.answers && text && readSays(answer.says, called)
-        if (says) return { advice: text, says }
+        const says = o.answers && (text || winner) && readSays(answer.says, called)
+        if (says) return { advice: text && !/\{\w+\}/.test(text) ? text : null, says }
       } catch {} // then another one writes it
     }
   } catch (e) { console.log(`  (no advice: ${e.message})`) } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }) }

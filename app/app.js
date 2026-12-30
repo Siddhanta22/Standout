@@ -818,7 +818,7 @@ function reply(t, latest) {
   if (o.answers) {
     const n = o.winner, others = rest(n), more = names.length > 2 ? 'They all' : 'Both'
     const card = (...content) => h('.card.stack', {}, content, others.map((x) => saysToo(t, x, o.kind === 'equal' ? 'says the same' : 'says')), missing)
-    if (o.kind === 'best') return card(heading(marked(o.judges === 1 ? 'Recommended' : `${NAMES[n]}’s stands out`)), o.advice ? advice(o.advice) : reasons(o.reasons), says(t, n))
+    if (o.kind === 'best') return card(heading(marked(o.judges === 1 ? `Recommended: ${NAMES[n]}` : `${NAMES[n]}’s stands out`)), inWords(t, n), o.advice && h('p.worth', {}, h('b', {}, 'Worth knowing: '), inline(o.advice)))
     if (o.kind === 'equal') return card(heading('They agree'), says(t, n))
     if (o.kind === 'near') return card(heading('A close call'), o.advice ? advice(o.advice) : h('p', {}, `${more} have a point. Read them and go with the one that suits you.`))
     return card(heading('Here’s what they said'))

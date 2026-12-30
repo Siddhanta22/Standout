@@ -38,7 +38,7 @@ if (page) { // the tester: it asks the running version whose it is, and the requ
   if (says(`WORDLESS-${me}`)) process.exit(1)
   fs.writeFileSync(`${process.env.HOME}/said-prompt`, prompt)
   const all = [...prompt.matchAll(/<reply_(\w+)>\n(\w*)/g)], best = /^(\w+)'s reply was chosen/m.exec(prompt)?.[1]
-  const answer = { advice: best ? `${best} saw what matters. ${all.filter(([, n]) => n !== best).map(([, n]) => `${n} missed it.`).join(' ')}` : 'It depends on you.', says: Object.fromEntries(all.map(([, n, colour]) => [n, `Paint it ${colour}.`])) }
+  const answer = { advice: !best ? 'It depends on you.' : says('MISSED') ? 'Paint needs a **dry** day.' : '', says: Object.fromEntries(all.map(([, n, colour]) => [n, `Paint it ${colour}.`])) }
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
   else console.log(JSON.stringify({ structured_output: answer }))
 } else if (prompt.includes('<answer_A>')) { // judges what was said when nobody changed anything
