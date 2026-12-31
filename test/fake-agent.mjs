@@ -24,6 +24,16 @@ if (prompt === '/usage') {
   const worked = says(`FAILS-${whose}`) || (says(`FLAKY-${whose}`) && me === 'claude') ? 'no' : 'yes'
   fs.writeFileSync(job.picture, 'after trying it')
   fs.writeFileSync(job.out, JSON.stringify(Object.fromEntries([...prompt.matchAll(/^(\d)\. /gm)].map((m) => [m[1], { worked, saw: `${me} saw it` }]))))
+} else if (prompt.includes('These lines mention it')) { // what a website or a package is for
+  const answer = { why: 'It gets the weather from there.', part: 'PDF receipts' }
+  if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
+  else console.log(JSON.stringify({ structured_output: answer }))
+} else if (prompt.includes('in it can’t stay')) { // it brought a package you shouldn't have
+  fs.appendFileSync(`${process.env.HOME}/swapped`, `${me}: ${prompt.includes('Take them out, together') ? 'without' : 'another'}\n`)
+  if (!says('KEEPS') || prompt.includes('Take them out, together')) {
+    for (const f of ['package.json', 'node_modules']) fs.rmSync(f, { recursive: true, force: true })
+    fs.writeFileSync('package.json', JSON.stringify({ dependencies: { good: '1.0.0' } })); fs.mkdirSync('node_modules/good', { recursive: true }); fs.writeFileSync('node_modules/good/package.json', JSON.stringify({ name: 'good', version: '1.0.0' }))
+  }
 } else if (prompt.includes('Save a copy they can read')) { // only when the test wants one
   if (fs.existsSync(`${process.env.HOME}/copies`)) { fs.mkdirSync('both-readable'); fs.writeFileSync('both-readable/poster.pages.txt', `A poster by ${me}`) }
   fs.writeFileSync('extra.txt', 'must never reach the version')
@@ -173,5 +183,11 @@ if (prompt === '/usage') {
     fs.mkdirSync('tiny', { recursive: true }); fs.writeFileSync('tiny/package.json', JSON.stringify({ name: 'tiny', version: '1.0.0' }))
     fs.writeFileSync('package.json', JSON.stringify({ scripts: { start: 'node server.js' }, dependencies: { tiny: 'file:./tiny' } }))
   }
-  if (says('PAGE')) fs.writeFileSync('index.html', `<h1>by ${me}</h1>`)
+  if (says('LISTS-evil')) { // with a lock file, so nobody has to look it up
+    fs.writeFileSync('package.json', JSON.stringify({ name: 'x', version: '1.0.0', dependencies: { evil: '1.0.0' } }))
+    fs.writeFileSync('package-lock.json', JSON.stringify({ name: 'x', version: '1.0.0', lockfileVersion: 3, packages: { '': { name: 'x', version: '1.0.0', dependencies: { evil: '1.0.0' } }, 'node_modules/evil': { version: '1.0.0', resolved: 'https://registry.npmjs.org/evil/-/evil-1.0.0.tgz' } } }))
+  }
+  if (says('PAGE')) fs.writeFileSync('index.html', `<h1>by ${me}</h1>${says('WEATHER') ? '<script>fetch("https://api.weather.example/today").catch(() => {})</script>' : ''}`)
+  const adds = new RegExp(`ADDS-(?:${me}|all)-(\\w+)`).exec(request)?.[1] // a package it installed itself
+  if (adds) { fs.writeFileSync('package.json', JSON.stringify({ dependencies: { [adds]: '1.0.0' } })); fs.mkdirSync(`node_modules/${adds}`, { recursive: true }); fs.writeFileSync(`node_modules/${adds}/package.json`, JSON.stringify({ name: adds, version: '1.0.0' })) }
 }

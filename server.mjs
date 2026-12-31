@@ -14,6 +14,7 @@ import { base, cameWith, inFull, lostBase, notAdded, readNote, remember } from '
 import { contenders, decide, points } from './outcome.mjs'
 import { alongside, changedFiles, clashIn, fileDiff, hasKeys, hash, unchanged, undo, useVersion, wentIn } from './files.mjs'
 import { SIDES } from './telling.mjs'
+import { openGate } from './gate.mjs'
 import { CantOpen, PORT_TAKEN, TYPES, canStart, installer, isPage, newPackages, openCopy } from './open.mjs'
 import { awake } from './awake.mjs'
 import { readUsage } from './usage.mjs'
@@ -22,7 +23,9 @@ import { BODY_LIMIT, readFiles, saveFiles } from './attached.mjs'
 import { mightBeVague, soundsAsked } from './asking.mjs'
 import { isPicture } from './app/kinds.js'
 import { canOpen, spareCopy } from './reading.mjs'
-import { editor, findAgent, folderWindows, fromWindow, holdsHome, missing, signInScript, tooWide } from './system.mjs'
+import { cleanEnv, editor, findAgent, folderWindows, fromWindow, holdsHome, missing, sandboxed, signInScript, tooWide } from './system.mjs'
+import { newlyListed, idOf, packagesIn, problems, stillToCome, workOut } from './guard.mjs'
+import { caches } from './testing.mjs'
 
 const HERE = import.meta.dirname
 const RUNS = process.env.BOTH_RUNS || path.join(HERE, 'runs')
@@ -62,7 +65,7 @@ const dirOf = (id) => path.join(RUNS, id)
 // What the page needs to know about one version.
 // What a version said when it couldn't start, for the agent that has to fix it.
 const crashOf = (v) => { const t = v.tried?.find((x) => x.what === 'It opens' && x.worked === 'no'); return t && t.saw.replace(/^It couldn’t start\.\s*/, '') }
-const brief = (v) => ({ failed: v.failed, missed: v.missed, out: !!v.out, back: v.back ?? null, crash: crashOf(v), unavailable: !!v.unavailable, diff: !!v.diff, note: v.said ?? v.note, start: v.start, model: v.model, minutes: v.minutes, files: v.files, packages: v.packages ?? null, build: v.checks.build, test: v.checks.test, testWhy: v.checks.testWhy, buildWhy: v.checks.buildWhy, file: v.file ?? null, made: v.made ?? [], shot: v.file ? (v.file.picture ? 'file' : null) : v.shots?.length ? (v.shots.some((f) => f.endsWith('-used.png')) ? 'used' : 'desktop') : null, tried: v.tried ?? [] })
+const brief = (v) => ({ failed: v.failed, missed: v.missed, out: !!v.out, back: v.back ?? null, crash: crashOf(v), unavailable: !!v.unavailable, diff: !!v.diff, note: v.said ?? v.note, start: v.start, model: v.model, minutes: v.minutes, files: v.files, packages: v.packages ?? null, added: v.guard?.added ?? [], left: v.guard?.left ?? [], build: v.checks.build, test: v.checks.test, testWhy: v.checks.testWhy, buildWhy: v.checks.buildWhy, file: v.file ?? null, made: v.made ?? [], shot: v.file ? (v.file.picture ? 'file' : null) : v.shots?.length ? (v.shots.some((f) => f.endsWith('-used.png')) ? 'used' : 'desktop') : null, tried: v.tried ?? [] })
 
 // A finished request never changes, so the big file is read once. What was used or undone is read every time.
 const cache = new Map()
@@ -130,8 +133,12 @@ function pausedIn(chat, turns = turnsOf(chat)) {
   }
   return null
 }
-// Your answer for this project: true, false, or null when you haven't been asked yet.
-const allowed = (project) => settings.internet?.[project] ?? null
+// Packages are installed unless you said not to, back when that was a question. Either way only through a gate (see gate.mjs).
+const allowed = (project) => settings.internet?.[project] ?? true
+const sitesFor = (project) => settings.sites?.[project] ?? []
+// Your answers for a project: websites it may use, ones it may not, and packages you want even though they're new.
+const answers = (project) => ({ internet: allowed(project), sites: sitesFor(project), quiet: settings.quiet?.[project] ?? [], fine: settings.fine?.[project] ?? [] })
+const noteFor = (what, project, more) => save({ [what]: { ...settings[what], [project]: [...new Set([...(settings[what]?.[project] ?? []), ...more])] } })
 // Each conversation builds one thing at a time, and others don't have to wait for it.
 // With a project, it's also about that folder: nothing may change in it while it's being copied for a build.
 const idle = (chat, project) => {
@@ -296,12 +303,28 @@ function also(id, name) {
 
 // Installs what the finished versions were waiting for, then checks and compares them. Nothing is built again.
 function compare(id) {
+  const t = held(id, (o) => o.packages)
+  save({ internet: { ...settings.internet, [t.project]: true } })
+  recheck(t)
+}
+// Your answer about a website or a package: 'yes' or 'no', 'another', 'without' or 'anyway'. Then it goes on from there.
+function decideOn(id, say) {
+  const t = held(id, (o) => o.ask), { ask } = t.outcome
+  if (ask.kind === 'sites' && say === 'yes') noteFor('sites', t.project, ask.sites)
+  else if (ask.kind === 'sites' && say === 'no') noteFor('quiet', t.project, ask.sites)
+  else if (ask.kind === 'package' && say === 'anyway' && ask.wrong.why !== 'harmful') noteFor('fine', t.project, [`${ask.wrong.system}:${ask.wrong.name}@${ask.wrong.version}`])
+  else if (ask.kind !== 'package' || !['another', 'without'].includes(say)) throw new Problem('Choose one of the answers.')
+  recheck(t, { asIs: say === 'no', swap: ['another', 'without'].includes(say) ? say : undefined })
+}
+function held(id, isIt) {
   idle(view().chat)
   const t = findRun(id)
-  if (t.chat !== view().chat || turnsOf(t.chat).at(-1).id !== id || t.used || !t.outcome.packages) throw new Problem('That isn’t possible for this request any more.', 409)
-  const old = readJson(path.join(dirOf(id), 'turn.json'), {})
-  save({ internet: { ...settings.internet, [t.project]: true } })
-  start({ request: t.request, asked: t.asked, notes: t.notes, project: t.project, files: sameAs(id, t.files), change: old.change, others: old.others, who: Object.keys(t.results), ticked: old.ticked, from: t.from, recheck: id, memory: old.memory ?? '', on: t.on, level: old.level ?? settings.level })
+  if (t.chat !== view().chat || turnsOf(t.chat).at(-1).id !== id || t.used || !isIt(t.outcome)) throw new Problem('That isn’t possible for this request any more.', 409)
+  return t
+}
+function recheck(t, more = {}) {
+  const { id } = t, old = readJson(path.join(dirOf(id), 'turn.json'), {})
+  start({ request: t.request, asked: t.asked, notes: t.notes, project: t.project, files: sameAs(id, t.files), change: old.change, others: old.others, who: Object.keys(t.results), ticked: old.ticked, from: t.from, recheck: id, memory: old.memory ?? '', on: t.on, level: old.level ?? settings.level, ...more })
 }
 
 // Goes on with a build that was cut off: what was finished is kept, and the rest starts again from the same files.
@@ -312,7 +335,7 @@ function resume(id) {
   if (cut.question) return answer(id, '')
   if (cut.lost) throw new Problem('This builds on a change you’ve since undone. Add that one again first.', 409)
   const { job } = cut, begun = fs.existsSync(path.join(dirOf(id), 'begun.json'))
-  start({ request: job.request, asked: job.asked, notes: job.notes, project: job.project, files: sameAs(id, job.files), change: job.change, others: job.others, who: job.who, ticked: job.ticked, from: job.from, also: job.also, recheck: job.recheck, continues: job.continues, added: job.added, memory: job.memory, on: job.on, level: job.level,
+  start({ request: job.request, asked: job.asked, notes: job.notes, project: job.project, files: sameAs(id, job.files), change: job.change, others: job.others, who: job.who, ticked: job.ticked, from: job.from, also: job.also, recheck: job.recheck, asIs: job.asIs, swap: job.swap, continues: job.continues, added: job.added, memory: job.memory, on: job.on, level: job.level,
     internet: !!job.internet && allowed(job.project) !== false, resume: begun ? id : job.resume ?? null, done: begun ? cut.kept : [] })
 }
 
@@ -338,7 +361,7 @@ function start({ from, also: other, done, files = [], chat = view().chat, ...job
   const saved = saveFiles(files, path.join(dirOf(id), 'files'))
   chat ??= id
   if (!behind) save({ chat })
-  fs.writeFileSync(path.join(dirOf(id), 'turn.json'), JSON.stringify({ internet: allowed(job.project) === true, level: settings.level, ...job, files: saved, resumes: true, chat, from: from ?? null, also: other ?? null }))
+  fs.writeFileSync(path.join(dirOf(id), 'turn.json'), JSON.stringify({ level: settings.level, ...answers(job.project), ...job, files: saved, resumes: true, chat, from: from ?? null, also: other ?? null }))
   dropFit(chat) // you moved on
   const child = fork(path.join(HERE, 'both.mjs'), ['--run', dirOf(id)], { silent: true, env: { ...process.env, BOTH_RUNS: RUNS, STANDOUT_PORT: String(server.address().port) } })
   fs.writeFileSync(path.join(dirOf(id), 'pid.json'), String(child.pid))
@@ -624,7 +647,7 @@ function retake(t, name, fitted) {
   if (!fitted || t.results[name].file || !(isPage(t.copies[name]) || canStart(t.copies[name]))) return
   const place = path.join(dirOf(t.id), fitted.place)
   fs.mkdirSync(place)
-  fs.writeFileSync(path.join(place, 'turn.json'), JSON.stringify({ retake: true, of: dirOf(t.id), name, version: t.copies[name], project: t.project, internet: allowed(t.project) === true }))
+  fs.writeFileSync(path.join(place, 'turn.json'), JSON.stringify({ retake: true, of: dirOf(t.id), name, version: t.copies[name], project: t.project, ...answers(t.project) }))
   const child = fork(path.join(HERE, 'both.mjs'), ['--run', place], { silent: true, env: { ...process.env, BOTH_RUNS: RUNS, STANDOUT_PORT: String(server.address().port) } })
   retakes.set(t.id, child)
   child.stdout.resume(); child.stderr.resume()
@@ -699,7 +722,7 @@ async function fitIn(id, name, tries = 0) {
   const theirs = changedBy(t, look.conflicts), place = path.join(dirOf(id), `fit-${Date.now()}`), full = readJson(path.join(dirOf(id), 'result.json')).results[name]
   fs.mkdirSync(place)
   fs.writeFileSync(path.join(place, 'turn.json'), JSON.stringify({ fit: true, of: dirOf(id), name, version: copy, project: t.project, request: inFull(t), theirs: theirs.map((x) => x.request), checks: full.checks, crash: t.results[name].crash, shown: !!t.results[name].shot && !t.results[name].file,
-    who: [name, ...agentsOf(t.ticked ?? t.who).filter((n) => n !== name)].filter((n, i, all) => !isOut(n) || all.every(isOut)), level: readJson(path.join(dirOf(id), 'turn.json'), {}).level ?? settings.level, internet: allowed(t.project) === true }))
+    who: [name, ...agentsOf(t.ticked ?? t.who).filter((n) => n !== name)].filter((n, i, all) => !isOut(n) || all.every(isOut)), level: readJson(path.join(dirOf(id), 'turn.json'), {}).level ?? settings.level, ...answers(t.project) }))
   const child = fork(path.join(HERE, 'both.mjs'), ['--run', place], { silent: true, env: { ...process.env, BOTH_RUNS: RUNS, STANDOUT_PORT: String(server.address().port) } })
   const f = { child, place, id: path.basename(place), run: id, name, with: theirs.map((x) => x.name), asks: null, asked: false, error: null, names: [], steps: {}, doing: {}, started: {}, ended: {}, did: {} }
   fits.set(t.chat, f)
@@ -815,7 +838,7 @@ function listChats(runs) {
   // Attempts you stopped don't count, and a conversation with nothing else is only listed while it's open.
   const chats = Object.values(Object.groupBy(runs, (t) => t.chat)).filter((turns) => turns[0].chat === view().chat || turns.some((t) => !t.outcome.stopped)).map((all) => {
     const kept = all.filter((t) => !t.outcome.stopped), turns = kept.length ? kept : all.slice(-1), last = turns.at(-1)
-    return { id: last.chat, first: turns[0].id, request: turns[0].request, count: turns.length, folder: last.project, kind: last.outcome.kind, winner: last.outcome.winner ?? null, broken: !!last.outcome.broken, judges: last.outcome.judges ?? null, answers: !!last.outcome.answers, unopened: !!last.outcome.unopened, packages: !!last.outcome.packages, stopped: !!last.outcome.stopped, unavailable: !!last.outcome.unavailable, out: last.outcome.out ?? null, waiting: waits.get(last.id) ?? null, used: turns.findLast((t) => t.used)?.used ?? null, at: last.at, building: false }
+    return { id: last.chat, first: turns[0].id, request: turns[0].request, count: turns.length, folder: last.project, kind: last.outcome.kind, winner: last.outcome.winner ?? null, broken: !!last.outcome.broken, asks: !!last.outcome.ask, judges: last.outcome.judges ?? null, answers: !!last.outcome.answers, unopened: !!last.outcome.unopened, packages: !!last.outcome.packages, stopped: !!last.outcome.stopped, unavailable: !!last.outcome.unavailable, out: last.outcome.out ?? null, waiting: waits.get(last.id) ?? null, used: turns.findLast((t) => t.used)?.used ?? null, at: last.at, building: false }
   })
   for (const chat of new Set(cutOff())) {
     const p = pausedIn(chat, runs.filter((t) => t.chat === chat))
@@ -901,7 +924,7 @@ function state() {
   const paused = here ? null : pausedIn(view().chat, turns)
   const project = turns.at(-1)?.project ?? here?.project ?? paused?.job.project ?? view().project
   const startNew = !project && !!view().startNew
-  const common = { project, startNew, open: [...previews.values()].map((p) => `${p.run}/${p.name}`), usage: usageNow(), internet: project ? allowed(project) : startNew ? view().startNew.internet ?? null : null, level: settings.level, who: nextAgents(turns, here ?? paused?.job), chat: view().chat, chats: listChats(runs), building: [...lives.values()].some((r) => r.child), heard: endings.length }
+  const common = { project, startNew, open: [...previews.values()].map((p) => `${p.run}/${p.name}`), usage: usageNow(), internet: project ? allowed(project) : view().startNew?.internet ?? true, level: settings.level, who: nextAgents(turns, here ?? paused?.job), chat: view().chat, chats: listChats(runs), building: [...lives.values()].some((r) => r.child), heard: endings.length }
   if (!turns.length && !here && !paused) {
     const last = applied().at(-1)
     return { ...common, chat: null, screen: 'home', recent: recent(runs), started: project ? hasWork(project) : false, last: last ? { id: last.id, request: last.request, name: last.used, project: path.basename(last.project) } : null }
@@ -979,7 +1002,7 @@ const MOST_OPEN = 4
 function closePreview(key) { const p = previews.get(key); previews.delete(key); p?.close() }
 
 async function openVersion(id, name) {
-  const { t, copy } = finished(id, name), internet = allowed(t.project) === true
+  const { t, copy } = finished(id, name), internet = allowed(t.project) && String(sitesFor(t.project))
   const its = liveRun(id)
   if (its) delete its.closed[name]
   if (previews.has(copy) && previews.get(copy).internet !== internet) closePreview(copy) // you changed your mind since
@@ -988,7 +1011,9 @@ async function openVersion(id, name) {
     while (previews.size >= MOST_OPEN) closePreview(previews.keys().next().value)
     const stop = new AbortController(), p = { run: id, name, project: t.project, internet, close: () => stop.abort() }
     previews.set(copy, p)
-    p.ready = openCopy(copy, { internet, block: server.address().port, within: server.address().port, signal: stop.signal })
+    const gate = internet !== false && openGate(sitesFor(t.project))
+    stop.signal.addEventListener('abort', async () => (await gate)?.close?.())
+    p.ready = Promise.resolve(gate).then((g) => openCopy(copy, { internet: g, block: server.address().port, within: server.address().port, signal: stop.signal }))
     const gone = () => { if (previews.get(copy) === p) closePreview(copy) }
     p.ready.then((r) => r.over?.then(gone), gone)
   }
@@ -1008,6 +1033,17 @@ function needs(t) {
   const { applied, backup } = readJson(path.join(dirOf(t.id), 'restore.json'), {})
   return applied && 'package.json' in applied ? newPackages(t.project, backup, t.copies[t.used]) : []
 }
+// Your real project gets the same care as a copy: every package is looked up first, and the install can only reach package sites and write in that folder.
+async function safeToInstall(project, before, go) {
+  let wrong
+  try {
+    const has = new Set(packagesIn(project).filter((p) => fs.existsSync(path.join(project, 'node_modules', p.name))).map(idOf)), all = (await workOut(project, go)).filter((p) => !has.has(idOf(p)))
+    if (stillToCome(project).some((n) => !all.some((p) => p.name === n))) throw new Error('some couldn’t be found')
+    wrong = (await problems(all, newlyListed(project, before), answers(project).fine))[0]
+  } catch { throw new Problem('We couldn’t check these packages just now, so nothing was installed. Try again in a moment.') }
+  if (wrong?.why === 'harmful') throw new Problem(`${wrong.name} is on a public list of harmful packages, so nothing was installed. Ask for a version without it.`)
+  if (wrong) throw new Problem(`${wrong.name} ${wrong.version} only came out today, so nothing was installed. Try again tomorrow, or ask for ${wrong.older ? `version ${wrong.older}` : 'another package'}.`)
+}
 async function install(id) {
   const t = findRun(id)
   idle(t.chat, t.project)
@@ -1015,10 +1051,13 @@ async function install(id) {
   if (installing.has(t.project)) throw new Problem('It’s already installing.', 409)
   const { lock, command, args } = installer(t.project)
   installing.add(t.project)
+  const gate = await openGate([], answers(t.project).fine), cache = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-cache-${process.pid}-`))
+  const go = (dir, [cmd, ...rest], done = () => {}) => new Promise((ok) => execFile(...sandboxed(dir, [], [cmd, ...rest], { internet: gate, block: server.address().port }), { cwd: dir, timeout: 600_000, maxBuffer: 1 << 26, env: { ...cleanEnv(), ...caches(cache), ...gate.env() } }, (...r) => { done(...r); ok() }))
   try {
-    await alongside(t.project, dirOf(id), lock, () => new Promise((ok, no) => execFile(command, args, { cwd: t.project, timeout: 600_000, maxBuffer: 1 << 26 }, (e, out, err) => (e
-      ? no(new Problem(e.code === 'ENOENT' ? `${command} isn’t installed on this computer.` : `It didn’t install. ${err.trim().split('\n').filter((l) => /error/i.test(l)).slice(0, 2).join(' ').slice(0, 300)}`)) : ok()))))
-  } finally { installing.delete(t.project) }
+    await safeToInstall(t.project, readJson(path.join(dirOf(id), 'restore.json'), {}).backup, go)
+    await alongside(t.project, dirOf(id), lock, () => new Promise((ok, no) => go(t.project, [command, ...args], (e, out, err) => (e
+      ? no(new Problem(e.code === 'ENOENT' || e.code === 71 || /execvp\(\) of .* failed: No such file/.test(err) ? `${command} isn’t installed on this computer.` : `It didn’t install. ${err.trim().split('\n').filter((l) => /error/i.test(l)).slice(0, 2).join(' ').slice(0, 300)}`)) : ok()))))
+  } finally { installing.delete(t.project); gate.close(); fs.rmSync(cache, { recursive: true, force: true, maxRetries: 3 }) }
 }
 
 const openEditor = (id, name) => new Promise((resolve, reject) => {
@@ -1084,6 +1123,7 @@ const actions = {
   calm: ({ name }) => { const live = liveHere(); if (live?.spoke[name]) live.calm[name] = awake() },
   also: ({ run, name }) => also(run, name),
   compare: ({ run }) => compare(run),
+  decide: ({ run, say }) => decideOn(run, say),
   answer: ({ run, text, files }) => answer(run, text, files),
   stop: ({ name }) => { const live = liveHere(); if (ALL.includes(name) && live?.child?.connected) live.child.send({ stop: name }) },
   finish: () => finishNow(),
