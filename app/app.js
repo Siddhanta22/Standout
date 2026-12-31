@@ -501,7 +501,7 @@ async function openFile(run, name) {
 const tried = (run) => state.turns?.find((t) => t.id === run) ?? (state.live?.id === run ? { ...state.live, live: true } : null)
 const canTry = (t, n) => { const v = t.versions?.[n]; return !!v?.changed && !v.failed && v.page && !v.packages }
 function tryIt(run, name) {
-  if (!ui.trying) history.pushState(null, '', address()) // so Back closes it
+  if (!ui.trying && !history.state?.trying) history.pushState({ trying: true }, '', address()) // so Back closes it, and closing it yourself leaves only one step behind
   ui.trying = { size: ui.trying?.size ?? 'desktop', is: ui.trying?.run === run ? ui.trying.is : {}, run, name }
   draw(); startIt()
 }
@@ -513,7 +513,7 @@ async function startIt(again) {
   now({ starting: true })
   try { // it can take a minute to start, and you can look at another one meanwhile
     const { url, keys } = await post('open', { run, name })
-    acted++; delete state.live?.closed?.[name]
+    acted++; delete state.live?.closed?.[name]; state.open.push(`${run}/${name}`)
     now({ url, keys })
   } catch (e) {
     if (e.crash !== undefined) ui.notes[`${run}/${name}`] = { crash: e.crash }
@@ -641,6 +641,11 @@ const tryBox = h('dialog', { id: 'try', 'aria-label': 'Try a version' }), runnin
 document.body.append(tryBox)
 tryBox.addEventListener('cancel', (e) => { e.preventDefault(); stopTrying() })
 tryBox.addEventListener('keydown', (e) => { const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (way && ui.trying) { e.preventDefault(); tryNext(way) } })
+// Only versions run in here. The browser stops a link to anywhere else and says where it led.
+document.addEventListener('securitypolicyviolation', (e) => {
+  const it = e.effectiveDirective === 'frame-src' && ui.trying?.is[ui.trying.name]
+  if (it?.url) { it.left = URL.canParse(e.blockedURI) ? new URL(e.blockedURI).host : 'another website'; draw() }
+})
 const toTry = (t) => toChoose(t).filter((n) => canTry(t, n))
 function tryNext(way) {
   const { run, name } = ui.trying, names = toTry(tried(run))
@@ -650,7 +655,11 @@ function drawTry() {
   const t = ui.trying && tried(ui.trying.run)
   if (!t || !canTry(t, ui.trying.name)) { ui.trying = null; if (tryBox.open) tryBox.close(); running.replaceChildren(); return tryBox.replaceChildren() }
   const { run, name, size, is } = ui.trying, v = t.versions[name], o = t.outcome ?? {}, many = toTry(t).length > 1
-  if (is[name]?.url && t.live && t.closed?.[name]) is[name] = { problem: 'It was closed so another version could be checked.' }
+  for (const n in is) {
+    if (!is[n].url) continue
+    if (t.live && t.closed?.[n]) is[n] = { problem: 'It was closed so another version could be checked.' }
+    else if (!state.open.includes(`${run}/${n}`)) is[n] = { title: 'This one stopped', problem: 'It isn’t running anymore. You can start it again.' }
+  }
   const it = is[name] ?? {}, key = `${run}/${name}`, then = (act) => () => { stopTrying(); act() }
   for (const x of [...running.children]) if (is[x.dataset.name]?.url !== x.src) x.remove()
   for (const n in is) {
@@ -660,9 +669,11 @@ function drawTry() {
     setTimeout(show, 3000) // a page may keep loading something small for a long time
   }
   for (const x of running.children) x.classList.toggle('away', x.dataset.name !== name)
-  const cover = !it.shown && h('.cover', {}, v.shot && h('img', { src: v.shot, alt: '' }), h('div', { role: 'status' }, it.crash !== undefined || it.problem
-    ? h('.card.stack', {}, h('h2', {}, it.problem ? 'This one didn’t open' : 'This one needs a fix to open'), h('p', {}, it.problem ?? (v.shot ? `This is how it looked when ${NAMES[name]} finished.` : 'You can still see what changed.')),
-      it.problem ? h('div', {}, h('button', { type: 'button', id: 'try-again', onclick: () => startIt(true) }, 'Try again')) : canFix(t) && h('div', {}, h('button.main', { type: 'button', id: 'try-fix', onclick: then(() => askFix(run, name, it.crash)) }, 'Ask for a fix')))
+  const cover = (!it.shown || it.left) && h('.cover', {}, v.shot && h('img', { src: v.shot, alt: '' }), h('div', { role: 'status' }, it.left
+    ? h('.card.stack', {}, h('h2', {}, 'That link goes to another website'), h('p', {}, `It leads to ${it.left}. Links like this work when you open the app in a new tab.`), h('div', {}, h('button', { type: 'button', id: 'try-back', onclick: () => { delete it.left; draw(); history.back() } }, 'Back to the app')))
+    : it.crash !== undefined || it.problem
+    ? h('.card.stack', {}, h('h2', {}, it.title ?? (it.problem ? 'This one didn’t open' : 'This one needs a fix to open')), h('p', {}, it.problem ?? (v.shot ? `This is how it looked when ${NAMES[name]} finished.` : 'You can still see what changed.')),
+      it.problem ? h('div', {}, h('button', { type: 'button', id: 'try-again', onclick: () => startIt(true) }, it.title ? 'Start it again' : 'Try again')) : canFix(t) && h('div', {}, h('button.main', { type: 'button', id: 'try-fix', onclick: then(() => askFix(run, name, it.crash)) }, 'Ask for a fix')))
     : h('span.starting', {}, face(name), 'Starting…')))
   const add = name === t.used ? h('p.in', {}, svg(ICONS.tick, 16), 'In your project') : asking(t) ? h('button', { type: 'button', id: 'try-add', onclick: then(() => buildOn(run, name)) }, 'Build on this one') : addable(t) && h('button', { type: 'button', id: 'try-add', disabled: !!ui.adding, onclick: then(() => use(run, name)) }, 'Add to my project')
   const arrow = (way, icon, label) => many && h(`button.round.${icon}`, { type: 'button', id: `try-${icon}`, 'aria-label': label, onclick: () => tryNext(way) }, svg(ICONS[icon], 22))
@@ -1512,6 +1523,6 @@ async function update() {
 }
 async function refresh() {
   try { await update() } catch { if (state) say('The app isn’t running. Start it again in the terminal.') }
-  setTimeout(refresh, state?.live || state?.building || state?.fit?.names || state?.chats.some((x) => x.building) ? 1000 : 4000)
+  setTimeout(refresh, ui.trying || state?.live || state?.building || state?.fit?.names || state?.chats.some((x) => x.building) ? 1000 : 4000)
 }
 refresh().then(checkUsage)

@@ -262,6 +262,40 @@ test('clicking a version’s picture runs it in a preview, and what you typed th
   } finally { await browser.close() }
 })
 
+test('in the preview, a link to another website and an app that stops both offer a way back', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app()
+  await t.post('internet', { allow: true })
+  const s = await t.build('SERVER PAGE'), { copies } = JSON.parse(fs.readFileSync(path.join(t.root, 'runs', s.turns[0].id, 'result.json')))
+  fs.writeFileSync(path.join(copies.claude, 'server.js'), `require('http').createServer((q, r) => { if (q.url === '/order') process.exit(1); r.setHeader('content-type', 'text/html'); r.end('<style>body{margin:0}a{display:block;height:100px}</style><a href="https://example.com/">Elsewhere</a><a href="/order">Order</a>') }).listen(process.env.PORT)`)
+  const browser = await openBrowser({ internet: true }), on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (what) => { for (let i = 0; i < 100; i++) { if (await on(`return !!(${what})`)) return; await new Promise((r) => setTimeout(r, 100)) } throw new Error(what) }
+  const running = `document.querySelector('#try iframe') && !document.querySelector('#try .cover')`
+  const click = async (down, then) => { // inside the app, as you would. A click in its very first moment can get lost, so it tries again.
+    const { x, y } = await on(`const r = document.querySelector('#try iframe').getBoundingClientRect(); return { x: r.x + 20, y: r.y + ${down} }`)
+    for (let i = 0; i < 20; i++) {
+      for (const type of ['mousePressed', 'mouseReleased']) await browser.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
+      await new Promise((r) => setTimeout(r, 500))
+      if (await on(`return document.querySelector('#try .cover')?.textContent.includes('${then}')`)) return
+    }
+    throw new Error(then)
+  }
+  try {
+    await browser.go(t.url)
+    await until(`document.querySelector('.option .try')`)
+    const before = await on(`return history.length`)
+    for (let i = 0; i < 5; i++) await on(`document.querySelector('.option .try').click(); document.getElementById('try-close').click()`)
+    assert.equal(await on(`return history.length`), before + 1) // Back isn't filled with previews you closed
+    await on(`document.querySelector('.option .try').click()`)
+    await until(running)
+    await click(50, 'It leads to example.com')
+    await on(`document.getElementById('try-back').click()`)
+    await until(running) // the app itself is back
+    await click(150, 'This one stopped')
+    await on(`document.getElementById('try-again').click()`)
+    await until(running)
+  } finally { await browser.close() }
+})
+
 test('one judge writes the advice, without knowing whose version is whose', async () => {
   const t = await app(), advised = () => fs.readFileSync(path.join(t.home, 'advised'), 'utf8').trim().split('\n')
   let s = await t.build('COUNT')

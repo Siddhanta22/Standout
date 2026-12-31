@@ -892,7 +892,7 @@ function state() {
   const paused = here ? null : pausedIn(view().chat, turns)
   const project = turns.at(-1)?.project ?? here?.project ?? paused?.job.project ?? view().project
   const startNew = !project && !!view().startNew
-  const common = { project, startNew, usage: usageNow(), internet: project ? allowed(project) : startNew ? view().startNew.internet ?? null : null, level: settings.level, who: nextAgents(turns, here ?? paused?.job), chat: view().chat, chats: listChats(runs), building: [...lives.values()].some((r) => r.child), heard: endings.length }
+  const common = { project, startNew, open: [...previews.values()].map((p) => `${p.run}/${p.name}`), usage: usageNow(), internet: project ? allowed(project) : startNew ? view().startNew.internet ?? null : null, level: settings.level, who: nextAgents(turns, here ?? paused?.job), chat: view().chat, chats: listChats(runs), building: [...lives.values()].some((r) => r.child), heard: endings.length }
   if (!turns.length && !here && !paused) {
     const last = applied().at(-1)
     return { ...common, chat: null, screen: 'home', recent: recent(runs), started: project ? hasWork(project) : false, last: last ? { id: last.id, request: last.request, name: last.used, project: path.basename(last.project) } : null }
