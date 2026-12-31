@@ -448,7 +448,7 @@ async function buildAndReview(name, bin, copy, gitDir, request, rules, log, plan
   const shots = await pictures(copy, shotDir, 'page', demo, name)
   const mine = shots.length && changes(gitDir, copy)
   if (mine) {
-    git(gitDir, copy, 'commit', '-qm', 'first version', '--no-verify')
+    git(gitDir, copy, 'commit', '-qm', 'first version', '--allow-empty', '--no-verify') // what you added since may not have changed anything
     const second = await build(name, bin, copy, reviewPrompt(request, shots, said, existing && mine), null, [...seen, ...shots], true)
     log(second)
     if (second.ok) { said = lastWord(said, closing(second)); demo = readDemo() || demo }

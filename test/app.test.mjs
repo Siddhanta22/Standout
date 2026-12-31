@@ -232,6 +232,19 @@ test('asking for something else starts from one version, and gives everyone the 
   assert.ok((await t.get(`/api/code/${after.turns[1].id}/codex`)).every((f) => !f.path.startsWith('both-files')))
 })
 
+test('something you add that changes nothing in a version leaves that version as it was', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app()
+  fs.writeFileSync(path.join(t.project, 'page.txt'), Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n'))
+  const run = (await t.build('PAGE')).turns[0].id
+  await t.post('build', { request: 'LINE-3 PAUSE-claude', change: { run, name: 'claude' } })
+  await t.until((x) => x.live?.steps.codex === 'Looking at its own screenshots')
+  const { id } = (await t.get('/api/state')).live, saved = () => execFileSync('git', [`--git-dir=${path.join(t.root, 'runs', id, 'codex.git')}`, 'log', '--format=%s'], { encoding: 'utf8' }).includes('first version')
+  while (!saved()) await new Promise((r) => setTimeout(r, 20)) // its first draft, which it now goes over
+  await t.post('wait', { request: 'thanks' }); await t.post('sendnow')
+  const s = await t.until((x) => !x.live)
+  assert.deepEqual(['claude', 'codex'].map((n) => s.turns[1].versions[n].failed), [null, null])
+})
+
 test('clicking a version’s picture runs it in a preview, and what you typed there stays', { skip: !findBrowser() && 'no browser here' }, async () => {
   const t = await app()
   await t.post('internet', { allow: false })
