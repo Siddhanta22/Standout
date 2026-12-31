@@ -177,6 +177,34 @@ test('next to another conversation’s change it says so, and shows both togethe
   assert.equal(fs.existsSync(copy), false)
 })
 
+test('the changes page opens the unchanged lines between changes, a part at a time', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), page = Array.from({ length: 400 }, (_, i) => `line ${i}`)
+  fs.writeFileSync(path.join(t.project, 'page.txt'), `${page.join('\n')}\n`)
+  await t.post('internet', { allow: false })
+  const s = await t.build('LINE-150'), url = `/api/code/${s.turns[0].id}/claude?file=page.txt`
+  assert.equal((await t.get(url)).total, 400)
+  assert.deepEqual(await t.get(`${url}&from=1&to=2`), [[' ', 1, 'line 0'], [' ', 2, 'line 1']])
+  for (const wrong of ['from=5&to=2', 'from=1&to=5000', 'from=-3&to=2', 'from=1.5&to=2', 'from=1']) assert.equal((await fetch(`${t.url}${url}&${wrong}`)).status, 404)
+  const browser = await openBrowser({ internet: true }), on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const bars = () => on(`return [...document.querySelectorAll('.more-lines')].map((b) => b.textContent)`), numbers = () => on(`return [...document.querySelectorAll('.scroll .n')].map((n) => n.textContent).filter(Boolean).map(Number)`)
+  const until = async (want) => { for (let i = 0; i < 100; i++) { if (JSON.stringify(await bars()) === JSON.stringify(want)) return; await new Promise((r) => setTimeout(r, 100)) } throw new Error(JSON.stringify(await bars())) }
+  const press = (i) => on(`document.querySelectorAll('.more-lines')[${i}].click()`)
+  try {
+    await browser.go(t.url)
+    for (let i = 0; i < 50 && !await on(`return !!document.querySelector('.go')`); i++) await new Promise((r) => setTimeout(r, 100))
+    await on(`[...document.querySelectorAll('button')].find((b) => b.textContent === 'See what changed').click()`)
+    await until(['Show 100 more unchanged lines', 'Show 100 more unchanged lines'])
+    assert.deepEqual(await numbers(), [148, 149, 150, 151, 152, 153, 154])
+    await press(0) // the ones nearest to the change come first
+    await until(['Show 47 unchanged lines', 'Show 100 more unchanged lines'])
+    assert.equal((await numbers())[0], 48)
+    await press(0)
+    await until(['Show 100 more unchanged lines'])
+    for (const left of [['Show 100 more unchanged lines'], ['Show 46 unchanged lines'], []]) { const before = (await numbers()).length; await press(0); for (let i = 0; i < 50 && (await numbers()).length === before; i++) await new Promise((r) => setTimeout(r, 100)); await until(left) }
+    assert.deepEqual(await numbers(), page.map((_, i) => i + 1)) // the whole file, each line once and in order
+  } finally { await browser.close() }
+})
+
 test('one judge writes the advice, without knowing whose version is whose', async () => {
   const t = await app(), advised = () => fs.readFileSync(path.join(t.home, 'advised'), 'utf8').trim().split('\n')
   let s = await t.build('COUNT')

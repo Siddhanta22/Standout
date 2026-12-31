@@ -63,15 +63,22 @@ const MAX_LINES = 3000
 export function fileDiff(gitDir, copy, file) {
   const text = diff(gitDir, copy, '-U3', 'start', '--', `:(literal)${file}`)
   const start = text.indexOf('\n@@')
-  if (start < 0) return { lines: [], cut: false }
+  if (start < 0) return { lines: [], cut: false, total: 0 }
   let n = 0
   const all = text.slice(start + 1).replace(/\n$/, '').split('\n').filter((l) => l[0] !== '\\')
   const lines = all.slice(0, MAX_LINES).map((l) => {
     if (l[0] === '@') { n = +/\+(\d+)/.exec(l)[1]; return ['@', '', ''] }
     return [l[0], l[0] === '-' ? '' : n++, l.slice(1)]
   })
-  return { lines, cut: all.length > MAX_LINES }
+  return { lines, cut: all.length > MAX_LINES, total: linesOf(copy, file).length }
 }
+// A file as the version has it, also the parts that nobody changed. Lines are split where Git splits them, so the numbers match.
+function linesOf(copy, file) {
+  const at = path.join(copy, file)
+  const text = look(at)?.isFile() ? fs.readFileSync(at, 'utf8') : ''
+  return text ? text.replace(/\n$/, '').split('\n') : []
+}
+export const unchanged = (copy, file, from, to) => linesOf(copy, file).slice(from - 1, to).map((text, i) => [' ', from + i, text])
 
 // Stops a linked folder from sending a write somewhere else on the computer.
 function inside(project, file) {

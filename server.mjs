@@ -12,7 +12,7 @@ import { randomBytes } from 'node:crypto'
 import { NAMES, ALL, agentsOf, forPage } from './agents.mjs'
 import { base, cameWith, inFull, lostBase, notAdded, readNote, remember } from './conversation.mjs'
 import { contenders, decide, points } from './outcome.mjs'
-import { alongside, changedFiles, clashIn, fileDiff, hasKeys, hash, undo, useVersion, wentIn } from './files.mjs'
+import { alongside, changedFiles, clashIn, fileDiff, hasKeys, hash, unchanged, undo, useVersion, wentIn } from './files.mjs'
 import { SIDES } from './telling.mjs'
 import { CantOpen, PORT_TAKEN, TYPES, canStart, installer, isPage, newPackages, openCopy } from './open.mjs'
 import { awake } from './awake.mjs'
@@ -1154,6 +1154,11 @@ const server = http.createServer((req, res) => tab.run(undefined, async () => {
       const file = url.searchParams.get('file')
       if (file === null) return send(200, files)
       if (!files.some((f) => f.path === file)) throw new Problem('Not found.', 404)
+      const [from, to] = ['from', 'to'].map((x) => Number(url.searchParams.get(x)))
+      if (from) { // the lines between two changes
+        if (!(Number.isInteger(from) && Number.isInteger(to) && from > 0 && to >= from && to - from < 1000)) throw new Problem('Not found.', 404)
+        return send(200, unchanged(copy, file, from, to))
+      }
       return send(200, fileDiff(gitDir, copy, file))
     }
     if (url.pathname === '/agents.js') return send(200, forPage(), TYPES['.js'])

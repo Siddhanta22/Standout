@@ -529,6 +529,19 @@ async function showCode(run, name, file) {
   } catch (e) { say(e.message) }
 }
 
+// Opens the unchanged lines behind a bar, next to the ones you see already. Long stretches come in steps.
+const STEP = 100
+async function showMore({ from, to, at, up }) {
+  const { run, name, file } = ui.code, first = up ? Math.max(from, to - STEP + 1) : from, last = up ? to : Math.min(to, from + STEP - 1)
+  try {
+    const more = await get(`/api/code/${run}/${name}?file=${encodeURIComponent(file)}&from=${first}&to=${last}`), { code } = ui
+    if (code?.run !== run || code.name !== name || code.file !== file || code.diff.lines.some(([, n]) => n === first)) return // moved on, or a double click
+    ui.code = { ...code, diff: { ...code.diff, lines: code.diff.lines.toSpliced(at, 0, ...more) } }
+    draw()
+    ;(document.getElementById(`gap-${up ? from : last + 1}`) ?? document.querySelector('.scroll'))?.focus({ preventScroll: true })
+  } catch (e) { say(e.message) }
+}
+
 // ---------- Parts ----------
 
 // Everything below shows one turn, `t`: a request and what came of it.
@@ -1261,19 +1274,34 @@ const screens = {
   },
 
   code() {
+    // Where the numbers jump, there are lines nobody changed.
+    const codeLines = ({ lines, total, cut }) => {
+      const out = [], bar = (from, to, at, up, icon) => {
+        const all = to - from + 1
+        if (all > 0) out.push(h('button.more-lines', { type: 'button', id: `gap-${from}`, onclick: () => showMore({ from, to, at, up }) }, h('span', {}, svg(ICONS[icon], 16), all > STEP ? `Show ${STEP} more unchanged lines` : `Show ${all} unchanged ${all === 1 ? 'line' : 'lines'}`)))
+      }
+      let last = 0
+      lines.forEach(([sign, n, text], i) => {
+        if (sign === '@') return
+        if (n) { bar(last + 1, n - 1, i, !last, last ? 'both' : 'up'); last = n }
+        out.push(h(`div${sign === '+' ? '.add' : sign === '-' ? '.cut' : ''}`, {}, h('span.n', {}, String(n)), `${sign === '-' ? '−' : sign} ${text}`))
+      })
+      if (!cut) bar(last + 1, total, lines.length, false, 'down')
+      return out
+    }
     const { run, name, files, file, diff } = ui.code, t = state.turns.find((x) => x.id === run) ?? state.live, used = t.inProject === name
     const sum = (k) => files.reduce((n, f) => n + (f[k] ?? 0), 0).toLocaleString('en-US')
     const count = (f) => h('span.count', {}, f.add === null ? '' : `+${f.add}`, f.cut ? h('i', {}, ` −${f.cut}`) : null)
     const versions = Object.keys(t.versions).filter((n) => t.versions[n].changed && !t.versions[n].failed)
     const at = files.find((f) => f.path === file), shown = at?.pictures > 0 && !diff?.lines.length
-    const body = shown ? h('.stack.seen', {}, Array.from({ length: at.pictures }, (_, i) => h('img', { src: `/api/made/${run}/${name}?file=${encodeURIComponent(file)}&n=${i}`, alt: `${file}${at.pictures > 1 ? `, part ${i + 1}` : ''}` }))) : h('div', {}, (diff?.lines ?? []).map(([sign, n, text], i) => (sign === '@' ? (i ? h('.gap') : null) : h(`div${sign === '+' ? '.add' : sign === '-' ? '.cut' : ''}`, {}, h('span.n', {}, String(n)), `${sign === '-' ? '−' : sign} ${text}`))))
+    const body = shown ? h('.stack.seen', {}, Array.from({ length: at.pictures }, (_, i) => h('img', { src: `/api/made/${run}/${name}?file=${encodeURIComponent(file)}&n=${i}`, alt: `${file}${at.pictures > 1 ? `, part ${i + 1}` : ''}` }))) : h('div', {}, diff && codeLines(diff))
     return [h('div', {}, button('Back', () => history.back(), 'link')),
       h('.row.between', {}, h('div', {}, title(`What ${NAMES[name]} changed`), h('p.small.soft', {}, `${[modelName(t.versions[name].model), took(t.versions[name].minutes)].filter(Boolean).join(' · ')}. ${files.length} ${files.length === 1 ? 'file' : 'files'}${files.some((f) => f.add !== null) ? `, ${sum('add')} lines added, ${sum('cut')} removed` : ''}. ${used ? (t.used && t.cameWith?.length ? `${t.cameWith.length === 1 ? 'Both' : `All ${t.cameWith.length + 1}`} changes are in your project.` : 'This is in your project.') : 'This isn’t in your project.'}`), tested(t, name)),
         versions.length === 2 && h('.switch', { role: 'group', 'aria-label': 'Whose code?' }, versions.map((n) => h('button', { type: 'button', 'aria-pressed': String(n === name), onclick: () => showCode(run, n) }, NAMES[n])))),
       t.versions[name].note && h('.card', {}, written(t.versions[name].note)),
       h('.card.code', {}, h('.files', { role: 'group', 'aria-label': 'Changed files' }, files.map((f) => h('button', { type: 'button', 'aria-pressed': String(f.path === file), onclick: () => showCode(run, name, f.path) }, f.path, count(f)))),
         h('.lines', {}, h('p.small', {}, h('b', {}, file ?? 'No files'), diff?.cut && h('span.soft', {}, ' First 3,000 lines. Open in VS Code to see the rest.')),
-          h('.scroll', { tabindex: '0', role: 'region', 'aria-label': 'Code' }, shown || diff?.lines.length ? body : h('p', {}, '   Nothing to show as text.')))),
+          h('.scroll', { tabindex: '0', role: 'region', 'aria-label': 'Code', 'data-of': `${run}/${name}/${file}` }, shown || diff?.lines.length ? body : h('p', {}, '   Nothing to show as text.')))),
       h('.row', {}, state.live?.id === run && button('Add to my project', () => use(run, name)), button('Open in VS Code', () => act('editor', { run, name })))]
   },
 }
@@ -1297,6 +1325,8 @@ const ICONS = {
   tick: '<path d="m5 12.5 4.6 4.6L19 7.5" stroke-width="3"/>',
   cross: '<path d="M6 6l12 12M18 6 6 18" stroke-width="3"/>',
   dash: '<path d="M6 12h12" stroke-width="3"/>',
+  up: '<path d="M7 14l5-5 5 5"/>',
+  both: '<path d="M8 9l4-4 4 4M8 15l4 4 4-4"/>',
   down: '<path d="m7 10 5 5 5-5"/>',
   mark: '<circle cx="12" cy="12" r="12" fill="#fff" stroke="none"/><path d="m7 12.5 3.4 3.4L17 9" stroke="#1b6b52" stroke-width="2.8"/>',
 }
@@ -1342,7 +1372,7 @@ function draw() {
   if (now === drawn) return
   drawn = now
   const main = document.getElementById('main')
-  const active = document.activeElement, scroll = document.querySelector('.files')?.scrollTop
+  const active = document.activeElement, scroll = document.querySelector('.files')?.scrollTop, box = document.querySelector('.scroll'), code = box && [box.dataset.of, box.scrollTop, box.scrollLeft]
   const feeds = [...document.querySelectorAll('.feed')].map((x) => [x.id, x.scrollTop, x.scrollHeight - x.scrollTop - x.clientHeight < 40])
   const key = active?.id || active?.textContent, cursor = active?.selectionStart, typed = document.getElementById('folder')?.value
   if (lastScreen === 'chat' && name !== 'chat') chatScroll = scrollY
@@ -1361,6 +1391,8 @@ function draw() {
   for (const [id, top, atEnd] of feeds) { const x = document.getElementById(id); if (x) { x.dataset.shown = '1'; x.scrollTop = atEnd ? x.scrollHeight : top } }
   if (typed && document.getElementById('folder')) document.getElementById('folder').value = typed
   if (scroll) document.querySelector('.files')?.scrollTo(0, scroll)
+  const codeBox = document.querySelector('.scroll')
+  if (code && codeBox?.dataset.of === code[0]) codeBox.scrollTo(code[2], code[1]) // the same file, so you stay where you were
   const newest = state.live ? 'live' : state.paused ? 'paused' : state.turns?.at(-1)?.id
   document.title = state.paused?.question ? 'One question · Standout' : working() ? `${state.live.asks ? 'Thinking' : 'Building'}… · Standout` : !state.paused && state.turns?.length && !state.turns.at(-1).used ? 'Result ready · Standout' : 'Standout'
   if (name !== lastScreen && lastScreen) {
