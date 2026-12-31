@@ -156,12 +156,12 @@ export function inUse() {
 }
 
 // Runs a command that can only write to one copy and can't read anything else of yours.
-// It has no internet unless you allowed it. `block` is a port on this computer it may never reach, and `noLocal` means none of them.
+// `internet` is a gate (see gate.mjs), the one way out it gets then, or true for all of it. `block` is a port on this computer it may never reach, and `noLocal` means none of them.
 // `apart` keeps it away from everything already running on this computer, such as your databases, and from databases elsewhere.
 // What it starts itself still works, and so do the ports in `mine`. `also` are more folders it may write to.
 export function sandboxed(copy, hidden, command, { localhost = false, internet = false, block, also = [], noLocal = false, apart = false, mine = [], system = SYSTEM } = {}) {
   const real = (p) => fs.realpathSync(p)
-  const home = real(os.homedir()), tools = toolsIn(home)
+  const home = real(os.homedir()), tools = toolsIn(home), open = internet === true
   if (system === 'mac') {
     const q = JSON.stringify
     return ['/usr/bin/sandbox-exec', ['-p', `(version 1)(allow default)
@@ -170,14 +170,16 @@ export function sandboxed(copy, hidden, command, { localhost = false, internet =
     (deny file-read* ${[...lockedAway(real(copy)), ...hidden].map((p) => `(subpath ${q(p)})`).join(' ')} (regex #"^${SHARED_ROOT}/\\.standout-"))
     (allow file-read-metadata (subpath "/Users") (subpath ${q(home)}))
     (allow file-read* ${[copy, ...also, ...tools].map((p) => `(subpath ${q(real(p))})`).join(' ')})
-    ${internet ? '' : '(deny network*)'}
-    ${localhost && !internet ? '(allow network-bind (local ip)) (allow network-inbound (local ip)) (allow network-outbound (remote ip "localhost:*"))' : ''}
+    ${open ? '' : '(deny network*)'}
+    ${localhost && !open ? '(allow network-bind (local ip)) (allow network-inbound (local ip)) (allow network-outbound (remote ip "localhost:*"))' : ''}
     ${block ? `(deny network-outbound (remote ip "localhost:${Number(block)}"))` : ''}
     ${apart ? `(deny network-outbound ${DATABASES.map((p) => `(remote ip "*:${p}")`).join(' ')})
     ${localhost ? '(allow network-outbound (remote ip "localhost:*"))' : ''}
     (deny network-outbound (remote unix-socket) ${[...inUse().filter((p) => !mine.includes(p)), ...(block ? [Number(block)] : [])].map((p) => `(remote ip "localhost:${p}")`).join(' ')})
-    ${internet ? `(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")) (remote unix-socket (subpath ${q(real(os.tmpdir()))})))` : ''}` : ''}
-    ${noLocal ? '(deny network-outbound (remote ip "localhost:*"))' : ''}`, ...command]]
+    ${internet ? `(allow network-outbound ${open ? '(remote unix-socket (path-literal "/private/var/run/mDNSResponder")) ' : ''}(remote unix-socket (subpath ${q(real(os.tmpdir()))})))` : ''}` : ''}
+    ${noLocal ? '(deny network-outbound (remote ip "localhost:*"))' : ''}
+    ${internet?.port ? `(allow network* (local unix-socket (subpath ${q(real(os.tmpdir()))})))
+    (allow network-outbound (remote ip "localhost:${internet.port}"))` : ''}`, ...command]]
   }
   const temp = real(os.tmpdir())
   const hide = [home, ...hidden.filter((p) => !p.startsWith(home + path.sep)), '/run/WSL'].filter((p) => fs.existsSync(p)).map(real) // /run/WSL can start Windows programs

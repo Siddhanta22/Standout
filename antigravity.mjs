@@ -40,14 +40,14 @@ const JOBS = {
   judge: { tools: ['read_file'], deny: [...NO_WEB, ...NO_CHANGES, 'mcp(*)'] },
 }
 
-// Everything `run` needs. `copy` is where it works, `downloads` its folder for temporary files, and `server` the page tools of a tester.
-export async function antigravity(job, bin, { copy, downloads, online = false, model, schema, server }) {
+// Everything `run` needs. `copy` is where it works, `downloads` its folder for temporary files, `gate` the way out for its commands, and `server` the page tools of a tester.
+export async function antigravity(job, bin, { copy, downloads, online = false, gate = false, model, schema, server }) {
   if (SYSTEM !== 'mac') throw new Error('Antigravity works in Standout on a Mac only for now')
   const { deny, allow = [] } = JOBS[job], tools = [...JOBS[job].tools, ...(online && job === 'build' ? ['search_web'] : []), ...(schema ? ['finish'] : [])], program = fs.realpathSync(bin), temp = fs.realpathSync(os.tmpdir())
   // Its rules live outside every folder it or its commands may write to, so nothing can loosen them on the way.
   const own = fs.realpathSync(workFolder(temp)), wrap = path.join(own, 'wrap')
-  const [command, args] = sandboxed(copy, [], [SHELL], { internet: online, also: downloads ? [downloads] : [], noLocal: true })
-  fs.writeFileSync(wrap, `#!/bin/bash -p\nunset HTTPS_PROXY HTTP_PROXY ZDOTDIR\nexec ${[command, ...args].map(sh).join(' ')} "$@"\n`, { mode: 0o700 })
+  const [command, args] = sandboxed(copy, [], [SHELL], { internet: gate, also: downloads ? [downloads] : [], noLocal: true })
+  fs.writeFileSync(wrap, `#!/bin/bash -p\nunset HTTPS_PROXY HTTP_PROXY ZDOTDIR\n${gate ? Object.entries(gate.env()).map(([k, v]) => `export ${k}=${sh(v)}\n`).join('') : ''}exec ${[command, ...args].map(sh).join(' ')} "$@"\n`, { mode: 0o700 })
   // The first thing its shell does is hand over to the stricter lock. A shell that skips this step can't read or reach anything.
   fs.writeFileSync(path.join(own, '.zshenv'), `if [[ -n $ZSH_EXECUTION_STRING ]]; then exec ${sh(wrap)} -c "$ZSH_EXECUTION_STRING" "$0" "$@"; elif [[ -o interactive ]]; then exec ${sh(wrap)} -i; else exec ${sh(wrap)} -s; fi\n`)
   const agents = path.join(own, '.agents/agents')
