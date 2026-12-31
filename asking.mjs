@@ -3,6 +3,9 @@ const LONGEST = 15 // words. Anyone who wrote more than this has said what they 
 
 export const mightBeVague = (request) => request.trim().split(/\s+/).length <= LONGEST
 
+// A first guess at whether someone only wants an answer, until the plan says so: it ends in a question mark and doesn't ask anyone to do anything.
+export const soundsAsked = (request) => /\?\s*$/.test(request) && !/^\s*(can|could|would|will)\s+(you|we)\b|\bplease\b/i.test(request)
+
 export const askSchema = {
   type: 'object', additionalProperties: false, required: ['vague', 'question', 'example'],
   properties: { vague: { type: 'boolean' }, question: { type: 'string' }, example: { type: 'string' } },

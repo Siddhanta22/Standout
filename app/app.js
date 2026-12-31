@@ -15,25 +15,41 @@ const SIGNED_OUT = 'it isn’t signed in' // the reason both.mjs saves when an a
 // What people read for each step both.mjs reports: where it is, not how it works underneath.
 // Every agent puts on a show, and one stands out. Only the waiting is playful: errors, buttons and results stay plain.
 // The first of each names the step. The rest take turns while it runs, so a long step doesn't look stuck.
-const STEPS = {
-  'Copying your project': ['Setting the stage'],
-  Building: ['Building the set', 'Learning the lines', 'Finding its rhythm', 'Stepping into the light'],
-  'Looking at its own screenshots': ['Checking the mirror', 'Adjusting the lights', 'One more run-through'],
-  'Checking that it works': ['Sound check', 'Dress rehearsal', 'Places, everyone'],
+// Each agent says what it's doing in the words of its own app, with the real file.
+const plainly = (verb, others) => (what) => (what ? `${verb} ${what}` : others)
+const CODEX = { think: ['Thinking'], read: plainly('Reading', 'Reading files'), list: () => 'Listing files', search: plainly('Searching for', 'Searching files'), web: plainly('Searching the web for', 'Searching the web'), write: plainly('Creating', 'Creating files'), edit: plainly('Editing', 'Editing files'), delete: plainly('Deleting', 'Deleting files'), run: (what, code) => plainly('Running', 'Running command')(code) }
+const SAYS = {
+  // Claude's app picks its words at random. These are the ones in its list that mean thinking, and then the ones for when it takes long.
+  claude: { think: ['Thinking', 'Cerebrating', 'Cogitating', 'Considering', 'Contemplating', 'Deliberating', 'Mulling', 'Pondering', 'Ruminating'], long: ['Noodling', 'Percolating', 'Puzzling', 'Marinating', 'Simmering', 'Stewing', 'Ideating', 'Incubating', 'Brewing', 'Philosophizing'],
+    read: plainly('Perusing', 'Perusing the files'), list: () => 'Spelunking through the files', search: plainly('Spelunking for', 'Spelunking through the files'), web: plainly('Spelunking the web for', 'Spelunking the web'), write: plainly('Crafting', 'Crafting files'), edit: plainly('Tinkering with', 'Tinkering with files'), run: (what, code) => what || plainly('Crunching', 'Crunching a command')(code) },
+  codex: CODEX,
+  antigravity: { ...CODEX, list: () => 'Finding files', search: () => 'Searching files', web: () => 'Searching web', run: (what, code) => plainly('Running command:', 'Running command')(code), write: plainly('Editing', 'Editing files') },
+}
+const HOLD = 2500 // most things are over in a blink, so each stays long enough to be read
+// Claude's own pace: a new word after 2 seconds, then 3, then every 5.
+const turnOf = (ms) => (ms < 2000 ? 0 : ms < 5000 ? 1 : 2 + Math.floor((ms - 5000) / 5000))
+// Random, but the same each time the page asks, so a word never changes by itself.
+const mixed = (words, seed) => words.map((w, i) => [Math.sin((seed % 99_991) * (i + 1)) * 10_000 % 1, w]).sort((a, b) => a[0] - b[0]).map(([, w]) => w)
+function saying(n) {
+  const { kind, what, code, at, end } = state.live?.doing?.[n] ?? {}, says = SAYS[n] ?? CODEX, step = state.live?.steps[n], now = Date.now()
+  if (step === 'Copying your project') return 'Getting started'
+  if (step === 'Checking that it works') return step
+  if (kind && (!end || now - at < HOLD)) return kind === 'think' ? what : says[kind]?.(what, code) ?? says.think[0]
+  const since = end ?? now, words = [...mixed(says.think, since), ...mixed(says.long ?? [], since)]
+  return words[turnOf(now - since) % words.length]
 }
 const COMPARING = ['Holding the auditions', 'Taking a second look', 'Drumroll, please']
-const stepName = (step) => STEPS[step]?.[0] ?? step
+const stepName = (step) => (step === 'Copying your project' ? 'Getting started' : step)
 const wordNow = (words, since) => words[Math.floor(Math.max(0, Date.now() - since) / 6000) % words.length]
 // Screen readers get the step's name once, not every change of words.
 const changing = (words, since) => [h('span.hidden', {}, words[0]), h('span.word', { 'aria-hidden': 'true', 'data-words': JSON.stringify(words), 'data-since': since }, wordNow(words, since))]
+const busyWith = (n) => [h('span.hidden', {}, state.live.steps[n] === 'Checking that it works' ? 'Checking that it works' : 'Working'), h('span.word', { 'aria-hidden': 'true', 'data-agent': n }, saying(n))]
 setInterval(() => document.querySelectorAll('.word').forEach((x) => {
-  const word = wordNow(JSON.parse(x.dataset.words), x.dataset.since)
+  const word = x.dataset.agent ? saying(x.dataset.agent) : wordNow(JSON.parse(x.dataset.words), x.dataset.since)
   if (x.textContent === word) return
   x.textContent = word
   x.classList.remove('fresh'); void x.offsetWidth; x.classList.add('fresh') // plays the change again
 }), 500)
-// The page is redrawn while things move, so each movement picks up where it was.
-const inStep = (ms) => `animation-delay:-${Date.now() % ms}ms`
 
 let state = null
 let draft = ''
@@ -69,7 +85,19 @@ const CAST = {
   antigravity: ['#3186ff', '<rect x="3.6" y="3.6" width="16.8" height="16.8" rx="4.2" transform="rotate(45 12 12)"/>', 11.5],
 }
 const UNKNOWN = ['#545b74', '<path d="M2 19v-7a10 10 0 0 1 20 0v7a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z"/>', 12]
-const face = (n, size = 18) => { const [colour, body, eyes, look = '#fff'] = CAST[n] ?? UNKNOWN; return h('span.face', { 'aria-hidden': 'true' }, svg(`<g fill="${colour}" stroke="none">${body}</g><g class="eyes" fill="${look}" stroke="none"><ellipse cx="8.7" cy="${eyes}" rx="1.7" ry="2.5"/><ellipse cx="15.3" cy="${eyes}" rx="1.7" ry="2.5"/></g>`, size)) }
+// How it looks at you: awake, out of usage, out of breath, or content.
+const EYES = {
+  open: (x, y) => `<ellipse cx="${x}" cy="${y}" rx="1.7" ry="2.5"/>`,
+  out: (x, y) => `<path d="M${x - 1.8} ${y - 1.8}l3.6 3.6M${x + 1.8} ${y - 1.8}l-3.6 3.6"/>`,
+  tired: (x, y) => `<path d="M${x - 1.8} ${y + 0.6}h3.6"/>`,
+  glad: (x, y) => `<path d="M${x - 1.9} ${y + 1}q1.9 -3.4 3.8 0"/>`,
+}
+const face = (n, size = 18, eyes = 'open') => {
+  const [colour, body, y, look = '#fff'] = CAST[n] ?? UNKNOWN, ink = eyes === 'open' ? `class="eyes" fill="${look}" stroke="none"` : `fill="none" stroke="${look}" stroke-width="1.8"`
+  return h('span.face', { 'aria-hidden': 'true' }, svg(`<g fill="${colour}" stroke="none">${body}</g><g ${ink}>${EYES[eyes](8.7, y)}${EYES[eyes](15.3, y)}</g>`, size))
+}
+// Out of usage: lying down, until it's back.
+const lying = (n, size) => h('span.down', { 'aria-hidden': 'true' }, face(n, size, 'out'))
 const who = (n, text) => h('span.who', {}, face(n), text)
 const asked = (x) => [!x.added && attachments(sentWith(x)), h('p.asked', { tabindex: '0', id: `asked-${x.id}`, 'aria-label': 'Your request' }, x.added ? `Have ${NAMES[x.added]} try it too` : x.request), !x.added && x.asked && [h('p.said', {}, x.asked.question), h('p.asked', {}, x.asked.answer)], !x.added && sentBar(x)]
 // Shown when you point at a message you sent, or tap it.
@@ -450,11 +478,11 @@ function checklist(t, name) {
     h('span', {}, x.what === 'It opens' && x.worked === 'no' ? 'Needs a fix before it opens' : [x.what, x.worked !== 'yes' && h('span.soft', {}, ` ${marks[x.worked][1]}${x.saw ? `: ${x.saw}` : ''}`)]))))
 }
 // The advice as it was written. The first time a version is named, its character stands next to it. Only the few words that matter are bold.
-function advice(text, first) {
+function advice(text) {
   const met = new Set()
   const words = (part) => part.split(/(\*\*.+?\*\*|`[^`]+`|\{\w+\}(?:’s(?: version)?)?)/).map((x) => {
     const [, name, rest] = /^\{(\w+)\}(.*)$/.exec(x) ?? []
-    if (NAMES[name]) return met.has(name) ? `${NAMES[name]}${rest}` : (met.add(name), h('b.named', {}, met.size === 1 && first ? first() : face(name, 16), `${NAMES[name]}${rest}`))
+    if (NAMES[name]) return met.has(name) ? `${NAMES[name]}${rest}` : (met.add(name), h('b.named', {}, face(name, 16), `${NAMES[name]}${rest}`))
     return x.length > 4 && x.startsWith('**') ? h('b', {}, words(x.slice(2, -2))) : x.length > 2 && x.startsWith('`') ? h('code', {}, x.slice(1, -1)) : x
   })
   return h('.stack.advice', {}, text.split(/\n+/).filter((p) => p.trim()).map((p) => h('p', {}, words(p))))
@@ -561,7 +589,7 @@ function goOn(t) {
 
 function versionCard(t, name, text, ...content) {
   return h('.card.split', {}, picture(t, name), h('.stack', {},
-    h('.row.between', {}, h('span.who', {}, steppingForward(t, name), `${NAMES[name]}’s version`), h('span.small.soft', {}, [modelName(t.versions[name].model), took(t.versions[name].minutes)].filter(Boolean).join(' · '))),
+    h('.row.between', {}, who(name, `${NAMES[name]}’s version`), h('span.small.soft', {}, [modelName(t.versions[name].model), took(t.versions[name].minutes)].filter(Boolean).join(' · '))),
     heading(text), matches(t, name), fileName(t.versions[name]), ...content))
 }
 
@@ -630,11 +658,11 @@ async function look(text) {
   try { const { found } = await post('search', { text }); if (mine === looking) { ui.found = found; draw() } } catch (e) { say(whatWent(e)) }
 }
 async function saveName() {
-  const { id, text } = ui.renaming ?? {}
+  const { id, text, was } = ui.renaming ?? {}
   if (!id) return
   ui.renaming = null
   const old = chatList().find((x) => x.id === id)
-  if (!old || text.trim() === called(old)) return draw()
+  if (!old || text === was) return draw() // opened and left as it was
   if (text.trim()) old.name = text.trim()
   acted++; draw()
   try { const r = await post('rename', { id, name: text }); acted++; if (r.state.chat === state.chat) { state = r.state; draw() } } catch (e) { say(whatWent(e)) }
@@ -650,7 +678,7 @@ function chatLine(x) {
     h('input', { id: 'new-name', 'aria-label': 'Name', value: ui.renaming.text, maxlength: '60', autocomplete: 'off', oninput: (e) => { ui.renaming.text = e.target.value } }))
   return [h('button.chat', { type: 'button', id: `chat-${x.id}`, title: [x.name && x.request.slice(0, 200), `${when} · ${about(x)}`].filter(Boolean).join('\n'), 'aria-current': x.id === state.chat ? 'true' : null, onclick: () => reopen(x.id) },
       h('span.ask', {}, name), ui.found?.[x.id] && h('span.small.soft.ask', {}, ui.found[x.id])), sign(x),
-    state.chats && h('.acts', {}, h('button', { type: 'button', id: `rename-${x.id}`, title: 'Rename', 'aria-label': `Rename “${name.slice(0, 60)}”`, onclick: () => { ui.renaming = { id: x.id, text: called(x).slice(0, 60) }; ui.deleting = null; draw(); document.getElementById('new-name')?.select() } }, svg(ICONS.pencil, 16)),
+    state.chats && h('.acts', {}, h('button', { type: 'button', id: `rename-${x.id}`, title: 'Rename', 'aria-label': `Rename “${name.slice(0, 60)}”`, onclick: () => { const was = called(x).slice(0, 60); ui.renaming = { id: x.id, text: was, was }; ui.deleting = null; draw(); document.getElementById('new-name')?.select() } }, svg(ICONS.pencil, 16)),
       !x.building && h('button.bin', { type: 'button', id: `delete-${x.id}`, title: 'Delete', 'aria-label': `Delete “${name.slice(0, 60)}”`, onclick: () => { ui.deleting = x.id; ui.renaming = null; draw(); document.getElementById('confirm-delete')?.focus() } }, svg(ICONS.bin, 16)))]
 }
 function side() {
@@ -756,7 +784,7 @@ function whoBuilds(by, first) {
   return h('span.builds', {},
     h('button.picker', { type: 'button', id: 'pick-agents', 'aria-label': `Who builds it: ${label}`, 'aria-expanded': String(open), onclick: () => { ui.panel = open ? null : 'agents'; next = null; draw(); if (!open) checkUsage() } }, !first && faces(can), h('span', {}, label), svg(ICONS.down, 16)),
     open && h('.menu.crew', {}, h('p.small.soft', { id: 'crew-title' }, 'Who builds it'),
-      h('.some', { role: 'group', 'aria-labelledby': 'crew-title' }, ALL.map((n) => line(`who-${n}`, by.includes(n), by.includes(n) && svg(ICONS.tick, 14), h('b', {}, face(n, 20), NAMES[n]), plan(n), { role: 'checkbox', 'aria-checked': String(by.includes(n)), 'aria-disabled': isOut(n) ? 'true' : null, onclick: () => { if (!isOut(n)) tickAgent(n, by) } }))),
+      h('.some', { role: 'group', 'aria-labelledby': 'crew-title' }, ALL.map((n) => line(`who-${n}`, by.includes(n), by.includes(n) && svg(ICONS.tick, 14), h('b', {}, isOut(n) ? lying(n, 20) : face(n, 20), NAMES[n]), plan(n), { role: 'checkbox', 'aria-checked': String(by.includes(n)), 'aria-disabled': isOut(n) ? 'true' : null, onclick: () => { if (!isOut(n)) tickAgent(n, by) } }))),
       h('.some', { role: 'group', 'aria-label': 'Models' }, Object.entries(LEVELS).map(([k, name]) => line(`level-${k}`, state.level === k, null, h('b', {}, name), USES[k], { 'aria-pressed': String(state.level === k), onclick: () => act('level', { level: k }) })))))
 }
 // The box you type in: large on the start page, at the bottom of a conversation.
@@ -843,13 +871,40 @@ function stage(live, at) {
   return h('span.cast', { 'aria-hidden': 'true' }, on.map((n, i) => h(`span${!live.judging && at(n) >= 4 ? '.still' : ''}`,
     { style: `--hop:-${(Date.now() + HOP - i * 220) % HOP}ms;--blink:-${(Date.now() + i * 1700) % BLINK}ms` }, face(n, 22))))
 }
-// The one that was picked steps forward and the others slip behind it, once, when the result arrives.
-let arrived = {}
-function steppingForward(t, name) {
-  const passed = Date.now() - arrived.at, rest = Object.keys(t.versions).filter((n) => n !== name && !t.versions[n].failed)
-  if (arrived.id !== t.id || passed > 1500 || !rest.length || !['best', 'near'].includes(t.outcome.kind)) return face(name)
-  return h('span.forward', { 'aria-hidden': 'true', style: `--passed:-${passed}ms` }, rest.map((n, i) => h('span', { style: `--from:${-18 - i * 10}px` }, face(n))), h('span', {}, face(name)))
+// Tied to the clock too: how long ago something began, as a movement's delay.
+const since = (at) => `-${Math.max(0, Date.now() - at)}ms`
+
+// While they build, each hops next to its name. There's no line to run along: being first means nothing here.
+const JOG = 1400, ENDS = ['Stopped', 'Not available'], WORKS = ['Copying your project', 'Building', 'Looking at its own screenshots', 'Getting its files ready to compare', 'Checking that it works']
+const spots = new Map() // what each one has been seen doing, so a movement starts when you can see it, and only once
+function hopping(live, n) {
+  const step = live.steps[n], key = `${live.id}/${n}`, now = Date.now(), out = !!live.out?.[n], lately = (time) => (now - (time ?? 0) < 5000 ? now : 0)
+  if (!spots.has(key)) spots.set(key, { up: live.woke?.includes(n) ? lately(live.started?.[n]) : 0 })
+  const spot = spots.get(key)
+  if (out) spot.fell ??= lately(live.ended?.[n])
+  const how = out ? '.down' : step === 'Stopped' && !live.whys?.[n] ? '.grey' : ENDS.includes(step) ? '.sits' : step === 'Finished' ? '' : now - spot.up < 1500 ? '.wakes' : '.jogs'
+  return h('span.seat', { 'aria-hidden': 'true', style: `--fell:${since(spot.fell ?? 0)};--woke:${since(spot.up)};--jog:-${(now + live.names.indexOf(n) * 430) % JOG}ms` },
+    h(`span.body${how}`, {}, face(n, 22, out ? 'out' : 'open')), out && [now - spot.fell < 3400 && h('span.ghost', {}, svg(GHOST, 14)), h('span.zed', {}, 'z')])
 }
+const GHOST = '<path d="M4 22V11a8 8 0 0 1 16 0v11l-4-2.600-4 2.600-4-2.600z" fill="#fff"/><path d="M9.500 11h.01M14.500 11h.01" stroke-width="3"/>'
+
+// While the judges compare, they tumble in a cloud of dust, look out for a moment, and dive back in.
+const BOUT = 5200
+function scuffle(live) {
+  const on = live.names.filter((n) => !['Stopped', 'Not available'].includes(live.steps[n])), puffs = [[22, 26, 44], [46, 18, 40], [58, 34, 42], [34, 38, 40], [14, 42, 28], [80, 24, 28]]
+  return h('.pit', { 'aria-hidden': 'true', style: `--bout:-${Date.now() % BOUT}ms;--puff:-${Date.now() % 1000}ms` }, puffs.map(([x, y, size], i) => h('i', { style: `left:${x}px;top:${y}px;width:${size}px;height:${size}px;--late:${i * 130}ms` })),
+    on.map((n, i) => h('span', { style: `--turn:${Math.round(i * 360 / on.length)}deg;--x:${(i - (on.length - 1) / 2) * 29}px` }, face(n, 22))))
+}
+
+// How it ended, next to the result: one on top, all out of breath, all at ease, or the closest one a step ahead. It plays once, then it's a small still picture.
+let arrived = {}
+function ending(t, kind, first, others) {
+  const all = [first, ...others], eyes = { tired: 'tired', calm: 'glad' }[kind] ?? 'open'
+  if (all.length < 2) return null
+  const now = arrived.id === t.id && Date.now() - arrived.at < 3000
+  return h(`span.ending.${kind}${now ? '.now' : ''}`, { 'aria-hidden': 'true', ...(now && { style: `--came:${since(arrived.at)}` }) }, all.map((n) => h('span', {}, face(n, 20, eyes))))
+}
+const verdict = (text, how) => h('.row.between.verdict', {}, heading(text), how)
 
 // Nothing stops because it's quiet. It's only said, so you can decide.
 const quiet = (live) => !ui.cancelling && Object.entries(live.quiet ?? {}).map(([n, minutes]) => h('.stack.hush', { role: 'group', 'aria-label': `${NAMES[n]} is quiet` },
@@ -857,30 +912,32 @@ const quiet = (live) => !ui.cancelling && Object.entries(live.quiet ?? {}).map((
   h('.row', {}, button('Keep waiting', () => act('calm', { name: n }), 'main'), button(`Stop ${NAMES[n]}`, () => (live.names.length > 1 ? act('stop', { name: n }) : cancel())))))
 
 function progress(live) {
-  const order = [...Object.keys(STEPS), 'Finished']
-  const at = (n) => (live.judging ? 5 : Math.max(order.indexOf(live.steps[n]), 0)), all = live.names.length > 1
-  return [h('.card.stack', {},
-    h('.row', {}, all && stage(live, at),
-      h('div', {}, heading(live.judging ? 'Finding the one that stands out' : live.recheck ? 'Getting your versions ready' : all ? 'Your agents are building this' : `${NAMES[live.names[0]]} is working on it`),
-        h('p.small.soft', {}, live.judgingSince ? [changing(COMPARING, live.judgingSince), ' · ', time(live.judgingSince)] : 'Your project doesn’t change until you choose.'))),
-    live.names.map((n) => { const out = live.out?.[n]; return [h(`.lane${out ? '.out' : ''}`, {}, who(n, NAMES[n]),
-      h('p', { 'aria-live': 'polite' }, out ? ['Out of usage', out.back > Date.now() && ` until ${until(out.back)}`] : [live.installing?.[n] ? `Installing ${live.installing[n]}` : STEPS[live.steps[n]] ? changing(STEPS[live.steps[n]], (live.started?.[n] ?? Date.now()) - live.names.indexOf(n) * 12_000) : live.steps[n], live.whys?.[n] && `: ${live.whys[n]}`]),
-      h('.stages', { 'aria-hidden': 'true' }, !['Stopped', 'Not available'].includes(live.steps[n]) && order.map((_, i) => h(`i${i < at(n) || at(n) >= 4 ? '.done' : i === at(n) ? '.now' : ''}`, i === at(n) ? { style: inStep(1800) } : {}))),
-      live.started?.[n] && (out || live.steps[n] !== 'Not available') && time(live.started[n], live.ended[n]),
-      live.started?.[n] && (out || live.steps[n] !== 'Not available') && h('button.link', { type: 'button', id: `watch-${n}`, 'aria-expanded': String(ui.watch.includes(n)), 'aria-label': `${ui.watch.includes(n) ? 'Hide' : 'View'} what ${NAMES[n]} is doing`, onclick: () => { toggle('watch', n); follow() } }, ui.watch.includes(n) ? 'Hide' : 'View'),
-      ), ui.watch.includes(n) && live.started?.[n] && [feed(n), canStop(live, n) && h('div', {}, button(`Stop only ${NAMES[n]}`, () => act('stop', { name: n }), 'link'))]] }), quiet(live)), readyNow(live)]
+  const all = live.names.length > 1, one = NAMES[live.names[0]], ends = (n) => ENDS.includes(live.steps[n]), begun = Math.min(...Object.values(live.started ?? {}))
+  const top = live.judging ? h('.bout', {}, scuffle(live), heading('Finding the one that stands out'), h('p.small.soft', {}, changing(COMPARING, live.judgingSince), ' · ', time(live.judgingSince)))
+    : live.asks ? h('.row', {}, stage(live, (n) => (live.steps[n] === 'Finished' ? 4 : 0)), h('div', {}, heading(all ? 'Your agents are thinking' : `${one} is thinking`)), Number.isFinite(begun) && time(begun))
+    : h('div', {}, heading(live.recheck ? 'Getting your versions ready' : all ? 'Your agents are building this' : `${one} is working on it`), h('p.small.soft', {}, 'Your project doesn’t change until you choose.'))
+  // A question is lighter: only someone who dropped out is worth a line.
+  const lane = (n) => {
+    const out = live.out?.[n], ran = live.started?.[n] && (out || live.steps[n] !== 'Not available'), building = !live.asks && !live.judging, watched = ran && !live.asks && ui.watch.includes(n)
+    return [h(`.lane${out ? '.out' : ''}`, {}, h('span.who', {}, building ? hopping(live, n) : out ? lying(n) : live.judging && !ends(n) ? null : face(n), NAMES[n]),
+      h('p', { 'aria-live': 'polite' }, out ? ['Out of usage', out.back > Date.now() && ` until ${until(out.back)}`] : [live.installing?.[n] ? `Installing ${live.installing[n]}` : WORKS.includes(live.steps[n]) ? busyWith(n) : live.steps[n], live.whys?.[n] && `: ${live.whys[n]}`]),
+      ran && time(live.started[n], live.ended[n]),
+      ran && !live.asks && h('button.link', { type: 'button', id: `watch-${n}`, 'aria-expanded': String(watched), 'aria-label': `${watched ? 'Hide' : 'View'} what ${NAMES[n]} is doing`, onclick: () => { toggle('watch', n); follow() } }, watched ? 'Hide' : 'View')),
+      watched && [feed(n), canStop(live, n) && h('div', {}, button(`Stop only ${NAMES[n]}`, () => act('stop', { name: n }), 'link'))]]
+  }
+  return [h('.card.stack', {}, top, live.names.filter((n) => !live.asks || ends(n)).map(lane), quiet(live)), readyNow(live)]
 }
 
 // Nobody finished, because whoever could ran out of usage. What they did is kept, and the first one back goes on with it.
 function ranOut(t, latest, gone) {
   const { out } = t.outcome, v = t.versions, all = Object.keys(v), many = out.length > 1, [first] = out, { back, isBack } = v[first], name = NAMES[first]
-  if (t.waiting) return h('.card.stack', {}, h('.row.goes-on', {}, face(t.waiting.name, 22), h('div', {}, heading(`${NAMES[t.waiting.name]} goes on ${whenAt(t.waiting.at)}`), h('p.small.soft', {}, 'Keep Standout open and it carries on by itself.'))),
+  if (t.waiting) return h('.card.stack', {}, h('.row.goes-on', {}, lying(t.waiting.name, 22), h('div', {}, heading(`${NAMES[t.waiting.name]} goes on ${whenAt(t.waiting.at)}`), h('p.small.soft', {}, 'Keep Standout open and it carries on by itself.'))),
     latest && h('div', {}, h('button', { type: 'button', id: 'dont-wait', onclick: () => act('dontwait', { run: t.id }) }, 'Don’t wait')))
   const go = back ? h('button.main', { type: 'button', onclick: () => holdOn(t.id) }, many ? `Keep going ${whenAt(back)}` : `Wait for ${name}`) : !busy() && button(isBack ? 'Keep going' : `Try ${name} again`, () => keepGoing(t.id), 'main')
   const others = !busy() && ALL.filter((n) => !out.includes(n) && !(all.length > 1 && all.includes(n)) && !isOut(n)).map((n) => button(`Use ${NAMES[n]} instead`, () => again(inFull(t), [n], undefined, sentWith(t))))
   return h('.card.stack', {}, heading(many ? out.length === all.length ? 'All your agents ran out of usage' : `${list(out)} ran out of usage` : `${name} ran out of usage`),
     h('p', {}, many ? `Everything they’ve done so far is kept.${isBack ? ` ${name} is back now.` : back ? ` ${name} is back first.` : ''}` : `${isBack ? 'It’s back now. ' : back ? `It’s back ${whenAt(back)}. ` : ''}Everything it’s done so far is kept.`),
-    many && out.map((n) => h('.lane', {}, who(n, NAMES[n]), h('p', {}, v[n].isBack ? 'Back now' : v[n].back ? `Back ${whenAt(v[n].back)}` : 'Out of usage'))),
+    many && out.map((n) => h('.lane', {}, h('span.who', {}, v[n].isBack ? face(n) : lying(n), NAMES[n]), h('p', {}, v[n].isBack ? 'Back now' : v[n].back ? `Back ${whenAt(v[n].back)}` : 'Out of usage'))),
     all.filter((n) => !out.includes(n)).map((n) => gone(n)),
     latest && !t.lost && h('.row', {}, go, others, many && button('Edit the request', () => write(inFull(t), sentWith(t)), 'link')))
 }
@@ -920,17 +977,17 @@ function reply(t, latest) {
   if (o.answers) {
     const n = o.winner, others = rest(n), more = names.length > 2 ? 'They all' : 'Both'
     const card = (...content) => h('.card.stack', {}, content, others.map((x) => saysToo(t, x, o.kind === 'equal' ? 'says the same' : 'says')), missing)
-    if (o.kind === 'best') return card(heading(marked(o.judges === 1 ? `Recommended: ${NAMES[n]}` : `${NAMES[n]}’s stands out`)), inWords(t, n), o.advice && h('p.worth', {}, h('b', {}, 'Worth knowing: '), inline(o.advice)))
-    if (o.kind === 'equal') return card(heading('They agree'), says(t, n))
-    if (o.kind === 'near') return card(heading('A close call'), o.advice ? advice(o.advice) : h('p', {}, `${more} have a point. Read them and go with the one that suits you.`))
+    if (o.kind === 'best') return card(verdict(marked(o.judges === 1 ? `Recommended: ${NAMES[n]}` : `${NAMES[n]}’s stands out`), ending(t, 'top', n, others)), inWords(t, n), o.advice && h('p.worth', {}, h('b', {}, 'Worth knowing: '), inline(o.advice)))
+    if (o.kind === 'equal') return card(verdict('They agree', ending(t, 'calm', n, others)), says(t, n))
+    if (o.kind === 'near') return card(verdict('A close call', ending(t, 'tired', names.find((x) => finished.includes(x)), finished.slice(1))), o.advice ? advice(o.advice) : h('p', {}, `${more} have a point. Read them and go with the one that suits you.`))
     return card(heading('Here’s what they said'))
   }
   const kinds = {
     best: () => {
-      const n = o.winner
+      const n = o.winner, short = o.broken || crashed(t, n)
       const lost = o.lost?.map((l) => { const those = l.in ?? rest(n); return l.what === 'It opens' ? `${theirs(those)} ${those.length > 1 ? 'need' : 'needs'} a fix before ${those.length > 1 ? 'they open' : 'it opens'}.` : `This works here, but not in ${theirs(those)}: ${l.what[0].toLowerCase()}${l.what.slice(1).replace(/\.$/, '')}.` })
-      return results(heading(o.broken || crashed(t, n) ? 'Closest, but not finished' : marked(o.judges === 1 ? 'Recommended' : `${NAMES[n]}’s stands out`)),
-        o.advice ? advice(o.advice, () => steppingForward(t, n)) : [who(n, `${NAMES[n]}’s version`), reasons(lost ?? o.reasons), o.concern && h('p.small.soft', {}, `Watch out: ${o.concern}`), wrong()],
+      return results(verdict(short ? 'Closest, but not finished' : marked(o.judges === 1 ? 'Recommended' : `${NAMES[n]}’s stands out`), ending(t, short ? 'step' : 'top', n, rest(n).filter((x) => v[x].changed))),
+        o.advice ? advice(o.advice) : [who(n, `${NAMES[n]}’s version`), reasons(lost ?? o.reasons), o.concern && h('p.small.soft', {}, `Watch out: ${o.concern}`), wrong()],
         o.broken && h('p', {}, 'Say what to fix below, and it carries on from here.'), !v[n].changed && says(t, n))
     },
     single: () => versionCard(t, o.winner, readiness(t, o.winner), note(t, o.winner), facts(t, o.winner), versionButtons(t, o.winner), h('div', {}, tryToo(o.winner))),
@@ -938,14 +995,14 @@ function reply(t, latest) {
     near: () => {
       const shown = Object.keys(o.for), all = (among) => shown.every(among), they = shown.length > 2 ? 'They all' : 'Both', failing = (x) => o.failing?.includes(x) || crashed(t, x)
       const text = all(failing) ? `${they} need more work` : 'A close call'
-      return results(heading(text), o.advice ? advice(o.advice) : [h('p', {}, 'Each has something going for it. Go on with the one that suits you.'),
+      return results(verdict(text, ending(t, 'tired', shown[0], shown.slice(1))), o.advice ? advice(o.advice) : [h('p', {}, 'Each has something going for it. Go on with the one that suits you.'),
         shown.map((n) => h('.stack', {}, who(n, `${NAMES[n]}’s version`), reasons(o.for[n].reasons.slice(0, 2)), o.for[n].concern && h('p.small.soft', {}, `Watch out: ${o.for[n].concern}`)))])
     },
     // Nothing to choose between, so one is picked already.
     equal: () => {
       const n = o.winner, all = (some) => o.among.every((x) => some?.includes(x)), many = o.among.length > 2
       const text = crashed(t, n) ? `${NAMES[n]}’s version needs a fix` : all(o.working) ? `${many ? 'They all' : 'Both'} work equally well` : all(o.failing) ? `${many ? 'They all' : 'Both'} need more work` : `${many ? 'They are all' : 'Both are'} about the same`
-      return results(heading(text), h('p', {}, o.broken || crashed(t, n) ? 'Something you asked for doesn’t work yet. Say what to fix below, and pick the version to go on with.' : 'We found no real difference, so you don’t need to compare them.'), wrong())
+      return results(verdict(text, ending(t, 'calm', o.among[0], o.among.slice(1))), h('p', {}, o.broken || crashed(t, n) ? 'Something you asked for doesn’t work yet. Say what to fix below, and pick the version to go on with.' : 'We found no real difference, so you don’t need to compare them.'), wrong())
     },
     unjudged: () => results(heading(o.unopened ? 'Almost there' : 'Choose the one you like'),
       h('p', {}, o.unopened ? `${finished.length > 2 ? 'All' : 'Both'} versions are built, but each needs a fix before it opens. Pick the one you want to continue with.` : o.unread ? `We couldn’t look inside ${o.unread.length > 1 ? 'these files' : o.unread[0].split('/').at(-1)}, so we can’t say which version is better. Open ${finished.length > 2 ? 'each of them' : 'both'} and go on with the one you like.` : `${o.skipped ? '' : 'We couldn’t pick one this time. '}Have a look at each and go on with the one you like.`)),
@@ -1136,7 +1193,7 @@ function draw() {
   if (ui.code && !known(ui.code.run)) ui.code = null // moved on, maybe in another tab
   if (ui.warn && !known(ui.warn.run)) ui.warn = null
   const name = ui.warn ? 'warn' : ui.code ? 'code' : state.screen
-  const now = JSON.stringify([name, state, ui, crowded(), attached.map((p) => p.src)])
+  const now = JSON.stringify([name, state, ui, crowded(), attached.map((p) => p.src)], (key, x) => (key === 'doing' ? undefined : x)) // those words change by themselves
   if (now === drawn) return
   drawn = now
   const main = document.getElementById('main')
@@ -1160,7 +1217,7 @@ function draw() {
   if (typed && document.getElementById('folder')) document.getElementById('folder').value = typed
   if (scroll) document.querySelector('.files')?.scrollTo(0, scroll)
   const newest = state.live ? 'live' : state.paused ? 'paused' : state.turns?.at(-1)?.id
-  document.title = state.paused?.question ? 'One question · Standout' : working() ? 'Building… · Standout' : !state.paused && state.turns?.length && !state.turns.at(-1).used ? 'Result ready · Standout' : 'Standout'
+  document.title = state.paused?.question ? 'One question · Standout' : working() ? `${state.live.asks ? 'Thinking' : 'Building'}… · Standout` : !state.paused && state.turns?.length && !state.turns.at(-1).used ? 'Result ready · Standout' : 'Standout'
   if (name !== lastScreen && lastScreen) {
     scrollTo(0, name === 'chat' ? chatScroll : 0)
     ;(document.getElementById('ask') ?? main.querySelector('h1'))?.focus({ preventScroll: true })

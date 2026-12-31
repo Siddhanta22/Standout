@@ -39,7 +39,7 @@ if (prompt === '/usage') {
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
   else console.log(JSON.stringify({ structured_output: answer }))
 } else if (prompt.includes('<project_files>')) {
-  const answer = { ...(says('NAMED') && { name: ' "Opening hours." ' }), visible: !says('NOSCREEN'), tries: says('TRY') ? ['Someone sees the page'] : [], setup: says('SETUP') ? 'echo installing' : '', test: says('OTHERTEST') ? 'grep -q claude made.txt' : says('NOTOOL') ? 'nosuchtool test' : '' }
+  const answer = { ...(says('NAMED') && { name: ' "Opening hours." ' }), ...(says('PLANASKS') && { asks: true }), ...(says('PLANBUILDS') && { asks: false }), visible: !says('NOSCREEN'), tries: says('TRY') ? ['Someone sees the page'] : [], setup: says('SETUP') ? 'echo installing' : '', test: says('OTHERTEST') ? 'grep -q claude made.txt' : says('NOTOOL') ? 'nosuchtool test' : '' }
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
   else console.log(JSON.stringify({ structured_output: answer }))
 } else if (prompt.includes('versions were made separately')) { // writes the advice, in the made-up names it was given

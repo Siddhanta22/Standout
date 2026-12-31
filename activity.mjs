@@ -81,6 +81,48 @@ export function activity(line, copy) {
   return found.filter((x) => x && (x.text || x.code || x.installed)).map((x) => ({ ...x, text: short(x.text), code: short(x.code), ...(x.out && { out: short(x.out) }) }))
 }
 
+// What it's doing at this moment, for its line on the page: { kind, what } when something begins, { over: true } when that ends, null if nothing changed.
+const file = (p) => String(p ?? '').split('/').filter(Boolean).at(-1) ?? ''
+const now = (kind, what = '') => ({ kind, what: cut(String(what ?? '').replace(/\s+/g, ' ').trim(), 80) })
+const running = (command, note) => ({ ...now('run', note), code: now('', String(command ?? '').trim().split('\n')[0]).what }) // its own note, if it gave one, and the command
+const DOING = {
+  Read: (i) => now('read', file(i.file_path)), Write: (i) => now('write', file(i.file_path)), Edit: (i) => now('edit', file(i.file_path)), Glob: () => now('list'), Grep: (i) => now('search', i.pattern),
+  Bash: (i) => running(i.command, i.description), WebSearch: (i) => now('web', i.query), WebFetch: () => now('web'),
+  read_file: (i) => now('read', file(i.Path)), write_file: (i) => now('write', file(i.Path)), edit_file: (i) => now('edit', file(i.Path)), multi_replace_file_content: (i) => now('edit', file(i.Path)), sed_file: (i) => now('edit', file(i.Path)),
+  list_dir: () => now('list'), find_by_name: () => now('list'), grep_search: (i) => now('search', i.Query), search_web: (i) => now('web', i.query), read_url_content: () => now('web'), run_command: (i) => running(i.CommandLine),
+}
+const LOOKS = { cat: 'read', sed: 'read', head: 'read', tail: 'read', nl: 'read', ls: 'list', find: 'list', tree: 'list', rg: 'search', grep: 'search' }
+// Codex looks around with commands, and its own app calls those reading, listing and searching. Anything else in there makes it running.
+function looks(command) {
+  if (/(^|[^\d&>])>(?!&)/.test(command.replace(/(['"]).*?\1/g, 'x'))) return running(command) // it writes something
+  const all = command.split(/&&|\|\||[;|\n]/).map((part) => (part.match(/'[^']*'|"[^"]*"|\S+/g) ?? []).map((w) => w.replace(/^(['"])(.*)\1$/, '$2'))).filter((w) => w.length && w[0] !== 'cd')
+  if (!all.length || !all.every(([name, ...rest]) => LOOKS[name] && !(name === 'sed' && !rest.includes('-n')))) return running(command)
+  const [name, ...rest] = all[0], plain = rest.filter((w) => !w.startsWith('-') && !/^\d?>/.test(w))
+  const kind = name === 'rg' && rest.includes('--files') ? 'list' : LOOKS[name]
+  return kind === 'read' ? now('read', file(plain.at(-1))) : kind === 'search' ? now('search', plain[0]) : now('list')
+}
+export function doing(line, copy) {
+  const at = moment(line)
+  const short = (s) => s.replaceAll(`${copy}/`, '').replaceAll(copy, '.')
+  return at?.kind ? { ...at, what: short(at.what), ...(at.code !== undefined && { code: short(at.code) }) } : at
+}
+function moment(line) {
+  const e = parse(line), item = e?.item, step = e?.step_update, tool = step?.step_type === 'tool' && step.tool_info
+  if (e?.type === 'assistant') {
+    const use = e.message?.content?.findLast?.((c) => c?.type === 'tool_use')
+    return use ? DOING[use.name]?.(use.input ?? {}) ?? null : null
+  }
+  if (e?.type === 'user') return Array.isArray(e.message?.content) && e.message.content.some((c) => c?.type === 'tool_result') ? { over: true } : null
+  if (tool) return step.state === 'DONE' ? { over: true } : DOING[tool.name]?.(tool.parameters ?? {}) ?? null
+  const over = e?.type === 'item.completed'
+  if (!item || !(over || e.type === 'item.started')) return null
+  if (item.type === 'command_execution') return over ? { over } : looks(plain(item.command ?? ''))
+  if (item.type === 'web_search') return { ...now('web', item.query), ...(over && { over }) }
+  if (item.type === 'reasoning') { const said = /\*\*(.+?)\*\*/.exec(item.text ?? '')?.[1]; return said ? now('think', said) : null }
+  const [first, ...more] = item.type === 'file_change' ? item.changes ?? [] : []
+  return first ? { ...now({ add: 'write', delete: 'delete' }[first.kind] ?? 'edit', more.length ? 'files' : file(first.path)), ...(over && { over }) } : null
+}
+
 // The closing message and, if it went wrong, the agent's own reason.
 export function ending(out) {
   let said = null, problem = null

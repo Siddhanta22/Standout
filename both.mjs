@@ -14,7 +14,7 @@ import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { AGENTS, NAMES, agentsOf } from './agents.mjs'
 import { DEMO, changedFiles, git, hasKeys, hash, leaveOut, must, onlyLooks, snapshot } from './files.mjs'
-import { activity, ending, spoken } from './activity.mjs'
+import { activity, doing, ending, spoken } from './activity.mjs'
 import { answer, antigravity, conversation, tooEarly } from './antigravity.mjs'
 import { after, awake } from './awake.mjs'
 import { contenders, decide } from './outcome.mjs'
@@ -239,7 +239,7 @@ function build(name, bin, copy, prompt, limit, shots = []) {
   const downloads = path.join(path.dirname(real), 'downloads') // this agent's own, also for temporary files
   fs.mkdirSync(downloads, { recursive: true })
   const more = { extraEnv: { npm_config_cache: path.join(downloads, 'npm'), TMPDIR: downloads } }
-  const onLine = (line) => activity(line, real).forEach((did) => tell({ by: name, did }))
+  const onLine = (line) => { activity(line, real).forEach((did) => tell({ by: name, did })); const now = doing(line, real); if (now) tell({ by: name, now }) }
   return start('build', name, bin, { copy: real, downloads, pictures: shots }, { cwd: copy, input: prompt, limit, agent: name, onLine, onText: () => alive(name), ...more })
 }
 
@@ -717,6 +717,7 @@ async function main() {
   helpers = bins
   console.log(`${names.map((n) => NAMES[n]).join(' and ')} building this.`)
   const planned = makePlan(names.filter((n) => bins[n]), bins, copies.before, request, runDir).catch(() => readPlan(null)) // meanwhile, so nobody waits for it
+  planned.then(({ asks }) => { if (typeof asks === 'boolean') tell({ asks }) })
   // The same tester for every version, and no agent is always the one. A version from before keeps the tester it had.
   const testers = Object.keys(bins).sort(() => Math.random() - 0.5), first = job?.resume && readJson(earlierRun(job.resume), 'begun.json').testers[0]
   if (first) testers.sort((a, b) => (b === first) - (a === first))

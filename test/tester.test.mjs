@@ -78,6 +78,7 @@ test('a plan is cleaned up, and nothing private is in the overview', () => {
   assert.deepEqual(readPlan(null), { visible: true, tries: [], setup: '', test: '' })
   assert.deepEqual(readPlan({ visible: false, tries: ['x'] }), { visible: false, tries: [], setup: '', test: '' })
   assert.deepEqual(readPlan({ visible: true, tries: [' a ', '', 5, 'b', 'c', 'd', 'e'] }).tries, ['a', 'b', 'c', 'd'])
+  assert.deepEqual([true, false, 'yes', undefined].map((asks) => readPlan({ asks }).asks), [true, false, undefined, undefined])
   assert.deepEqual([' “Opening  hours.” ', '', 5, 'x'.repeat(51)].map((name) => readPlan({ name }).name), ['Opening hours', undefined, undefined, undefined])
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'overview-'))
   assert.match(overview(dir), /the folder is empty/)
