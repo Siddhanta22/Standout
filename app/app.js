@@ -215,17 +215,22 @@ addEventListener('drop', (e) => { document.body.classList.remove('dropping'); if
 let next = null
 function askedInternet(then) {
   if (state.internet !== null) return true // you've answered
-  next = then; ui.panel = 'internet'; draw()
+  next = then; ui.panel = 'internet'; pressedAt = Date.now(); draw()
   document.getElementById('packages-yes')?.focus()
   return false
 }
 async function setInternet(allow) {
+  if (justSent()) return // a second Enter right after sending isn't an answer yet
   const then = next
   closePanel()
   if (await act('internet', { allow }) && then) then()
 }
 
+// Stop takes the place Send had, so a double click on Send mustn't reach it. The second press comes with an empty box.
+let pressedAt = 0
+const justSent = () => Date.now() - pressedAt < 800
 async function send() {
+  if (justSent() && !draft.trim() && !attached.length) return
   if (state.paused?.question) return sendAnswer()
   const text = draft, files = attached
   if (!text.trim()) { say('Type what you want first.'); return focusAsk() }
@@ -234,14 +239,15 @@ async function send() {
   askToNotify()
   if (!state.project && !state.startNew) { next = send; ui.panel = 'places'; draw(); say('Where should this go?'); return document.querySelector('.places button')?.focus() }
   if (!askedInternet(send)) return
-  draft = ''; attached = []
-  if (await act('build', { request: text, files: toSend(files), change: ui.change ?? goingOn() })) { reset(); write(draft) } else write(text, files)
+  draft = ''; attached = []; pressedAt = Date.now()
+  if (await act('build', { request: text, files: toSend(files), change: ui.change ?? goingOn() })) { pressedAt = Date.now(); reset(); write(draft) } else write(text, files)
 }
 // While your agents work, your message waits its turn. Another one is added to it.
 async function sendLater() {
   const text = draft, files = attached
-  draft = ''; attached = []
+  draft = ''; attached = []; pressedAt = Date.now()
   const r = await act('wait', { request: text, files: toSend(files) })
+  pressedAt = Date.now()
   if (!r) return write(text, files)
   if (r.joined) { say('Added to your request.'); return focusAsk() } // so soon after the last one that it belongs to it
   document.getElementById('up-next')?.scrollIntoView({ block: 'nearest' })
@@ -279,8 +285,8 @@ async function sendAnswer(skip) {
   if (!skip && !text.trim() && !files.length) { say('Type your answer, or choose Just build it.'); return focusAsk() }
   if (working()) return
   askToNotify()
-  draft = ''; attached = []
-  if (await act('answer', { run: state.paused.id, text: skip ? '' : text, files: skip ? [] : toSend(files) })) { reset(); write(draft) } else write(text, files)
+  draft = ''; attached = []; pressedAt = Date.now()
+  if (await act('answer', { run: state.paused.id, text: skip ? '' : text, files: skip ? [] : toSend(files) })) { pressedAt = Date.now(); reset(); write(draft) } else write(text, files)
 }
 // The version your next message goes on from, as the app needs it. Undefined when there is nothing to pick, and null when only you can say.
 const pickedOf = (t) => (state.choose?.names.includes(ui.picks[t.id]) ? ui.picks[t.id] : state.choose?.names.includes(t.undone) ? t.undone : ['best', 'equal'].includes(t.outcome.kind) && state.choose?.names.includes(t.outcome.winner) ? t.outcome.winner : null)
@@ -843,7 +849,7 @@ function composer(first) {
       first && folder(),
       whoBuilds(by, first),
       // While your agents work, Stop is where you'd look for it. Send joins it once you've typed something.
-      !first && working() && h('button.stop', { type: 'button', id: 'stop', 'aria-label': 'Stop', onclick: () => (ui.cancelling ? keepBuilding() : askCancel()) }, svg(ICONS.stop, 14), h('span', {}, 'Stop')),
+      !first && working() && h('button.stop', { type: 'button', id: 'stop', 'aria-label': 'Stop', onclick: () => { if (!justSent()) ui.cancelling ? keepBuilding() : askCancel() } }, svg(ICONS.stop, 14), h('span', {}, 'Stop')),
       h('button.main', { type: 'submit', id: 'send', hidden: !first && working() && !draft.trim() && !attached.length }, first ? 'Build it' : 'Send')))
 }
 

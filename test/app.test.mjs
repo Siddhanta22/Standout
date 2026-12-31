@@ -753,6 +753,40 @@ test('with many conversations on the same part, the messages are written one at 
   t.go()
 })
 
+test('a double click on Send doesn’t stop your agents, and a second Enter doesn’t answer for you', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app({ JOIN_FOR: '10000' })
+  await t.post('internet', { allow: false })
+  await t.post('build', { request: 'LATE-claude LATE-codex' })
+  const browser = await openBrowser({ internet: true }), nap = (ms) => new Promise((r) => setTimeout(r, ms))
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const type = async (text) => { await on(`document.getElementById('ask').focus()`); await browser.send('Input.insertText', { text }); await nap(100) }
+  const middle = (id) => on(`const r = document.getElementById('${id}').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`)
+  const enter = async () => { await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' }); await browser.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }) }
+  const press = async ([x, y]) => { for (const type of ['mousePressed', 'mouseReleased']) await browser.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }) }
+  try {
+    await browser.go(t.url)
+    for (let i = 0; i < 50 && !await on(`return !!document.getElementById('stop')`); i++) await nap(100)
+    await type('also this')
+    const at = await middle('send')
+    await press(at); await nap(250); await press(at); await nap(400)
+    assert.equal((await t.state()).live?.request, 'LATE-claude LATE-codex\nalso this')
+    await nap(800)
+    await type('and this')
+    for (let i = 0; i < 2; i++) { await enter(); await nap(250) }
+    assert.doesNotMatch(await on(`return document.body.innerText`), /Type what you want first/)
+    await nap(1000)
+    await press(await middle('stop')) // Stop itself still works
+    await t.until((x) => !x.live)
+    await t.post('project', { folder: fs.mkdtempSync(path.join(t.root, 'other-')) }) // where you haven't said yet whether packages are okay
+    await browser.go(t.url); await nap(500)
+    await type('LATE-claude LATE-codex')
+    await enter(); await nap(250); await enter(); await nap(500)
+    assert.deepEqual([(await t.state()).internet, await on(`return document.activeElement.id`)], [null, 'packages-yes']) // the question is still there to read
+    await nap(500); await enter()
+    assert.equal((await t.until((x) => x.live)).internet, true)
+  } finally { await browser.close(); fs.writeFileSync(path.join(t.home, 'go'), '') }
+})
+
 test('both changed the same part: one agent fits them together, and only then it goes in', async () => {
   const t = await clash('FITWAITS')
   await t.post('fit', { run: t.run, name: 'claude' })
@@ -1149,6 +1183,7 @@ test('the packages question comes once, and installs show while the build goes o
     await until(`!!document.getElementById('ask')`)
     await ask('INSTALLS-claude')
     assert.match(await until(`document.querySelector('.panel')?.textContent`), /Okay to install the packages this needs\?/)
+    await new Promise((r) => setTimeout(r, 900)) // a press right after sending doesn't count
     await on(`document.getElementById('packages-no').click()`)
     assert.equal(await until(`[...document.querySelectorAll('.lane p')].map((p) => p.textContent).find((x) => /^Installing/.test(x))`), 'Installing chart.js and date-fns')
     fs.writeFileSync(path.join(t.home, 'go'), '')
@@ -1433,6 +1468,7 @@ test('the first screen fits the project, asks where to build, and the characters
     await on(`document.getElementById('start-new').click()`)
     await until(`document.getElementById('packages-no')`)
     assert.equal(await on(`return document.getElementById('pick-places').textContent`), 'New project')
+    await new Promise((r) => setTimeout(r, 900)) // a press right after sending doesn't count
     await on(`document.getElementById('packages-no').click()`)
     await t.until((s) => s.screen === 'chat' && !s.live)
     assert.equal(path.basename((await t.state()).project), 'tiny-shop')
@@ -1584,6 +1620,7 @@ test('Up next in the chat: add, edit, remove, stop, and pick a version', { skip:
     await until(`!document.getElementById('up-next')`)
     await send('red')
     await until(waiting)
+    await new Promise((r) => setTimeout(r, 900)) // a press right after sending doesn't count
     await click('stop') // the first request leaves nothing behind, so both come back
     await until(`document.body.className.includes('on-home') && ${box} === 'SLOW-claude SLOW-codex\\nred'`)
     await send('SPLIT')
