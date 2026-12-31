@@ -352,7 +352,7 @@ function answer(id, text, files = []) {
 
 function start({ from, also: other, done, files = [], chat = view().chat, ...job }) {
   const { project } = view(), behind = chat !== view().chat
-  setProject(job.project)
+  setProject(job.project); putBack(chat)
   if (behind) save({ project })
   const needs = missing()
   if (needs) throw new Problem(needs)
@@ -856,7 +856,7 @@ function listChats(runs) {
   }
   for (const [id, f] of fits) { const chat = chats.find((c) => c.id === id); if (chat) Object.assign(chat, { building: isFitting(id), question: !!f.asks }) }
   const there = new Map([...new Set(chats.map((c) => c.folder))].map((f) => [f, fs.existsSync(f)]))
-  return chats.map(({ first, ...c }) => ({ ...c, name: nameOf(c.id, first), project: path.basename(c.folder), gone: !there.get(c.folder), unseen: !c.building && !!settings.unseen?.includes(c.id), sent: settings.sent?.[c.id] ?? c.at }))
+  return chats.map(({ first, ...c }) => ({ ...c, name: nameOf(c.id, first), project: path.basename(c.folder), gone: !there.get(c.folder), archived: !!settings.archived?.includes(c.id), unseen: !c.building && !!settings.unseen?.includes(c.id), sent: settings.sent?.[c.id] ?? c.at }))
     .sort((a, b) => (a.sent < b.sent ? 1 : -1))
 }
 
@@ -890,6 +890,18 @@ function search(text) {
   return { found }
 }
 
+// Out of the way, with everything kept. Whatever is built in it next brings it back.
+function archive(id, away = true) {
+  const chat = typeof id === 'string' && state().chats.find((c) => c.id === id)
+  if (!chat) throw new Problem('That conversation isn’t available any more.', 404)
+  if (away && chat.building) throw new Problem('This conversation is still building. Stop it first.', 409)
+  putBack(id)
+  if (!away) return
+  save({ archived: [...settings.archived ?? [], id] }); seen(id)
+  if (view().chat === id) { leave(null); save({ project: null, startNew: null }) }
+}
+const putBack = (id) => { if (settings.archived?.includes(id)) save({ archived: settings.archived.filter((c) => c !== id) }) }
+
 // Removes a conversation's saved versions for good. Your project isn't touched.
 function deleteChat(id) {
   if (typeof id !== 'string' || !/^\d{4}-[\w-]+$/.test(id)) throw new Problem('That conversation isn’t available any more.', 404)
@@ -904,7 +916,7 @@ function deleteChat(id) {
   if (view().chat === id) save(unpick())
   closeChat(id, { project: null, who: null })
   const without = (all = {}) => Object.fromEntries(Object.entries(all).filter(([chat]) => chat !== id))
-  save({ names: without(settings.names), sent: without(settings.sent) }); seen(id)
+  save({ names: without(settings.names), sent: without(settings.sent) }); seen(id); putBack(id)
   forget(id)
   for (const run of mine) { retakes.get(run)?.kill(); waits.delete(run); fs.rmSync(dirOf(run), { recursive: true, force: true }); cache.delete(run) }
 }
@@ -1208,6 +1220,8 @@ const actions = {
   rename: ({ id, name }) => rename(id, name),
   search: ({ text }) => search(text),
   reopen: ({ id }) => reopen(id),
+  archive: ({ id }) => archive(id),
+  putback: ({ id }) => archive(id, false),
   delete: ({ id }) => deleteChat(id),
   fit: ({ run, name, say }) => fitIn(run, name, say),
   choosefit: ({ run, answers }) => chooseFit(run, answers),
@@ -1225,7 +1239,7 @@ const actions = {
 }
 
 // Only what you do yourself moves a conversation up in the list.
-const SENDS = ['build', 'wait', 'sendnow', 'resume', 'goon', 'also', 'compare', 'answer']
+const SENDS = ['build', 'wait', 'sendnow', 'resume', 'goon', 'also', 'compare', 'decide', 'answer']
 
 async function readBody(req, limit) {
   let text = ''

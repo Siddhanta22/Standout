@@ -1225,6 +1225,36 @@ test('you can show where a project went, and one that looks different is only us
   assert.deepEqual([r.found, r.state.project], ['recipes', wrong])
 })
 
+test('an archived chat is out of the way with everything kept, and a new message brings it back', async () => {
+  const t = await app()
+  let s = await t.build('Opening hours')
+  const one = s.chat
+  await t.post('use', { name: 'claude' })
+  await t.post('fresh', { folder: t.project })
+  await t.post('build', { request: 'LATE-claude LATE-codex' })
+  const two = (await t.state()).chat, away = (x) => x.chats.filter((c) => c.archived).map((c) => c.id)
+  assert.equal((await t.post('archive', { id: two })).status, 409)
+  for (const id of ['2026-nothing', '', null, [one]]) assert.equal((await t.post('archive', { id })).status, 404)
+  s = (await t.post('archive', { id: one })).state
+  assert.deepEqual([away(s), s.chat], [[one], two]) // you stay where you are
+  await t.post('archive', { id: one })
+  fs.writeFileSync(path.join(t.home, 'go'), ''); await t.until((x) => !x.live)
+  s = (await t.post('archive', { id: two })).state
+  assert.deepEqual([away(s).length, s.screen, s.project], [2, 'home', null]) // the one you were in makes room for something new
+  t.child.kill(); await t.start()
+  assert.deepEqual(Object.keys((await t.post('search', { text: 'opening' })).found), [one])
+  s = (await t.post('reopen', { id: one })).state
+  assert.deepEqual([away(s).length, s.turns[0].used], [2, 'claude']) // looking isn't enough to bring it back
+  assert.deepEqual((await t.post('undo', { run: s.turns[0].id })).conflicts, [])
+  assert.equal(away(await t.state()).length, 2)
+  await t.post('build', { request: 'more', change: { run: s.turns[0].id, name: 'claude' } })
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([away(s), s.chats[0].id], [[two], one])
+  assert.deepEqual(away((await t.post('putback', { id: two })).state), [])
+  await t.post('archive', { id: two }); await t.post('delete', { id: two })
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(t.root, 'runs', 'settings.json'))).archived, [])
+})
+
 test('searching looks at names and at what you wrote', async () => {
   const t = await app()
   await t.build('NAMED please')
