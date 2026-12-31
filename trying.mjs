@@ -55,6 +55,7 @@ Reply with:
   - Only things the request itself asks for, the most important first. Don't add wishes of your own.
   - Each is one short plain sentence saying what someone does or sees, such as "A customer orders a cake for pickup".
   - Don't guess at names of buttons or pages.
+  - Whoever tries it sees only the finished result, so never ask them to compare it with an earlier or another version.
   - Leave out anything that needs a real payment, a real email or a private key, and anything a person can't see, such as speed.
 ${testsRules}`
 
