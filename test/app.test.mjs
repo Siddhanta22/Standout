@@ -82,12 +82,12 @@ test('typing goes on from the best result, and with no clear best your message w
   await t.post('internet', { allow: false })
   await t.build('do it')
   const browser = await openBrowser({ internet: true }), on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
-  const picks = () => on(`return [...document.querySelectorAll('.go input')].map((x) => [x.id.split('-').at(-1), x.checked])`)
+  const picks = () => on(`return [...document.querySelectorAll('.go .take')].map((x) => [x.id.split('/').at(-1), x.textContent, x.classList.contains('main')])`)
   const type = (text) => on(`const box = document.getElementById('ask'); box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event('input')); box.form.requestSubmit()`)
   const shown = async (ok) => { for (let i = 0; i < 100; i++) { if (ok(await picks())) return picks(); await new Promise((r) => setTimeout(r, 100)) } throw new Error(JSON.stringify(await picks())) }
   try {
     await browser.go(t.url)
-    assert.deepEqual(await shown((x) => x.length), [['claude', true], ['codex', false]])
+    assert.deepEqual(await shown((x) => x.length), [['claude', 'Add to my project', true], ['codex', 'Add to my project', false]])
     assert.deepEqual(await on(`return [document.querySelector('.turn h2').textContent, document.querySelector('.tag').textContent]`), ['Claude’s stands out', 'Standout'])
     await on(`document.getElementById('list').click()`)
     assert.match(await on(`return document.querySelector('.chat').title`), /Claude’s stands out/)
@@ -95,38 +95,36 @@ test('typing goes on from the best result, and with no clear best your message w
     await type('SECOND SPLIT')
     let s = await t.until((x) => x.turns.length === 2)
     assert.equal(s.turns[0].continued, 'claude')
-    assert.deepEqual((await shown((x) => x.length && !x.some(([, on]) => on))).map(([n]) => n).sort(), ['claude', 'codex'])
+    assert.deepEqual((await shown((x) => x.length && !x.some(([, , main]) => main))).map(([n]) => n).sort(), ['claude', 'codex'])
     assert.equal(await on(`return document.querySelector('.turn:last-of-type h2').textContent`), 'A close call')
     await type('do it again')
     await new Promise((r) => setTimeout(r, 500))
     s = await t.state()
     assert.deepEqual([s.live, s.turns.length, await on(`return document.getElementById('ask').value`)], [null, 2, 'do it again'])
-    await on(`document.querySelector('.go input[id$=codex]').click()`)
+    assert.deepEqual((await picks()).map(([, text]) => text), ['Build on this one', 'Build on this one'])
+    await on(`document.querySelector('.go .take[id$=codex]').click()`)
     s = await t.until((x) => x.turns.length === 3)
     assert.deepEqual([s.turns[1].continued, s.request], ['codex', 'do it again'])
   } finally { await browser.close() }
 })
 
-test('the line above the message box counts what isn’t in your project, and adds it all at once', { skip: !findBrowser() && 'no browser here' }, async () => {
+test('adding a version says which earlier changes come along, and they go in and out together', { skip: !findBrowser() && 'no browser here' }, async () => {
   const t = await app()
   await t.post('internet', { allow: false })
   await t.build('do it')
   await t.build('SECOND')
   const browser = await openBrowser({ internet: true }), on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
-  const line = () => on(`return document.querySelector('.waiting span')?.textContent ?? null`)
-  const until = async (want) => { for (let i = 0; i < 100; i++) { if (await line() === want) return; await new Promise((r) => setTimeout(r, 100)) } throw new Error(await line()) }
+  const until = async (want) => { for (let i = 0; i < 100; i++) { if (want.test(await on(`return document.querySelector('.turn:last-of-type')?.textContent ?? ''`))) return; await new Promise((r) => setTimeout(r, 100)) } throw new Error(await on(`return document.body.textContent`)) }
+  const press = (text) => on(`[...document.querySelectorAll('.turn:last-of-type button')].find((b) => b.textContent === '${text}').click()`)
   try {
     await browser.go(t.url)
-    await until('2 changes not in your project yet')
-    await on(`document.getElementById('pick-changes').click()`)
-    assert.deepEqual(await on(`return [...document.querySelectorAll('.changes li')].map((x) => [...x.children].map((y) => y.textContent))`), [['do it', 'Claude', 'Standout'], ['SECOND', 'Claude', 'Standout']])
+    await until(/Which one do you want\?Adding one also adds your earlier change: do it/)
     assert.equal(t.read('made.txt'), null)
-    await on(`document.getElementById('add-all').click()`)
-    await until(null)
+    await press('Add to my project')
+    await until(/Both changes are in your project3 files changed in project\. Undo puts them back the way they were\./)
     assert.deepEqual([t.read('made.txt'), t.read('second.txt')], ['<b>by claude</b>\n', 'second by claude\n'])
-    assert.match(await on(`return document.querySelector('.turn:last-of-type').textContent`), /Both changes are in your project/)
-    await on(`[...document.querySelectorAll('button')].find((b) => b.textContent === 'Undo').click()`)
-    await until('2 changes not in your project yet')
+    await press('Undo')
+    await until(/Which one do you want/)
     assert.deepEqual([t.read('made.txt'), t.read('second.txt')], [null, null])
   } finally { await browser.close() }
 })
@@ -1243,7 +1241,7 @@ test('the packages question comes once, and installs show while the build goes o
     assert.match(await until(`document.querySelector('.out')?.textContent`), /added 3 packages/)
     fs.writeFileSync(path.join(t.home, 'go2'), '')
     await t.until((x) => !x.live)
-    await until(`!!document.querySelector('.go input')`)
+    await until(`!!document.querySelector('.go .take')`)
     await ask('SECOND')
     const s = await t.until((x) => x.turns.length === 2) // and it isn't asked again
     assert.equal(s.internet, false)
@@ -1684,7 +1682,7 @@ test('Up next in the chat: add, edit, remove, stop, and pick a version', { skip:
     await until(`${label} === 'Up next, once you’ve picked a version'`)
     await send('and a map') // still only one
     await until(`${waiting} === 'make it green\\nand a map'`)
-    await on(`const pick = document.querySelectorAll('.go input')[1]; pick.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); pick.click()`)
+    await on(`document.querySelectorAll('.go .take')[1].click()`)
     await until(`!document.getElementById('up-next')`)
     const s = await t.until((x) => !x.live && x.turns?.length === 2)
     assert.deepEqual([s.turns[1].request, s.next], ['make it green\nand a map', null])
