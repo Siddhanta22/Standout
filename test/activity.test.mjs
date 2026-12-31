@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { activity, doing, ending, installs } from '../activity.mjs'
 
+const HELPER = '/runs/ab12/both-demo.js'
 const show = (e) => activity(JSON.stringify(e), '/runs/ab12').map((x) => [x.text, x.code])
 const claude = (...content) => ({ type: 'assistant', message: { content } })
 const codex = (type, item) => ({ type, item })
@@ -61,4 +62,16 @@ test('the closing message, and why it failed', () => {
   assert.deepEqual(ending(lines({ type: 'result', is_error: true, result: 'Limit reached' })).problem, 'Limit reached')
   assert.deepEqual(ending(lines(codex('item.completed', { type: 'agent_message', text: 'one' }), codex('item.completed', { type: 'agent_message', text: 'two' }))), { said: 'two', problem: null })
   assert.equal(ending(lines({ type: 'turn.failed', error: { message: 'usage limit' } })).problem, 'usage limit')
+})
+
+test('the helper file for the pictures is never mentioned', () => {
+  const claude = (name, input) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id: '1', name, input }] } })
+  const now = (e) => doing(JSON.stringify(e), '/runs/ab12')
+  for (const e of [claude('Write', { file_path: HELPER }), claude('Edit', { file_path: HELPER }), claude('Bash', { command: 'node --check both-demo.js' }), { type: 'item.completed', item: { type: 'file_change', changes: [{ kind: 'add', path: HELPER }] } }]) {
+    assert.deepEqual(show(e), [])
+    assert.doesNotMatch(JSON.stringify(now(e)), /both-demo/)
+  }
+  assert.deepEqual(now(claude('Edit', { file_path: HELPER })), { kind: 'edit', what: '' }) // it still says that it's editing
+  assert.deepEqual(show(claude('Edit', { file_path: '/runs/ab12/index.html' })), [['Edited', 'index.html']])
+  assert.deepEqual(show({ type: 'assistant', message: { content: [{ type: 'text', text: 'I also added both-demo.js.' }] } }), [])
 })
