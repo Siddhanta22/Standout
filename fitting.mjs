@@ -5,6 +5,7 @@ const MOST = 3 // questions. More than that is a job for an agent, not for you
 const ROOM = 60_000 // characters of clashing parts
 const AROUND = 12 // lines
 export const MARKS = ['your project', 'before', 'this version']
+export const BESIDE = 'from-this-version' // a folder, only while an agent works
 const OPENS = `<<<<<<< ${MARKS[0]}`, CLOSES = `>>>>>>> ${MARKS[2]}`
 
 export const stillMarked = (text) => text.split('\n').some((l) => [OPENS, CLOSES].includes(l.trimEnd()))
@@ -59,7 +60,7 @@ export function readChoices(answer) {
 export const wholeFile = ({ file, yours, theirs }, name) => ({ file, question: `Which ${file.split('/').at(-1)} should it be?`,
   project: !yours ? 'Leave it out' : theirs ? 'The one you have now' : 'Keep it', version: !theirs ? 'Remove it' : yours ? `${NAMES[name]}’s` : `Bring back ${NAMES[name]}’s` })
 
-export const fitPrompt = (about, { marked, locks, online }, decided) => `Fit two changes to this project together, in the current folder.
+export const fitPrompt = (about, { marked, locks, online, beside = [] }, decided, say) => `Fit two changes to this project together, in the current folder.
 
 A version was made for the request below. Meanwhile the project changed in the same places. The folder has the project as it is now, with everything from the version that didn't clash already in it.
 
@@ -76,7 +77,14 @@ ${CLOSES}
 Turn each place into the one text that does what both changes meant to do, and remove all of those marker lines.` : ''}${decided.length ? `
 
 The person has decided this. Follow it everywhere, also where something else in the project depends on it:
-${decided.map((d) => `- ${d.question} ${d.answer} (what ${d.from === 'version' ? 'the version' : 'the project'} has)`).join('\n')}` : ''}${locks.length ? `
+${decided.map((d) => `- ${d.question} ${d.answer} (${d.from === 'you' ? 'in their own words' : `what ${d.from === 'version' ? 'the version' : 'the project'} has`})`).join('\n')}` : ''}${say ? `
+
+The person said how they want this solved. Follow it, also where that changes something both sides had:
+<their_words>
+${say}
+</their_words>` : ''}${beside.length ? `
+
+The project's own ${beside.join(', ')} ${beside.length > 1 ? 'are' : 'is'} in place. What the version has instead is in the ${BESIDE} folder, if it has any. Do what the person said with ${beside.length > 1 ? 'them' : 'it'}, and don't refer to that folder anywhere: it is removed afterwards.` : ''}${locks.length ? `
 
 ${locks.join(' and ')} still ${locks.length > 1 ? 'match' : 'matches'} the project from before. ${online ? 'Bring it up to date with the project\'s package manager.' : 'You have no internet access, so leave it.'}` : ''}
 

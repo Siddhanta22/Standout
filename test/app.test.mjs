@@ -1018,6 +1018,36 @@ test('two answers to the same thing: you choose, and nothing changes until you d
   }
 })
 
+test('a clash can be settled in your own words, also after it didn’t fit', async () => {
+  let t = await clash('EITHER')
+  await t.post('fit', { run: t.run, name: 'claude' })
+  await t.until((x) => x.fit?.asks)
+  for (const answers of [[{ text: '  ' }], [{}], [{ text: 5 }], [null]]) assert.equal((await t.post('choosefit', { run: t.run, answers })).status, 400)
+  assert.equal((await t.post('choosefit', { run: t.run, answers: [{ text: '8 to 5, closed on Sundays' }] })).status, 200)
+  assert.equal((await t.until((x) => !x.fit)).used, 'claude')
+  assert.equal(t.read('page.txt'), t.page('8 to 5, closed on Sundays'))
+  // A file that can't be combined by hand: the agent gets both, and nothing of that is left behind.
+  t = await clash('LOGO')
+  fs.writeFileSync(path.join(t.project, 'logo.bin'), Buffer.from([0, 9]))
+  await t.post('fit', { run: t.run, name: 'claude' })
+  assert.equal((await t.until((x) => x.fit?.asks)).fit.asks[0].question, 'Which logo.bin should it be?')
+  await t.post('choosefit', { run: t.run, answers: [{ text: 'mine with a border' }] })
+  assert.equal((await t.until((x) => !x.fit)).used, 'claude')
+  assert.deepEqual([...fs.readFileSync(path.join(t.project, 'logo.bin'))], [0, 9, 0, 1, 6])
+  assert.equal(fs.existsSync(path.join(t.project, 'from-this-version')), false)
+  // It couldn't be finished, and then you say how.
+  t = await clash('LEFTOPEN EITHER')
+  await t.post('fit', { run: t.run, name: 'claude' })
+  await t.until((x) => x.fit?.asks)
+  await t.post('choosefit', { run: t.run, answers: ['project'] })
+  await t.until((x) => x.fit?.error)
+  assert.equal((await t.post('fit', { run: t.run, name: 'claude', say: ' ' })).status, 400)
+  assert.equal((await t.post('fit', { run: t.run, name: 'claude', say: 'use both, one below the other' })).status, 200)
+  const s = await t.until((x) => !x.fit || x.fit.asks || x.fit.error)
+  assert.match(t.prompts(), /<their_words>\nuse both, one below the other/)
+  assert.ok(s.fit?.error && !s.fit.asks) // this one never finishes, and doesn't ask the same again
+})
+
 test('what doesn’t fit, or breaks something, never reaches the project', async () => {
   for (const [word, why] of [['UNFIT-claude UNFIT-codex', /couldn’t finish it this time/], ['LEFTOPEN', /still open/], ['FITBREAKS', /tests fail/]]) {
     const t = await clash(word)

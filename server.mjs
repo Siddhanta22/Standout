@@ -713,7 +713,8 @@ function changedBy(t, files) {
 }
 const called = (t, x) => (x.chat === t.chat ? x.request : nameOf(x.chat, turnsOf(x.chat)[0].id) ?? x.request)
 // Fits it together in a copy, and only then puts it in the project. You're only asked about what can't both be true.
-async function fitIn(id, name, tries = 0) {
+async function fitIn(id, name, say, tries = 0) {
+  if (say !== undefined) say = ownWords(say)
   const live = liveRun(id)
   if (live?.child) { if (live.child.connected) finishNow(live); await live.over }
   const { t, copy } = mayGoIn(id, name), look = useVersion(t.project, dirOf(id), name, copy, { check: true })
@@ -721,7 +722,7 @@ async function fitIn(id, name, tries = 0) {
   dropFit(t.chat)
   const theirs = changedBy(t, look.conflicts), place = path.join(dirOf(id), `fit-${Date.now()}`), full = readJson(path.join(dirOf(id), 'result.json')).results[name]
   fs.mkdirSync(place)
-  fs.writeFileSync(path.join(place, 'turn.json'), JSON.stringify({ fit: true, of: dirOf(id), name, version: copy, project: t.project, request: inFull(t), theirs: theirs.map((x) => x.request), checks: full.checks, crash: t.results[name].crash, shown: !!t.results[name].shot && !t.results[name].file,
+  fs.writeFileSync(path.join(place, 'turn.json'), JSON.stringify({ fit: true, of: dirOf(id), name, version: copy, project: t.project, say, request: inFull(t), theirs: theirs.map((x) => x.request), checks: full.checks, crash: t.results[name].crash, shown: !!t.results[name].shot && !t.results[name].file,
     who: [name, ...agentsOf(t.ticked ?? t.who).filter((n) => n !== name)].filter((n, i, all) => !isOut(n) || all.every(isOut)), level: readJson(path.join(dirOf(id), 'turn.json'), {}).level ?? settings.level, ...answers(t.project) }))
   const child = fork(path.join(HERE, 'both.mjs'), ['--run', place], { silent: true, env: { ...process.env, BOTH_RUNS: RUNS, STANDOUT_PORT: String(server.address().port) } })
   const f = { child, place, id: path.basename(place), run: id, name, with: theirs.map((x) => x.name), asks: null, asked: false, error: null, names: [], steps: {}, doing: {}, started: {}, ended: {}, did: {} }
@@ -749,16 +750,17 @@ async function fitIn(id, name, tries = 0) {
       const r = useVersion(t.project, place, 'fit', done.copy, { into: dirOf(id), as: name })
       if (!r.conflicts.length) return isIn(t, name, look.skipped, { by: done.by, with: f.with, asked: f.asked, place: path.basename(place) })
       if (tries > 1) throw new Problem('Your project keeps changing in the same place. Try again when the other changes are in.')
-      fitIn(id, name, tries + 1).catch((e) => { f.error = e.message; fits.set(t.chat, f) }) // it changed again meanwhile
+      fitIn(id, name, say, tries + 1).catch((e) => { f.error = e.message; fits.set(t.chat, f) }) // it changed again meanwhile
     } catch (e) { f.error = e.message; if (!(e instanceof Problem)) console.error(e) }
     finishedUnseen(t.chat)
   })
 }
+const ownWords = (text) => { if (typeof text !== 'string' || !text.trim()) throw new Problem('Type what you’d like instead.'); return text.trim().slice(0, 4000) }
 function chooseFit(run, answers) {
   const f = fits.get(view().chat)
   if (!f?.asks || f.run !== run) throw new Problem('That question isn’t waiting for an answer any more.', 409)
-  if (!Array.isArray(answers) || answers.length !== f.asks.length || !answers.every((a) => ['project', 'version'].includes(a))) throw new Problem('Choose one of the two.')
-  f.child.send({ answers }); f.asks = null; f.asked = true
+  if (!Array.isArray(answers) || answers.length !== f.asks.length || !answers.every((a) => ['project', 'version'].includes(a) || a?.text)) throw new Problem('Choose one, or type what you’d like instead.')
+  f.child.send({ answers: answers.map((a) => (a.text ? { text: ownWords(a.text) } : a)) }); f.asks = null; f.asked = true
 }
 // Nothing of it is in the project yet, so there's nothing to undo.
 function dropFit(chat) {
@@ -1138,7 +1140,7 @@ const actions = {
   search: ({ text }) => search(text),
   reopen: ({ id }) => reopen(id),
   delete: ({ id }) => deleteChat(id),
-  fit: ({ run, name }) => fitIn(run, name),
+  fit: ({ run, name, say }) => fitIn(run, name, say),
   choosefit: ({ run, answers }) => chooseFit(run, answers),
   tell: ({ run, text }) => tellOther(run, text),
   donttell: ({ run }) => { const here = liveHere(), m = here && between(here.id, run); if (m) m.state = 'over' },

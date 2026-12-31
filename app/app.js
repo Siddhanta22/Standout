@@ -261,6 +261,7 @@ async function send() {
   if (state.paused?.question) return sendAnswer()
   const { chat } = state, text = draft, files = attached
   if (!text.trim()) { say('Type what you want first.'); return focusAsk() }
+  if (sayingFit()) return sayFit()
   if (working() || (state.next && goingOn() === null)) return sendLater()
   if (goingOn() === null) return askPick()
   askToNotify()
@@ -452,16 +453,28 @@ async function chooseFit(which) {
   ui.fitting = []; draw()
   if (r) document.getElementById('drop-fit')?.focus({ preventScroll: true })
 }
+// Your own answer, typed in the box below. It's about the question you're looking at, so the next one starts fresh.
+const fitKey = () => state.fit && (state.fit.asks || state.fit.error) && `${state.fit.id}/${ui.fitting.length}`
+const sayingFit = () => !!ui.fitElse && ui.fitElse === fitKey()
+const elseFit = () => h('button.else', { type: 'button', id: 'else-fit', 'aria-pressed': String(sayingFit()), onclick: () => { ui.fitElse = sayingFit() ? null : fitKey(); draw(); if (ui.fitElse) focusAsk() } }, svg(ICONS.pencil, 18), 'Something else…')
+async function sayFit() {
+  if (ui.busy) return
+  const text = draft, { chat, fit: { run, name, asks } } = state
+  if (attached.length) return say('Files can’t be added to this answer. Say it in words, or remove them first.')
+  draft = ''; pressedAt = Date.now(); ui.fitElse = null
+  if (asks) { await chooseFit({ text }); if (state.fit?.asks && !ui.fitting.length) giveBack(chat, text, []); return }
+  if (!await act('fit', { run, name, say: text })) giveBack(chat, text, [])
+}
 async function dropFit() { ui.fitting = []; if (await act('dropfit')) focusAsk() }
 // The version and the project changed the same thing. This takes the place of its card until it's settled.
 function fitting(t) {
   const { name, with: them, asks, error, names } = state.fit, mine = h('b.named', {}, face(name, 16), `${NAMES[name]}’s version`)
   if (error) return h('.card.stack', {}, heading('These don’t fit together yet'), h('p', {}, error), h('p', {}, 'Your project is just as it was. You can keep it that way, or put ', mine, ' over the newer changes. Undo would bring those back.'),
-    h('.row', {}, button('Keep my changes', dropFit, 'main'), button('Try again', async () => { ui.fitting = []; await act('fit', { run: t.id, name }) }), button('Replace them', () => use(t.id, name, true), 'link')))
+    h('.row', {}, button('Keep my changes', dropFit, 'main'), button('Try again', async () => { ui.fitting = []; await act('fit', { run: t.id, name }) }), button('Replace them', () => use(t.id, name, true), 'link')), elseFit())
   if (asks) {
     const at = asks[ui.fitting.length] ?? asks.at(-1), pick = (which, text) => h('button', { type: 'button', id: `pick-${which}`, onclick: () => chooseFit(which) }, h('b', {}, at[which]), h('span.small.soft', {}, text))
     return h('.card.stack', {}, asks.length > 1 && h('p.small.soft', {}, `${ui.fitting.length + 1} of ${asks.length}`), heading(at.question), h('p', {}, 'Your project says one thing and ', mine, ' says another.'),
-      h('.either', { role: 'group', 'aria-label': at.question }, pick('project', `In your project now, from ${others(them)}`), pick('version', 'From this chat')),
+      h('.either', { role: 'group', 'aria-label': at.question }, pick('project', `In your project now, from ${others(them)}`), pick('version', 'From this chat')), elseFit(),
       h('div', {}, button('Not now', dropFit, 'link')))
   }
   const [n] = names, watched = n && ui.watch.includes(n)
@@ -1028,7 +1041,7 @@ function composer(first) {
   return h('form.card.stack.composer', { onsubmit: (e) => { e.preventDefault(); send() } },
     !first && h('label.hidden', { for: 'ask' }, state.paused?.question ? state.paused.question.question : 'What’s next?'),
     attachments(attached, (p) => h('button', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => write(draft, attached.filter((x) => x !== p)) }, svg(ICONS.cross, 14))),
-    h('textarea', { id: 'ask', placeholder: first ? (state.started ? 'Describe a change, or paste an error' : hint) : !state.paused?.question ? (ui.other && ui.other === state.turns?.at(-1)?.id && !ui.change ? 'What would you like instead?' : 'What’s next?') : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (working()) document.getElementById('send').hidden = !draft.trim() && !attached.length; if (first) readAlong(); if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
+    h('textarea', { id: 'ask', placeholder: first ? (state.started ? 'Describe a change, or paste an error' : hint) : !state.paused?.question ? (sayingFit() || (ui.other && ui.other === state.turns?.at(-1)?.id && !ui.change) ? 'What would you like instead?' : 'What’s next?') : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (working()) document.getElementById('send').hidden = !draft.trim() && !attached.length; if (first) readAlong(); if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
       onpaste: (e) => { const files = [...e.clipboardData.files]; const text = e.clipboardData.getData('text/plain'); if (files.length && !text) { e.preventDefault(); addFiles(files) } else if (isLong(text) && attached.length < MOST) { e.preventDefault(); addFiles([new File([text], PASTED, { type: 'text/plain' })]) } }, // copied text can bring a picture of itself along
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!e.repeat) send() } } }),
     h('.tools', {},

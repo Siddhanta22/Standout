@@ -19,7 +19,7 @@ import { answer, antigravity, conversation, tooEarly } from './antigravity.mjs'
 import { after, awake } from './awake.mjs'
 import { contenders, decide } from './outcome.mjs'
 import { askPrompt, askSchema, readAsk } from './asking.mjs'
-import { MARKS, choicePrompt, choiceSchema, fitPrompt, readChoices, stillMarked, wholeFile } from './fitting.mjs'
+import { BESIDE, MARKS, choicePrompt, choiceSchema, fitPrompt, readChoices, stillMarked, wholeFile } from './fitting.mjs'
 import { inFull, lastWord, passedOn, readNote, withoutSample } from './conversation.mjs'
 import { findPostgres, needsPostgres, notSetUp, readSettings, settingsPrompt, settingsSchema, startPostgres } from './database.mjs'
 import { openGate, packageSites, settled } from './gate.mjs'
@@ -786,21 +786,24 @@ async function fit() {
   const own = path.join(version, 'node_modules')
   if (fs.existsSync(own)) addMissing(own, path.join(copy, 'node_modules'))
   const about = { request: job.request, theirs }
-  let choices = marked.length ? null : []
+  let choices = marked.length && !job.say ? null : [] // you've said how you want it, so there's nothing left to ask
   for (const n of Object.keys(bins)) choices ??= readChoices(await quick(n, bins[n], choicePrompt(about, marked.map((f) => ({ path: f, text: fs.readFileSync(path.join(copy, f), 'utf8') }))), choiceSchema, path.join(appRun, `choices-${n}`)))
   if (!choices) throw cannot('Your agents couldn’t look at it just now.')
   const all = [...choices, ...whole.map((w) => wholeFile(w, name))]
-  const answers = all.length ? await new Promise((ok) => { decided = ok; tell({ asks: all.map(({ question, project: yours, version: its }) => ({ question, project: yours, version: its })) }) }) : []
-  const chosen = all.map((c, i) => ({ ...c, from: answers[i] === 'version' ? 'version' : 'project', answer: answers[i] === 'version' ? c.version : c.project }))
+  const answers = job.say ? [] : all.length ? await new Promise((ok) => { decided = ok; tell({ asks: all.map(({ question, project: yours, version: its }) => ({ question, project: yours, version: its })) }) }) : []
+  const chosen = job.say ? [] : all.map((c, i) => (answers[i].text ? { ...c, from: 'you', answer: answers[i].text } : { ...c, from: answers[i] === 'version' ? 'version' : 'project', answer: answers[i] === 'version' ? c.version : c.project }))
+  // Files that can't be combined by hand stay as they are in the project, with the version's next to them to make something of.
+  const beside = job.say ? all.flatMap((c) => c.file ?? []) : chosen.filter((c) => c.file && c.from === 'you').map((c) => c.file), told = !!job.say || chosen.some((c) => c.from === 'you')
+  for (const f of beside) if (fs.existsSync(path.join(version, f))) { const to = path.join(copy, BESIDE, f); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(path.join(version, f), to) }
   for (const c of chosen) if (c.file && c.from === 'version') takeFile(copy, version, c.file)
   let by = null
-  if (marked.length || (locks.length && online)) {
+  if (marked.length || told || (locks.length && online)) {
     copyFolder(copy, laid)
     let why = 'no agent is available'
     for (const n of Object.keys(bins)) {
       if (fs.readdirSync(copy).length === 0) copyFolder(`${laid}/.`, copy)
       step(n, 'Building')
-      const r = await build(n, bins[n], copy, fitPrompt(about, { marked, locks, online }, chosen), FIT_LIMIT)
+      const r = await build(n, bins[n], copy, fitPrompt(about, { marked, locks, online, beside }, chosen, job.say), FIT_LIMIT)
       fs.appendFileSync(path.join(appRun, 'fit.log'), `${r.out}\n${r.err}\n`)
       const left = marked.filter((f) => fs.existsSync(path.join(copy, f)) && stillMarked(fs.readFileSync(path.join(copy, f), 'utf8')))
       if (r.ok && !left.length) { by = n; break }
@@ -811,6 +814,7 @@ async function fit() {
     }
     if (!by) throw cannot(why ? `Your agents couldn’t finish it: ${why}.` : 'Your agents couldn’t finish it this time.')
     fs.rmSync(laid, { recursive: true, force: true })
+    fs.rmSync(path.join(copy, BESIDE), { recursive: true, force: true })
   }
   const maker = by ?? name
   step(maker, 'Checking that it works')
