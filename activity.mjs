@@ -1,5 +1,10 @@
 // Turns what the agents print while they work into short lines a person can follow.
 
+import { DEMO } from './files.mjs'
+import { withoutSample } from './conversation.mjs'
+
+// The sample data is only for the pictures, so nobody has to wonder what it is.
+const helper = (text) => (text ?? '').includes(DEMO)
 const parse = (line) => { try { return JSON.parse(line) } catch { return null } }
 const cut = (text, max) => (text.length > max ? `${text.slice(0, max)}…` : text)
 const did = (text, code = '') => ({ text, code: cut(code, 200) })
@@ -78,7 +83,8 @@ export function activity(line, copy) {
   else if (e?.type === 'item.completed' && e.item?.type === 'file_change') found = (e.item.changes ?? []).map((c) => did({ add: 'Wrote', delete: 'Deleted' }[c.kind] ?? 'Edited', c.path))
   else if (e?.event === 'step_update' && e.step_update) found = [pieces(e.step_update)]
   const short = (s) => s.replaceAll(`${copy}/`, '').replaceAll(copy, '.')
-  return found.filter((x) => x && (x.text || x.code || x.installed)).map((x) => ({ ...x, text: short(x.text), code: short(x.code), ...(x.out && { out: short(x.out) }) }))
+  return found.filter((x) => x && (x.text || x.code || x.installed)).filter((x) => x.installing || !helper(x.code))
+    .map((x) => ({ ...x, text: withoutSample(short(x.text)), code: short(x.code), ...(x.out && { out: short(x.out) }) })).filter((x) => x.text || x.code || x.installed)
 }
 
 // What it's doing at this moment, for its line on the page: { kind, what } when something begins, { over: true } when that ends, null if nothing changed.
@@ -104,6 +110,7 @@ function looks(command) {
 export function doing(line, copy) {
   const at = moment(line)
   const short = (s) => s.replaceAll(`${copy}/`, '').replaceAll(copy, '.')
+  if (helper(at?.what) || helper(at?.code)) return { ...at, what: '', ...(at.code !== undefined && { code: '' }) }
   return at?.kind ? { ...at, what: short(at.what), ...(at.code !== undefined && { code: short(at.code) }) } : at
 }
 function moment(line) {
