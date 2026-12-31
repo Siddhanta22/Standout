@@ -95,6 +95,8 @@ if (prompt === '/usage') {
   if (dry && !prompt.includes('You already started on this')) { fs.writeFileSync('half.txt', `half by ${me}`); console.error(`You've hit your usage limit.${dry[1] ? ` Try again in ${dry[1]}.` : ''}`); process.exit(1) }
   if (dry) fs.writeFileSync(`${process.env.HOME}/went-on`, prompt)
   if (says(`PAUSE-${me}`) && !fs.existsSync(`${process.env.HOME}/paused`)) { fs.writeFileSync(`${process.env.HOME}/paused`, ''); await new Promise((r) => setTimeout(r, 60_000)) } // slow only the first time
+  if (says(`UNADDED-${me}`) && prompt.includes('<added>')) { fs.writeFileSync('made.txt', 'half done'); console.error('service unavailable'); process.exit(1) }
+  if (says('HALF')) fs.writeFileSync('half.txt', `half by ${me}`)
   if (says(`LATE-${me}`)) while (!fs.existsSync(`${process.env.HOME}/go`)) await new Promise((r) => setTimeout(r, 100)) // until the test says so
   if (says(`QUIET-${me}`)) process.exit(1)
   if (says(`OUT-${me}`)) { console.error('Not logged in · Please run /login'); process.exit(1) }

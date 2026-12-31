@@ -30,7 +30,7 @@ import { screenshots } from './screenshots.mjs'
 import { caches, keptFrom, looksTested, readHow, readTests, testsPrompt, testsSchema } from './testing.mjs'
 import { filesIn, needsSetting, overview, planPrompt, planSchema, readPlan, tryAll, tryPrompt } from './trying.mjs'
 import { ranOut, readUsage } from './usage.mjs'
-import { SYSTEM, cleanEnv, copyFolder, findAgent, lockedAway, missing, sandboxed, sweep, toolsIn, workFolder } from './system.mjs'
+import { SYSTEM, cleanEnv, copyFolder, findAgent, lockedAway, lockedLater, missing, sandboxed, sweep, toolsIn, workFolder } from './system.mjs'
 
 const JUDGE_TIME_LIMIT = 5 * 60_000
 const ADVICE_TIME_LIMIT = 2 * 60_000
@@ -67,20 +67,38 @@ const step = (name, text, why, out) => tell({ agent: name, step: text, why, out 
 process.on('disconnect', () => process.exit(130)) // the app closed
 const quit = Object.fromEntries(Object.keys(AGENTS).map((n) => [n, new AbortController()])) // closes the app an agent's version is running in
 process.on('exit', () => Object.values(quit).forEach((q) => q.abort()))
-process.on('message', ({ stop: name }) => {
+// What you sent after they had started. Everyone gets it: whoever is at work goes on from what it has, and whoever was done starts again.
+const added = [], took = {} // took: agent -> how many of those it knows about
+const whole = (request) => [request, ...added].join('\n')
+const behind = (name) => took[name] < added.length && !stopped.has(name)
+const atWork = new Map() // agent -> its program, while it builds
+const resting = new Map() // agent -> tells it whether there's more to do
+let closed = false, planAgain = () => {}
+function take({ id, text, files }) {
+  if (closed) return tell({ took: id, ok: false })
+  added.push(text); sent.push(...files)
+  if (files.length) unpackPdfs(files, sentTo)
+  tell({ took: id, ok: true })
+  planAgain()
+  for (const child of atWork.values()) stop(child)
+  for (const [name, wake] of resting) if (behind(name) && wake(true)) resting.delete(name)
+}
+process.on('message', ({ stop: name, add }) => {
+  if (add) return take(add)
   stopped.add(name)
   quit[name]?.abort()
   for (const [child, agent] of running) if (agent === name) stop(child)
 })
 
-function run(cmd, args, { cwd, input = '', limit, extraEnv = {}, agent, onLine, onText }) {
-  if (stopped.has(agent)) return Promise.resolve({ ok: false, out: '', err: '', timedOut: false })
+function run(cmd, args, { cwd, input = '', limit, extraEnv = {}, agent, own, onLine, onText }) {
+  if (stopped.has(agent) || (own && behind(agent))) return Promise.resolve({ ok: false, out: '', err: '', timedOut: false })
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { cwd, env: { ...env, ...extraEnv }, detached: true })
     running.set(child, agent)
+    if (own) atWork.set(agent, child)
     let out = '', err = '', timedOut = false
     const callOff = limit ? after(limit, () => { timedOut = true; stop(child) }) : () => {} // building has none: you can always stop it yourself
-    const done = (code) => { callOff(); running.delete(child); resolve({ ok: code === 0, code, out, err, timedOut }) }
+    const done = (code) => { callOff(); running.delete(child); if (own) atWork.delete(agent); resolve({ ok: code === 0, code, out, err, timedOut }) }
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8')
     let line = ''
     child.stdout.on('data', (d) => {
@@ -125,8 +143,8 @@ function changes(gitDir, copy) {
 
 // ---------- 3. Building ----------
 
-const sent = job?.files ?? [], sentTo = appRun && path.join(appRun, 'files') // what came with the request
-const task = (request, about = described) => `${job?.memory ? `${job.memory}\n\n` : ''}<request>\n${inFull({ request, asked: job?.asked })}\n</request>${sent.length ? `\n\n${about(sent, sentTo)}` : ''}`
+const sent = [...job?.files ?? []], sentTo = appRun && path.join(appRun, 'files') // what came with the request
+const task = (request, about = described) => `${job?.memory ? `${job.memory}\n\n` : ''}<request>\n${inFull({ request: whole(request), asked: job?.asked })}\n</request>${sent.length ? `\n\n${about(sent, sentTo)}` : ''}`
 // Puts them where an agent or a judge may read them. Returns the pictures among them, which some agents have to be handed.
 function putFiles(copy) {
   if (!sent.length) return []
@@ -142,11 +160,13 @@ If the person has to do or know something before they can use the result, end yo
 // They want to look at their own page, but the sandbox stops a browser halfway, and then macOS tells you Chrome crashed.
 const NO_BROWSER = 'Browsers can’t open here, so don’t try to start one.'
 
-// `begun` is what it had already changed when it ran out of usage.
+// `begun` is what it had already changed when it ran out of usage, or when you added something: { files, later, did }.
+const listed = (files) => `${files.slice(0, 40).join(', ')}${files.length > 40 ? ' and more' : ''}`
+const sinceThen = ({ files, later, did }) => `\nYou were already working on this when the person added the following, which is also in the request above:\n<added>\n${later}\n</added>\n${files.length ? `Your work so far is in this folder: ${listed(files)}. Something may be half done. Look it over first, then` : 'Nothing has changed in this folder yet, so'} carry on until the whole request is done. Where the addition says something else than the request before it, the addition wins. Your final message is the only one the person reads, so cover everything you did, not only the addition.\n${did ? `\nThis is what you had done:\n<done_so_far>\n${did}\n</done_so_far>\n` : ''}`
 const buildPrompt = (request, rules, begun) => `Complete this request in the project in the current folder.
 
 ${task(request, toBuild)}
-${begun?.length ? `\nYou already started on this, and were cut off before you finished. Your work so far is in this folder: ${begun.slice(0, 40).join(', ')}${begun.length > 40 ? ' and more' : ''}. Something may be half done. Look it over first, then finish the job from there.\n` : ''}${rules ? `\n<project_rules>\n${rules}\n</project_rules>\n` : ''}
+${begun?.later ? sinceThen(begun) : begun?.length ? `\nYou already started on this, and were cut off before you finished. Your work so far is in this folder: ${listed(begun)}. Something may be half done. Look it over first, then finish the job from there.\n` : ''}${rules ? `\n<project_rules>\n${rules}\n</project_rules>\n` : ''}
 Work without asking questions; make sensible choices. Only change files in this folder. ${online ? 'You can use the internet to look things up and to install packages with npm. Never send anything from this project anywhere.' : 'There is no internet access, so use what is already installed.'} Don't start long-running servers. ${NO_BROWSER} Pictures of any page are taken for you afterwards. If you make a new web app that needs a server, let \`npm start\` start it, on the port in the PORT environment variable and without any other settings (if it needs a password, it makes one on first start and saves it in a file that Git ignores), unless the request or the project calls for something other than Node. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing. If they only asked a question, or for your opinion, change nothing either: answer it in your final message. Look at the project before you say anything about it, start with the answer itself, use plain words, and make it no longer than it needs to be.
 
 If the result is a plain web page (an index.html that opens directly), also save ${DEMO} in this folder: a short script that, run in the open page, fills it with realistic sample data through the page's own controls. It is only used to take screenshots and is removed afterwards, so don't link to it or mention it.
@@ -181,7 +201,7 @@ const claudeSettings = (downloads) => JSON.stringify({
 const claudeArgs = ['-p', '--safe-mode', '--strict-mcp-config', '--no-session-persistence']
 const codexArgs = ['exec', '--ignore-user-config', '--ignore-rules', '--ephemeral', '--skip-git-repo-check', '-c', 'approval_policy="never"']
 const codexLimits = (copy, downloads, net = online) => {
-  const q = JSON.stringify, places = { ':root': 'read', ...Object.fromEntries(lockedAway(copy).map((p) => [p, 'deny'])), ...Object.fromEntries(toolsIn().map((p) => [p, 'read'])), [copy]: 'write', [downloads]: 'write', ':tmpdir': 'write' }
+  const q = JSON.stringify, places = { ':root': 'read', ...Object.fromEntries([...lockedAway(copy), ...lockedLater(copy)].map((p) => [p, 'deny'])), ...Object.fromEntries(toolsIn().map((p) => [p, 'read'])), [copy]: 'write', [downloads]: 'write', ':tmpdir': 'write' }
   return ['default_permissions="own"', `permissions.own.filesystem={${Object.entries(places).map(([p, may]) => `${q(p)}=${q(may)}`).join(', ')}}`, `permissions.own.network={enabled=${net}}`,
     ...(net ? ['features.network_proxy=true', 'permissions.own.network.domains={"*"="allow"}'] : [])].flatMap((c) => ['-c', c])
 }
@@ -220,7 +240,7 @@ async function start(job, name, bin, about, options) {
   try {
     const go = () => run(set.cmd, set.args, { ...options, input: set.input(options.input), extraEnv: { ...options.extraEnv, ...set.env } })
     let r = await go()
-    if (!r.ok && tooEarly(r.out)) r = await go()
+    if (!r.ok && tooEarly(r.out) && !(options.own && behind(name))) r = await go()
     const id = conversation(r.out)
     if (id) await run(...set.forget(id), { cwd: options.cwd, limit: 10_000 })
     return r
@@ -234,13 +254,14 @@ function answerIn(dir, schema) {
   return { schema, schemaFile, answerFile: path.join(dir, 'answer.json') }
 }
 
-function build(name, bin, copy, prompt, limit, shots = []) {
+// `own` is its own work on the request, which stops when you add something.
+function build(name, bin, copy, prompt, limit, shots = [], own = false) {
   const real = fs.realpathSync(copy)
   const downloads = path.join(path.dirname(real), 'downloads') // this agent's own, also for temporary files
   fs.mkdirSync(downloads, { recursive: true })
   const more = { extraEnv: { npm_config_cache: path.join(downloads, 'npm'), TMPDIR: downloads } }
   const onLine = (line) => { activity(line, real).forEach((did) => tell({ by: name, did })); const now = doing(line, real); if (now) tell({ by: name, now }) }
-  return start('build', name, bin, { copy: real, downloads, pictures: shots }, { cwd: copy, input: prompt, limit, agent: name, onLine, onText: () => alive(name), ...more })
+  return start('build', name, bin, { copy: real, downloads, pictures: shots }, { cwd: copy, input: prompt, limit, agent: name, own, onLine, onText: () => alive(name), ...more })
 }
 
 // Tells the page about an install while it happens. `agent` is whose version it's for.
@@ -333,10 +354,10 @@ async function quick(name, bin, prompt, schema, dir, limit = 60_000) {
 // What to try, decided once from the request alone and the same for every version.
 async function makePlan(names, bins, copy, request, runDir) {
   const file = path.join(runDir, 'plan.json'), earlier = job?.resume ?? job?.also ?? job?.recheck, old = earlier && path.join(earlierRun(earlier), 'plan.json')
-  if (old && fs.existsSync(old)) fs.copyFileSync(old, file)
+  if (old && !added.length && fs.existsSync(old)) fs.copyFileSync(old, file)
   else {
     let answer = null
-    for (const name of names) if ((answer = await quick(name, bins[name], planPrompt(task(request), overview(copy)), planSchema, path.join(runDir, `plan-${name}`)))) break
+    for (const name of names) if ((answer = await quick(name, bins[name], planPrompt(task(request), overview(copy)), planSchema, path.join(runDir, `plan-${name}-${randomBytes(3).toString('hex')}`)))) break
     fs.writeFileSync(file, JSON.stringify(readPlan(answer), null, 2))
   }
   return readPlan(JSON.parse(fs.readFileSync(file, 'utf8')))
@@ -355,6 +376,7 @@ async function tryOut(name, copy, plan, { bins, project, request, note, demo, ru
   const none = { shots: [], tried: [] }
   if (!plan.visible || stopped.has(name) || (!isPage(copy) && !canStart(copy))) return none
   const screens = path.join(runDir, 'screens'), dir = path.join(runDir, randomBytes(4).toString('hex')) // no names, because the tester could see them
+  fs.rmSync(path.join(screens, `${name}-used.png`), { force: true }) // from before you added something
   const refused = (e) => /couldn’t start/.test(e.message)
   const use = async (app) => {
     const shots = await screenshots(app.url, screens, name, { demo, internet: online })
@@ -384,18 +406,20 @@ async function buildAndReview(name, bin, copy, gitDir, request, rules, log, plan
   const demoFile = path.join(copy, DEMO)
   const readDemo = () => (fs.existsSync(demoFile) ? fs.readFileSync(demoFile, 'utf8') : '')
   const seen = putFiles(copy)
-  const first = await build(name, bin, copy, buildPrompt(request, rules, begun), null, seen)
+  const first = await build(name, bin, copy, buildPrompt(request, rules, begun), null, seen, true)
   log(first)
   if (!first.ok) return { r: first, said: '' }
   let said = closing(first), demo = readDemo()
-  if (!(await planned).visible) { fs.rmSync(demoFile, { force: true }); return { r: first, said, demo } }
+  const { visible } = await planned
+  if (behind(name)) return { r: first, said, demo } // you added something, so it goes on with that before anyone looks
+  if (!visible) { fs.rmSync(demoFile, { force: true }); return { r: first, said, demo } }
   step(name, 'Looking at its own screenshots')
   const shotDir = path.join(copy, 'both-screenshots')
   const shots = await pictures(copy, shotDir, 'page', demo, name)
   const mine = shots.length && changes(gitDir, copy)
   if (mine) {
     git(gitDir, copy, 'commit', '-qm', 'first version', '--no-verify')
-    const second = await build(name, bin, copy, reviewPrompt(request, shots, said, existing && mine), null, [...seen, ...shots])
+    const second = await build(name, bin, copy, reviewPrompt(request, shots, said, existing && mine), null, [...seen, ...shots], true)
     log(second)
     if (second.ok) { said = lastWord(said, closing(second)); demo = readDemo() || demo }
     else { git(gitDir, copy, 'reset', '-q', '--hard'); git(gitDir, copy, 'clean', '-qfd') } // keep the working first version
@@ -710,14 +734,18 @@ async function main() {
 
   const existing = filesIn(copies.before).length > 0
   if (job?.mayAsk && !existing) {
-    const name = names.find((n) => bins[n]), asking = name && readAsk(await quick(name, bins[name], askPrompt(request), askSchema, path.join(runDir, 'asking'), 20_000).catch(() => null))
-    if (asking) return fs.writeFileSync(path.join(runDir, 'question.json'), JSON.stringify(asking)) // the app shows it, and starts again with the answer
+    const name = names.find((n) => bins[n]), asking = name && readAsk(await quick(name, bins[name], askPrompt(whole(request)), askSchema, path.join(runDir, 'asking'), 20_000).catch(() => null))
+    if (asking && !added.length) return fs.writeFileSync(path.join(runDir, 'question.json'), JSON.stringify(asking)) // the app shows it, and starts again with the answer
   }
 
   helpers = bins
   console.log(`${names.map((n) => NAMES[n]).join(' and ')} building this.`)
-  const planned = makePlan(names.filter((n) => bins[n]), bins, copies.before, request, runDir).catch(() => readPlan(null)) // meanwhile, so nobody waits for it
-  planned.then(({ asks }) => { if (typeof asks === 'boolean') tell({ asks }) })
+  let planned
+  planAgain = () => { // meanwhile, so nobody waits for it
+    const mine = planned = makePlan(names.filter((n) => bins[n]), bins, copies.before, request, runDir).catch(() => readPlan(null))
+    mine.then(({ asks }) => { if (typeof asks === 'boolean' && mine === planned) tell({ asks }) })
+  }
+  planAgain()
   // The same tester for every version, and no agent is always the one. A version from before keeps the tester it had.
   const testers = Object.keys(bins).sort(() => Math.random() - 0.5), first = job?.resume && readJson(earlierRun(job.resume), 'begun.json').testers[0]
   if (first) testers.sort((a, b) => (b === first) - (a === first))
@@ -757,25 +785,54 @@ async function main() {
     const [made, { packages, ...checks }, tryResult] = await Promise.all([diff ? readVersion(name).catch((e) => { console.log(`  (couldn't read ${NAMES[name]}'s files: ${e.message})`); return changedFiles(gitDir, copies[name]).filter((f) => f.add === null).map((f) => ({ path: f.path, unread: true })) }) : [], checkCopy(name, await planned, !looks[name]), diff ? tryOut(name, copies[name], await planned, { bins, project, request, note, demo, runDir, original: copies.before, testers }) : null])
     // What it can't be opened or tested without, when nothing may be installed.
     const lacks = !online && diff && (canStart(copies[name]) || scriptsIn(copies[name]).build || scriptsIn(copies[name]).test) ? notInstalled(copies[name]) : []
-    Object.assign(results[name], { made, file: toShow(made, changedFiles(gitDir, copies[name]).map((f) => f.path), isPage(copies[name]) || canStart(copies[name]), request), checks, packages: lacks.length ? lacks : diff && packages ? packages : null, ...tryResult })
+    Object.assign(results[name], { made, file: toShow(made, changedFiles(gitDir, copies[name]).map((f) => f.path), isPage(copies[name]) || canStart(copies[name]), whole(request)), checks, packages: lacks.length ? lacks : diff && packages ? packages : null, ...tryResult })
   }
   await Promise.all([...again].map(async (name) => {
     try { await checkVersion(name) } catch (e) { console.log(`  (couldn't check ${NAMES[name]}'s version again: ${e.message})`) }
     keep(runDir, name, copies[name], results[name])
     step(name, 'Finished')
   }))
-  await Promise.all(names.filter((n) => !results[n]).map(async (name) => {
-    const started = awake()
-    step(name, 'Building')
+  // What an agent has so far, for when it goes on with something you added.
+  const soFar = (name, gitDir, had, r) => {
+    for (const f of [FILES, 'both-screenshots', DEMO]) fs.rmSync(path.join(copies[name], f), { recursive: true, force: true })
+    changes(gitDir, copies[name]) // so Git sees it all
+    const real = fs.realpathSync(copies[name]), lines = r ? r.out.split('\n').flatMap((l) => activity(l, real)).map((x) => [x.text, x.code].filter(Boolean).join(' ')).filter(Boolean) : results[name]?.note ? [results[name].note] : []
+    return { files: changedFiles(gitDir, copies[name]).map((f) => f.path), later: added.slice(had).join('\n'), did: lines.slice(-30).join('\n').slice(-6000) }
+  }
+  const more = (name) => new Promise((ok) => {
+    const can = !results[name].failed
+    if (can && behind(name)) return ok(true)
+    resting.set(name, (yes) => { if (!yes || can) ok(yes); return !yes || can })
+    if (resting.size === names.length) { closed = true; for (const wake of resting.values()) wake(false) }
+  })
+  const make = async (name) => {
+    const started = awake(), earlier = Number(results[name]?.minutes || 0)
     const gitDir = path.join(runDir, `${name}.git`)
     const log = (r) => fs.appendFileSync(path.join(runDir, `${name}.log`), `${r.out}\n${r.err}\n`)
+    // It was done already. If it doesn't manage what you added, that version is still there.
+    const done = results[name] && { result: results[name], copy: copies[name], had: took[name], shots: results[name].shots.map((f) => [f, fs.readFileSync(f)]) }
+    const both = [gitDir, path.join(runDir, 'made', name)]
     try {
-      const { r, said, demo } = await buildAndReview(name, bins[name], copies[name], gitDir, request, rules, log, planned, existing, begun[name])
+      if (done) { // it works on a copy of it
+        for (const dir of both) if (fs.existsSync(dir)) copyFolder(dir, `${dir}-done`)
+        fs.rmSync(path.join(runDir, `ready-${name}.json`), { force: true })
+        const out = work(name)
+        copyFolder(copies[name], out); copies[name] = out
+        begun[name] = soFar(name, gitDir, took[name])
+      }
+      let r, said, demo
+      for (;;) {
+        step(name, 'Building')
+        const had = took[name] = added.length
+        ;({ r, said, demo } = await buildAndReview(name, bins[name], copies[name], gitDir, request, rules, log, planned, existing, begun[name]))
+        if (!behind(name)) break
+        begun[name] = soFar(name, gitDir, had, r)
+      }
       if (sent.length) fs.rmSync(path.join(copies[name], FILES), { recursive: true, force: true })
       const diff = changes(gitDir, copies[name]), note = blind(said), { start } = readNote(said)
       const failed = stopped.has(name) ? 'you stopped it' : r.ok ? null : whyFailed(r)
       const out = failed && !stopped.has(name) && await ranOut(failed, () => readUsage(name, bins[name], level))
-      const minutes = ((awake() - started) / 60_000).toFixed(1)
+      const minutes = (earlier + (awake() - started) / 60_000).toFixed(1)
       console.log(`  ${NAMES[name]} ${failed ? `didn't finish: ${failed}` : `finished in ${minutes} min${diff ? '' : ' and says no changes are needed'}`}`)
       results[name] = { failed, unavailable: !!failed && !stopped.has(name) && (!!out || UNAVAILABLE.test(failed)), ...(out && { out: true, back: out.back }), diff, note, start, demo, model: `${modelOf(name)}, ${EFFORT}`, minutes, checks: {}, shots: [], files: failed ? 0 : changedFiles(gitDir, copies[name]).length, ...(!diff && said !== note && { said }) } // in an answer, a name that was hidden from the judges can matter
       if (!failed) {
@@ -785,11 +842,27 @@ async function main() {
     } catch (e) { // one agent's trouble must not cost you the others' work
       results[name] = { ...EMPTY(name), failed: `something went wrong: ${e.message.slice(0, 300)}` }
     }
+    if (done && (results[name].failed || stopped.has(name))) {
+      if (folders[name]) tidy(name)
+      copies[name] = done.copy
+      for (const dir of both) if (fs.existsSync(`${dir}-done`)) { fs.rmSync(dir, { recursive: true, force: true }); fs.renameSync(`${dir}-done`, dir) }
+      took[name] = added.length
+      for (const [f, picture] of done.shots) fs.writeFileSync(f, picture)
+      results[name] = { ...done.result, missed: [done.result.missed, ...added.slice(done.had)].filter(Boolean).join('\n') }
+      keep(runDir, name, copies[name], results[name])
+      return step(name, 'Finished')
+    }
+    if (done) for (const old of [done.copy, ...both.map((dir) => `${dir}-done`)]) fs.rmSync(old, { recursive: true, force: true })
     settle(name)
     if (stopped.has(name)) Object.assign(results[name], { failed: 'you stopped it', unavailable: false, out: false, checks: {} })
     const { failed, unavailable, out, back } = results[name]
     if (!failed) keep(runDir, name, copies[name], results[name])
     step(name, unavailable ? 'Not available' : failed ? 'Stopped' : 'Finished', stopped.has(name) ? null : failed, out ? { back } : null)
+  }
+  await Promise.all(names.map(async (name) => {
+    took[name] ??= 0
+    if (!results[name]) await make(name)
+    while (await more(name)) await make(name)
   }))
   for (const n of names) { const r = results[n]; delete results[n]; results[n] = r } // the same order every time, whoever finished first
   const finished = Object.keys(results).filter((n) => !results[n].failed)
@@ -797,7 +870,7 @@ async function main() {
   const skipped = finished.filter((n) => results[n].checks.test === 'skipped')
   if (finished.some((n) => results[n].diff && !looks[n] && results[n].checks.test !== 'skipped')) await Promise.all(skipped.map(async (n) => { try { results[n].checks = await checkCopy(n, await planned); keep(runDir, n, copies[n], results[n]) } catch {} }))
   const before = finished.length > 1 ? await beforeChecks : {}
-  const save = (extra) => fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify({ request, project, level, copies, before, results: Object.fromEntries(names.map((n) => [n, results[n]])), outcome: { ...decide(results, extra.verdicts, before), ...extra.words }, ...extra }, null, 2))
+  const save = (extra) => fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify({ request: whole(request), project, level, copies, before, results: Object.fromEntries(names.map((n) => [n, results[n]])), outcome: { ...decide(results, extra.verdicts, before), ...extra.words }, ...extra }, null, 2))
 
   const known = decide(results, {}, before) // what is clear without asking anyone
 

@@ -23,7 +23,7 @@ async function app(env = {}) {
   fs.mkdirSync(project); fs.writeFileSync(path.join(project, 'readme.txt'), 'line one\nmine\n'); execFileSync('git', ['init', '-q'], { cwd: project })
   const t = { root, project, home, window, read: (f) => { try { return fs.readFileSync(path.join(project, f), 'utf8') } catch { return null } } }
   t.start = async () => {
-    const child = spawn(process.execPath, [path.join(import.meta.dirname, '../server.mjs')], { env: { ...process.env, PORT: '0', BOTH_RUNS: runs, HOME: home, FOLDER_WINDOW: window, TERMINAL_WINDOW: path.join(root, 'terminal'), OPEN_WINDOW: path.join(root, 'open'), CLAUDE_BIN: fake, CODEX_BIN: fake, ...env }, stdio: ['ignore', 'pipe', 'inherit'] })
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, '../server.mjs')], { env: { ...process.env, PORT: '0', BOTH_RUNS: runs, HOME: home, JOIN_FOR: '0', FOLDER_WINDOW: window, TERMINAL_WINDOW: path.join(root, 'terminal'), OPEN_WINDOW: path.join(root, 'open'), CLAUDE_BIN: fake, CODEX_BIN: fake, ...env }, stdio: ['ignore', 'pipe', 'inherit'] })
     servers.push(child); t.child = child
     t.url = await new Promise((ok) => child.stdout.on('data', (d) => { const m = /http:\S+/.exec(d); if (m) ok(m[0]) }))
   }
@@ -239,17 +239,17 @@ test('a build you stopped is not kept as history', async () => {
 
 test('ending early with what is finished, and hearing when a build ends', async () => {
   const t = await app()
-  assert.equal(await t.get('/api/ending'), null) // nothing is being built
+  assert.deepEqual(await t.get('/api/ending'), { heard: 0, end: null }) // nothing is being built
   await t.post('build', { request: 'SLOW-codex SLOW-claude' })
   assert.equal((await t.post('finish')).status, 409) // nothing is finished yet
   let end = t.get('/api/ending')
   await t.post('cancel')
-  assert.equal(await end, null) // you know, you cancelled it
+  assert.deepEqual(await end, { heard: 1, end: null }) // you know, you cancelled it
   await t.post('build', { request: 'SLOW-codex' })
   end = t.get('/api/ending')
   await t.until((x) => x.steps?.claude === 'Finished')
   assert.equal((await t.post('finish')).status, 200)
-  const heard = await end
+  const { end: heard } = await end
   assert.deepEqual([heard.request, heard.outcome, heard.chat], ['SLOW-codex', { kind: 'only', winner: 'claude' }, (await t.state()).chat])
   await t.post('fresh')
   await t.post('build', { request: 'SLOW-judges' })
@@ -478,7 +478,7 @@ test('an interrupted build waits for Resume, and keeps what was finished', async
   await t.until((x) => x.steps?.claude === 'Finished' && x.steps.codex === 'Building')
   t.child.kill('SIGKILL'); await t.start()
   let s = await t.until((x) => x.paused)
-  assert.deepEqual([s.screen, s.live, s.building, s.paused.request, s.paused.kept, s.chats[0].paused], ['chat', null, null, 'PAUSE-codex COUNT', ['claude'], true])
+  assert.deepEqual([s.screen, s.live, s.building, s.paused.request, s.paused.kept, s.chats[0].paused], ['chat', null, false, 'PAUSE-codex COUNT', ['claude'], true])
   await new Promise((r) => setTimeout(r, 1000))
   assert.deepEqual([(await t.state()).live, builds()], [null, ['claude', 'codex']]) // never by itself
   fs.writeFileSync(path.join(t.project, 'readme.txt'), 'edited since')
@@ -572,7 +572,7 @@ test('each line says what that agent is doing, in its own app’s words', { skip
   } finally { await browser.close() }
 })
 
-test('switching conversations while one is building', async () => {
+test('several conversations build at the same time, also in one project', async () => {
   const t = await app()
   await t.build('first')
   const one = (await t.state()).chat
@@ -581,18 +581,81 @@ test('switching conversations while one is building', async () => {
   const two = (await t.state()).chat
   assert.notEqual(one, two)
   let s = (await t.post('reopen', { id: one })).state
-  assert.deepEqual([s.request, s.live, s.building.chat, s.chats.map((c) => [c.id, c.building])], ['first', null, two, [[two, true], [one, false]]])
-  assert.equal((await t.post('build', { request: 'too soon' })).status, 409)
-  assert.equal((await t.post('use', { name: 'claude' })).status, 409) // the same project is being built from
+  assert.deepEqual([s.request, s.live, s.building, s.chats.map((c) => [c.id, c.building])], ['first', null, true, [[two, true], [one, false]]])
+  await t.until((s) => s.chats[0].building)
+  await t.post('build', { request: 'SECOND', change: { run: s.id, name: 'claude' } }) // here too, without waiting for the other one
+  s = await t.until((s) => !s.live)
+  assert.deepEqual([s.request, s.outcome.kind, s.building, s.chats.map((c) => c.building)], ['SECOND', 'best', true, [false, true]])
+  assert.equal((await t.post('use', { name: 'claude' })).status, 200) // and it can go into the project the other one is about
+  assert.deepEqual([t.read('second.txt'), t.read('made.txt')], ['second by claude\n', '<b>by claude</b>\n'])
+  assert.equal((await t.post('undo')).status, 200)
   assert.equal((await t.post('fresh')).state.screen, 'home')
   const other = path.join(t.root, 'other'); fs.mkdirSync(other)
   await t.post('project', { folder: other })
   s = (await t.post('reopen', { id: two })).state
   assert.deepEqual([s.live.request, s.project], ['SLOW-claude SLOW-codex', t.project])
+  assert.equal((await t.post('build', { request: 'too soon' })).status, 409) // one at a time in the same conversation
   await t.post('reopen', { id: one })
-  s = (await t.post('cancel')).state // from somewhere else, so you stay where you are
-  assert.deepEqual([s.chat, s.building, s.chats.length], [one, null, 1])
+  s = (await t.post('cancel')).state // stops only what you're looking at, and here that's nothing
+  assert.deepEqual([s.chat, s.building, s.chats.length], [one, true, 2])
+  await t.post('reopen', { id: two }); await t.post('cancel'); s = (await t.post('reopen', { id: one })).state
+  assert.deepEqual([s.chat, s.building, s.chats.length], [one, false, 1])
   assert.equal((await t.post('use', { name: 'claude' })).status, 200)
+})
+
+test('a message right after the last one joins it, and Send now reaches everyone, also whoever was done', async () => {
+  const t = await app({ JOIN_FOR: '4000' }), file = (name, text) => ({ name, data: Buffer.from(text).toString('base64') })
+  await t.post('build', { request: 'a menu HALF TELL COUNT LATE-codex', files: [file('a.txt', 'one')] })
+  let r = await t.post('wait', { request: 'and a map', files: [file('a.txt', 'two')] })
+  assert.deepEqual([r.joined, r.state.next, r.state.live.request, r.state.live.files], [true, null, 'a menu HALF TELL COUNT LATE-codex\nand a map', ['a.txt', 'a (2).txt']])
+  await t.until((x) => x.steps?.claude === 'Finished' && x.steps.codex === 'Building')
+  await new Promise((ok) => setTimeout(ok, 4000))
+  r = await t.post('wait', { request: 'closed on Sunday' })
+  assert.deepEqual([r.joined, r.state.next.request], [undefined, 'closed on Sunday'])
+  r = await t.post('sendnow')
+  assert.deepEqual([r.status, r.late, r.state.next, r.state.live.request.split('\n').at(-1)], [200, false, null, 'closed on Sunday'])
+  await t.until((x) => x.steps?.claude === 'Building')
+  fs.writeFileSync(path.join(t.home, 'go'), '')
+  const s = await t.until((x) => !x.live)
+  assert.deepEqual([s.request, s.files, s.outcome.kind, s.turns.length], ['a menu HALF TELL COUNT LATE-codex\nand a map\nclosed on Sunday', ['a.txt', 'a (2).txt'], 'best', 1])
+  for (const n of ['claude', 'codex']) {
+    const told = (await t.code(n, 'told.txt')).lines.map((l) => l[2]).join('\n')
+    assert.match(told, /and a map\nclosed on Sunday\n<\/request>/); assert.match(told, /<added>\nclosed on Sunday\n<\/added>/); assert.match(told, /so far is in this folder: .*half\.txt/)
+    assert.deepEqual((await t.code(n)).map((f) => f.path).sort(), ['half.txt', 'made.txt', 'readme.txt', 'told.txt'])
+  }
+  t.child.kill(); await t.start()
+  assert.equal((await t.state()).request, s.request)
+})
+
+test('a finished version stays when its agent can’t manage what you added', async () => {
+  const t = await app()
+  await t.post('build', { request: 'UNADDED-claude LATE-codex' })
+  await t.until((x) => x.steps?.claude === 'Finished')
+  await t.post('wait', { request: 'and a map' }); await t.post('sendnow')
+  await t.until((x) => x.steps?.claude === 'Building')
+  await t.until((x) => x.steps?.claude === 'Finished')
+  fs.writeFileSync(path.join(t.home, 'go'), '')
+  const s = await t.until((x) => !x.live)
+  assert.deepEqual([s.versions.claude.failed, s.versions.claude.missed, s.versions.codex.missed], [null, 'and a map', undefined])
+  assert.deepEqual((await t.code('claude', 'made.txt')).lines.map((l) => l[2]).filter(Boolean), ['<b>by claude</b>'])
+  assert.equal((await t.post('use', { name: 'claude' })).status, 200)
+  assert.equal(t.read('made.txt'), '<b>by claude</b>\n')
+})
+
+test('Send now while they compare waits for the result, and nothing is lost', async () => {
+  const t = await app()
+  await t.post('build', { request: 'SLOW-judges' })
+  await t.until((x) => x.live?.judging)
+  await t.post('wait', { request: 'and a map' })
+  const r = await t.post('sendnow')
+  assert.deepEqual([r.status, r.late, r.state.next.request], [200, true, 'and a map'])
+  await t.post('cancel')
+  await t.post('build', { request: 'LATE-claude LATE-codex' })
+  await t.post('wait', { request: 'and a map' })
+  const [a, b] = await Promise.all([t.post('sendnow'), t.post('sendnow')]) // pressed twice
+  assert.deepEqual([a.status, b.status].sort(), [200, 409])
+  assert.equal((await t.state()).live.request, 'LATE-claude LATE-codex\nand a map')
+  await t.post('cancel')
 })
 
 test('a conversation gets a short name, and yours wins', async () => {

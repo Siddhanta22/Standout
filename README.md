@@ -18,7 +18,9 @@ It runs on your own computer, in your browser. This is an early prototype.
 
 You can also just ask something, such as "Should I save the orders in a file, or do I need a database?" Nothing in your project changes. The agents check each other's answers against your code, and you read the best one in full. Below it are the gist of the others and, only when it matters, what the best one got wrong or left out.
 
-You can send your next message while the agents still build. It waits in the chat as **Up next**, where you can change or remove it, and goes out by itself when one version stands out.
+You can send your next message while the agents still build. If you send it within 10 seconds, it joins the request. Later ones wait in the chat as **Up next**, where you can change or remove them, and go out by themselves when one version stands out. Don't want to wait? **Send now** gives it to every agent straight away: each one stops, reads it, and goes on from what it has.
+
+Each conversation builds on its own, so you can start another one while the first is still going, also in the same project.
 
 You don't have to wait for every agent: a finished version can be opened or added while the others still build. If one agent isn't available, the others carry on. If a build is cut off, such as by a restart, it waits for you to press **Resume**, and what was finished is kept.
 
@@ -71,7 +73,6 @@ Conversations and finished versions are saved in `runs/`, which Git ignores.
 - Open or try out Python and other projects that don't start with `npm start`, `npm run dev` or a `server.js`. Plain web pages work, and tests run in any language.
 - Give a version an empty database other than Postgres, such as MySQL or MongoDB.
 - Fix a version that failed a check. You see what doesn't work, and can ask for the fix.
-- Run more than one build at a time.
 - Run on Windows or Linux with any promise. Some groundwork is there, but it hasn't been tried on a real computer.
 
 ## For developers
