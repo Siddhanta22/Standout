@@ -205,6 +205,49 @@ test('the changes page opens the unchanged lines between changes, a part at a ti
   } finally { await browser.close() }
 })
 
+test('a version may be shown inside Standout and nowhere else, whatever it says itself, and a sign-in still works there', async () => {
+  const t = await app(), s = await t.build('SERVER'), { copies } = JSON.parse(fs.readFileSync(path.join(t.root, 'runs', s.turns[0].id, 'result.json')))
+  fs.writeFileSync(path.join(copies.claude, 'server.js'), `require('http').createServer((q, r) => { r.writeHead(200, { 'content-type': 'text/html', 'x-frame-options': 'DENY', 'content-security-policy': "img-src 'self'; frame-ancestors 'none'", 'set-cookie': ['session=1; Path=/; HttpOnly; SameSite=Lax', 'theme=dark; Secure'] }); r.end('<h1>hi</h1>') }).listen(process.env.PORT)`)
+  await t.post('internet', { allow: true })
+  const { url } = await t.post('open', { name: 'claude' }), { port } = new URL(t.url)
+  const chrome = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 Chrome/150.0' } }), other = await fetch(url, { headers: { 'user-agent': 'Safari' } })
+  assert.equal(chrome.headers.get('x-frame-options'), null)
+  assert.equal(chrome.headers.get('content-security-policy'), `img-src 'self'; , frame-ancestors http://localhost:${port} http://127.0.0.1:${port}`)
+  assert.deepEqual(chrome.headers.getSetCookie(), ['session=1; Path=/; HttpOnly; SameSite=None; Secure; Partitioned', 'theme=dark; SameSite=None; Secure; Partitioned'])
+  assert.deepEqual(other.headers.getSetCookie(), ['session=1; Path=/; HttpOnly; SameSite=Lax', 'theme=dark; Secure'])
+  const page = await fetch(t.url)
+  assert.match(page.headers.get('content-security-policy'), /frame-src http:\/\/127\.0\.0\.1:\*/)
+  assert.equal(page.headers.get('x-frame-options'), 'DENY') // Standout itself is never shown inside another page
+})
+
+test('clicking a version’s picture runs it in a preview, and what you typed there stays', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app()
+  await t.post('internet', { allow: false })
+  await t.build('PAGE')
+  const browser = await openBrowser({ internet: true }), on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (what) => { for (let i = 0; i < 100; i++) { if (await on(`return !!(${what})`)) return; await new Promise((r) => setTimeout(r, 100)) } throw new Error(what) }
+  const whose = () => on(`return document.querySelector('#try .whose b').textContent`), running = `document.querySelector('#try iframe') && !document.querySelector('#try .cover')`
+  try {
+    await browser.go(t.url)
+    await until(`document.querySelector('.option .try')`)
+    assert.equal(await on(`return [...document.querySelectorAll('main button')].some((b) => b.textContent === 'Open it')`), false)
+    await on(`document.querySelector('.option .try').click()`)
+    await until(running)
+    assert.equal(await whose(), 'Claude’s version')
+    await on(`document.querySelector('#try iframe').mark = 1; document.getElementById('try-right').click()`)
+    await until(`document.querySelectorAll('#try iframe').length === 2 && !document.querySelector('#try .cover')`)
+    assert.equal(await whose(), 'Codex’s version')
+    await on(`document.getElementById('try-left').click(); document.getElementById('try-phone').click()`)
+    await until(`document.querySelector('#try .app').getBoundingClientRect().width === 390`)
+    assert.equal(await on(`return document.querySelector('#try iframe:not(.away)').mark`), 1) // the same one, still running
+    await on(`document.getElementById('try-close').click()`)
+    assert.equal(await on(`return document.getElementById('try').open || document.activeElement.className !== 'try'`), false)
+    await on(`document.querySelector('.option .try').click(); document.getElementById('try-add').click()`)
+    await until(`document.querySelector('.added .try')`)
+    assert.match(t.read('index.html'), /by claude/)
+  } finally { await browser.close() }
+})
+
 test('one judge writes the advice, without knowing whose version is whose', async () => {
   const t = await app(), advised = () => fs.readFileSync(path.join(t.home, 'advised'), 'utf8').trim().split('\n')
   let s = await t.build('COUNT')
@@ -1104,7 +1147,7 @@ test('a version with its own server opens in a spare copy, and says why when it 
   assert.equal((await t.post('internet', { allow: true })).state.internet, true)
   const again = await t.post('open', { name: 'claude' })
   assert.notEqual(again.url, a.url)
-  assert.equal((await fetch(again.url)).headers.get('content-security-policy'), null)
+  assert.match((await fetch(again.url)).headers.get('content-security-policy'), /^frame-ancestors [^;,]*$/) // nothing is blocked now, it only says who may show it
   await t.post('delete', { id: (await t.state()).chat })
   await assert.rejects(fetch(again.url))
   await t.build('SERVER CRASH')

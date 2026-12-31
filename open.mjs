@@ -58,8 +58,14 @@ function answers(port, url) {
   })
 }
 
+// Standout shows a version inside its own page. Nothing else may, whatever the version itself says about that.
+const FRAMES = /frame-ancestors[^;,]*;?/gi
+const shownBy = (port) => `frame-ancestors http://localhost:${port} http://127.0.0.1:${port}`
+// Inside another page, Chrome only keeps a sign-in that says it may be used there. It stays apart from your other tabs.
+const keepSignIn = (cookie) => `${cookie.replace(/;\s*(samesite=[^;]*|secure|partitioned)(?=;|$)/gi, '')}; SameSite=None; Secure; Partitioned`
+
 // Sends the page on from an address of its own. Offline, the browser itself is told not to load anything from elsewhere.
-async function doorway(port, internet) {
+async function doorway(port, internet, within) {
   const inside = `localhost:${port}`
   const headers = (h) => ({ ...h, host: inside, ...(h.origin && { origin: `http://${inside}` }), ...(h.referer && { referer: h.referer.replace(/^http:\/\/[^/]+/, `http://${inside}`) }) })
   const mine = (req) => req.headers.host === `127.0.0.1:${server.address().port}`
@@ -68,10 +74,15 @@ async function doorway(port, internet) {
     const on = http.request({ host: 'localhost', port, method: req.method, path: req.url, headers: headers(req.headers) }, (from) => {
       const h = { ...from.headers }
       if (h.location) h.location = h.location.replace(new RegExp(`^https?://(localhost|127\\.0\\.0\\.1):${port}`), '')
+      if (within) {
+        delete h['x-frame-options']
+        h['content-security-policy'] = [h['content-security-policy']?.replace(FRAMES, ''), shownBy(within)].filter((x) => x?.trim()).join(', ')
+        if (h['set-cookie'] && /Chrome\//.test(req.headers['user-agent'])) h['set-cookie'] = h['set-cookie'].map(keepSignIn)
+      }
       if (!internet) h['content-security-policy'] = [h['content-security-policy'], `default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self' data: blob: ws://127.0.0.1:${server.address().port}`].filter(Boolean)
       res.writeHead(from.statusCode, h); from.pipe(res)
     })
-    on.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end('This version has stopped. Close this tab and open it again from Standout.') })
+    on.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end('This version has stopped. Open it again from Standout.') })
     req.pipe(on)
   })
   server.on('upgrade', (req, socket, head) => {
@@ -95,7 +106,8 @@ export const PORT_TAKEN = 'Something else is using the port it needs.'
 const BUILDS_ITSELF = /react-scripts|\bvite\b(?! preview)|webpack|parcel|nodemon|--watch|\b(ng|vue-cli-service|snowpack) serve|\b(next|astro|nuxt|remix|expo) (dev|start --dev)|gatsby develop/
 
 // Gives back the address and a way to stop it. `block` is Standout's own port, which a version has no business with. `apart` keeps it from your databases while it's being tried, and `db` is one of its own.
-export async function startVersion(copy, { internet = false, hidden = [], block, apart = false, db, limit = 120_000, signal, onInstall } = {}) {
+// `within` is the port of a Standout that shows it inside its own page.
+export async function startVersion(copy, { internet = false, hidden = [], block, within, apart = false, db, limit = 120_000, signal, onInstall } = {}) {
   const dir = path.join(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-open-${process.pid}-`)), 'project')
   let child, server, out = '', over = false
   const stop = () => { try { process.kill(-child.pid, 'SIGKILL') } catch {} }
@@ -146,7 +158,7 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
         if (found) await wait(300) // the answer may come from another program, while this one is still finding out its port is taken
         if (ended !== null) break
         if (found && (found.html || Date.now() - first > 5000)) {
-          server = await doorway(p, internet)
+          server = await doorway(p, internet, within)
           if (over) break
           return { url: `http://127.0.0.1:${server.address().port}${url}`, dir, close, over: child.over, needs: () => (apart ? keptFrom(out) : null), said: () => out }
         }
@@ -166,7 +178,7 @@ export const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': '
 
 export const isPage = (copy) => fs.existsSync(path.join(copy, 'index.html')) && !canStart(copy)
 
-async function servePage(copy, internet, signal) {
+async function servePage(copy, { internet, signal, within }) {
   const root = fs.realpathSync(copy)
   const server = http.createServer((req, res) => {
     if (req.headers.host !== `127.0.0.1:${server.address().port}`) return res.writeHead(403).end()
@@ -176,7 +188,7 @@ async function servePage(copy, internet, signal) {
       if (!file.startsWith(root + path.sep)) throw new Error()
       const body = fs.readFileSync(file)
       res.writeHead(200, { 'content-type': TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
-        ...(!internet && { 'content-security-policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:" }) }) // no internet here either
+        'content-security-policy': [!internet && "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:", within && shownBy(within)].filter(Boolean).join('; ') }) // no internet here either
       res.end(body)
     } catch { res.writeHead(404).end('Not found') }
   })
@@ -187,4 +199,4 @@ async function servePage(copy, internet, signal) {
 }
 
 // Opens a version, whichever kind it is. Each one gets its own address, so a page an agent wrote can't reach Standout's buttons.
-export const openCopy = (copy, options) => (isPage(copy) ? servePage(copy, options.internet, options.signal) : startVersion(copy, options))
+export const openCopy = (copy, options) => (isPage(copy) ? servePage(copy, options) : startVersion(copy, options))

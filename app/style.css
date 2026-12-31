@@ -242,3 +242,24 @@ button:has(> svg:first-child):not(.picker, .icon, .bin) { display: inline-flex; 
 #beside:has(textarea:focus-visible) { outline: none; } #beside textarea:focus-visible { outline: 3px solid var(--focus); }
 #beside [aria-pressed=true] { background: var(--shade); border-color: var(--ink); }
 .from .asked { background: var(--shade); color: var(--ink); }
+/* a version's picture opens it, and the version you point at comes towards you */
+.try { display: block; width: 100%; min-height: 0; padding: 0; border: 0; border-radius: inherit; background: none; } .try:not(:disabled):active { transform: none; } .mat > .try { border-radius: 8px; }
+.option:has(.try) { position: relative; transition: transform .22s cubic-bezier(.2, .8, .3, 1), box-shadow .22s; }
+.option:has(.try:focus-visible) { transform: translateY(-6px) scale(1.05); box-shadow: 0 22px 44px rgba(20, 24, 43, .28); z-index: 2; }
+@media (hover: hover) { .option:has(.try):hover { transform: translateY(-6px) scale(1.05); box-shadow: 0 22px 44px rgba(20, 24, 43, .28); z-index: 2; } }
+@media (prefers-reduced-motion: reduce) { .option:has(.try) { transition: none; transform: none !important; } }
+/* the preview */
+#try { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 14px 24px 8px; border: 0; background: var(--ink); color: #fff; }
+#try[open] { display: grid; grid-template: 'whose whose size add close' 44px 'left app app app right' minmax(0, 1fr) 'foot foot foot foot foot' minmax(36px, auto) / 48px minmax(0, 1fr) auto minmax(0, 1fr) 48px; gap: 12px 20px; align-items: center; }
+#try .whose { grid-area: whose; display: flex; align-items: center; gap: 9px; min-width: 0; font-size: 17px; } #try .tag { background: var(--chosen-pale); color: var(--chosen); border-radius: 99px; padding: 2px 10px; font-size: 13px; font-weight: 700; }
+#try .size { grid-area: size; display: flex; padding: 4px; border-radius: 11px; background: var(--deep); } #try .size button { min-height: 36px; padding: 0 16px; border: 0; border-radius: 8px; background: none; color: #fff; font-size: 14px; } #try .size [aria-pressed=true] { background: #fff; color: var(--ink); }
+#try .add-it { grid-area: add; justify-self: end; } #try .add-it.quiet button { background: none; color: #fff; border-color: var(--edge); } #try .add-it .in svg { color: #fff; }
+#try .icon { grid-area: close; justify-self: end; background: none; border: 0; color: #fff; padding: 0 10px; } #try .round { width: 48px; height: 48px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 99px; background: var(--deep); color: #fff; } #try .round:hover, #try .icon:hover { background: #39406a; }
+#try .left { grid-area: left; } #try .right { grid-area: right; }
+#try .app { grid-area: app; position: relative; width: 100%; height: 100%; justify-self: center; align-self: stretch; overflow: hidden; border-radius: 12px; background: #fff; color: var(--ink); } #try .app.phone { width: min(390px, 100%); max-height: 844px; align-self: center; border-radius: 26px; }
+#try .running, #try iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; } #try iframe.away { visibility: hidden; }
+#try .cover { position: absolute; inset: 0; display: grid; place-items: center; background: #fff; } #try .cover > * { grid-area: 1 / 1; } #try .cover > div { position: relative; z-index: 1; } #try .cover img { width: 100%; height: 100%; min-height: 0; object-fit: cover; object-position: top; opacity: .35; }
+#try .cover .card { width: min(420px, calc(100vw - 48px)); box-shadow: 0 12px 40px rgba(20, 24, 43, .18); } #try .cover h2 { font-size: 20px; } #try .starting { display: flex; align-items: center; gap: 12px; padding: 12px 22px; border-radius: 99px; background: var(--ink); color: #fff; font-weight: 700; }
+#try .foot { grid-area: foot; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px 18px; min-height: 36px; } #try .foot a { color: #fff; font-size: 14px; font-weight: 600; text-underline-offset: 4px; } #try .foot p { margin: 0; }
+#try :focus-visible { outline-color: #fff; } #try .app :focus-visible { outline-color: var(--focus); }
+@media (max-width: 720px) { #try { padding: 8px 0 12px; } #try[open] { grid-template: 'whose whose close' 44px 'app app app' minmax(0, 1fr) 'foot foot foot' auto 'left add right' 48px / 48px minmax(0, 1fr) 48px; gap: 8px 10px; } #try .size, #try .foot a { display: none; } #try .foot { min-height: 0; padding: 0 16px; } #try .whose { padding-left: 16px; } #try .icon { margin-right: 4px; } #try .left { margin-left: 14px; } #try .right { margin-left: -14px; } #try .add-it { justify-self: stretch; padding: 0 14px; } #try .add-it button { width: 100%; } #try .app, #try .app.phone { width: 100%; max-height: none; border-radius: 0; } }

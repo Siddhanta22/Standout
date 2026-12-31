@@ -979,7 +979,7 @@ async function openVersion(id, name) {
     while (previews.size >= MOST_OPEN) closePreview(previews.keys().next().value)
     const stop = new AbortController(), p = { run: id, name, project: t.project, internet, close: () => stop.abort() }
     previews.set(copy, p)
-    p.ready = openCopy(copy, { internet, block: server.address().port, signal: stop.signal })
+    p.ready = openCopy(copy, { internet, block: server.address().port, within: server.address().port, signal: stop.signal })
     const gone = () => { if (previews.get(copy) === p) closePreview(copy) }
     p.ready.then((r) => r.over?.then(gone), gone)
   }
@@ -1116,7 +1116,7 @@ async function readBody(req, limit) {
 
 const server = http.createServer((req, res) => tab.run(undefined, async () => {
   const send = (status, body, type = 'application/json', keep = 'no-store') => res.writeHead(status, { 'content-type': type, 'cache-control': keep, 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY',
-    'content-security-policy': "default-src 'self'; img-src 'self' blob:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com" }).end(type === 'application/json' ? JSON.stringify(body) : body)
+    'content-security-policy': "default-src 'self'; img-src 'self' blob:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-src http://127.0.0.1:*" }).end(type === 'application/json' ? JSON.stringify(body) : body)
   try {
     const port = server.address().port
     // Other websites open in your browser must not be able to read or press anything here.
