@@ -220,6 +220,18 @@ test('a version may be shown inside Standout and nowhere else, whatever it says 
   assert.equal(page.headers.get('x-frame-options'), 'DENY') // Standout itself is never shown inside another page
 })
 
+test('asking for something else starts from one version, and gives everyone the others to look at', async () => {
+  const t = await app(), s = await t.build('PAGE'), run = s.turns[0].id
+  assert.equal((await t.post('build', { request: 'LOOK codex’s heading with claude’s page', change: { run, name: 'claude', other: true } })).status, 200)
+  const after = await t.until((x) => !x.live), looked = fs.readFileSync(path.join(t.home, 'looked'), 'utf8')
+  assert.equal(after.turns.length, 2)
+  const seen = looked.trim().split('\n')
+  assert.ok(seen.length >= 3 && seen.every((line) => /\bcodex\b(,|$)/.test(line.replace(/^\w+/, ''))), looked) // both builders and the judges
+  const { copies } = JSON.parse(fs.readFileSync(path.join(t.root, 'runs', after.turns[1].id, 'result.json')))
+  for (const n of ['claude', 'codex']) assert.equal(fs.existsSync(path.join(copies[n], 'both-files')), false)
+  assert.ok((await t.get(`/api/code/${after.turns[1].id}/codex`)).every((f) => !f.path.startsWith('both-files')))
+})
+
 test('clicking a version’s picture runs it in a preview, and what you typed there stays', { skip: !findBrowser() && 'no browser here' }, async () => {
   const t = await app()
   await t.post('internet', { allow: false })
@@ -242,6 +254,8 @@ test('clicking a version’s picture runs it in a preview, and what you typed th
     assert.equal(await on(`return document.querySelector('#try iframe:not(.away)').mark`), 1) // the same one, still running
     await on(`document.getElementById('try-close').click()`)
     assert.equal(await on(`return document.getElementById('try').open || document.activeElement.className !== 'try'`), false)
+    await on(`document.querySelector('.else').click()`)
+    assert.equal(await on(`return document.getElementById('ask').placeholder`), 'What would you like instead?')
     await on(`document.querySelector('.option .try').click(); document.getElementById('try-add').click()`)
     await until(`document.querySelector('.added .try')`)
     assert.match(t.read('index.html'), /by claude/)

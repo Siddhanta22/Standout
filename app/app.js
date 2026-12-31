@@ -55,7 +55,7 @@ setInterval(() => document.querySelectorAll('.word').forEach((x) => {
 let state = null
 let draft = ''
 let attached = [] // files waiting to go with it: { name, src, data } new ones, or { name, src, run, file } from an earlier request
-let ui = { telling: null, panel: null, watch: [], open: [], picks: {}, waiting: false, code: null, warn: null, fitting: [], listOpen: false, listClosed: false, deleting: null, renaming: null, more: [], folded: [], search: '', found: null, cancelling: false, trying: null, adding: null, notes: {}, installing: null, using: null, stopping: false, busy: false, change: null } // what's open on this page
+let ui = { telling: null, panel: null, watch: [], open: [], picks: {}, waiting: false, code: null, warn: null, fitting: [], listOpen: false, listClosed: false, deleting: null, renaming: null, more: [], folded: [], search: '', found: null, cancelling: false, trying: null, other: null, adding: null, notes: {}, installing: null, using: null, stopping: false, busy: false, change: null } // what's open on this page
 
 // ---------- Small helpers ----------
 
@@ -209,7 +209,7 @@ const checkUsage = () => { const at = acted; return post('usage', {}).then((r) =
 
 // ---------- What the buttons do ----------
 
-const reset = () => Object.assign(ui, { telling: null, panel: null, watch: [], open: [], waiting: false, code: null, warn: null, cancelling: false, using: null, change: null, trying: null })
+const reset = () => Object.assign(ui, { telling: null, panel: null, watch: [], open: [], waiting: false, code: null, warn: null, cancelling: false, using: null, change: null, trying: null, other: null })
 const focusAsk = () => document.getElementById('ask')?.focus()
 // What couldn't be sent goes back into the box, or waits in the conversation it was for.
 function giveBack(chat, text, files) { if (state.chat === chat) write(text, files); else drafts[chat ?? 'new'] = [text, files] }
@@ -331,6 +331,11 @@ async function sendAnswer(skip) {
 // The version your next message goes on from, as the app needs it. Undefined when there is nothing to pick, and null when only you can say.
 const pickedOf = (t) => (state.choose?.names.includes(ui.picks[t.id]) ? ui.picks[t.id] : ['best', 'equal'].includes(t.outcome.kind) && state.choose?.names.includes(t.outcome.winner) ? t.outcome.winner : null)
 function goingOn() {
+  const t = state.turns?.at(-1)
+  if (ui.other && ui.other === t?.id && !ui.change) { // it starts from the one that stands out, and may look at the rest
+    const name = t.used ?? (state.choose?.run === t.id ? pickedOf(t) ?? state.choose.names[0] : null)
+    if (name) return { run: t.id, name, other: true }
+  }
   if (ui.change || !state.choose) return undefined
   const name = pickedOf(state.turns.find((t) => t.id === state.choose.run))
   return name && { run: state.choose.run, name }
@@ -442,7 +447,7 @@ async function use(run, name, force) {
   else if (r?.conflicts?.length) { r = await act('fit', { run, name }); ui.fitting = [] } // the project changed in the same place
   ui.using = null; ui.stopping = false; ui.adding = null; draw()
   if (!r || r.edited) return
-  ui.warn = null; ui.code = null; ui.open = ui.open.filter((x) => x !== `others-${run}`)
+  ui.warn = null; ui.code = null; ui.other = null; ui.open = ui.open.filter((x) => x !== `others-${run}`)
   if (state.turns.at(-1).id !== run && !ui.open.includes(run)) ui.open = [...ui.open, run]
   if (swap) say(`${NAMES[name]}’s version is in your project now.`)
   draw()
@@ -524,7 +529,7 @@ function stopTrying() {
 // Fills the box with what went wrong. Only the agent that made this version gets it, so nothing is compared again.
 function askFix(run, name, crash) {
   const text = `This version doesn’t start. Please fix it.${crash ? `\n\nThe error was: ${crash}` : ''}`
-  ui.change = { run, name, fix: true }
+  ui.change = { run, name, fix: true }; ui.other = null
   write(draft.trim() && !draft.startsWith(text) ? `${text}\n\n${draft}` : text)
 }
 async function signIn(name) { if (await act('signin', { name })) say(`Sign in to ${NAMES[name]} in the terminal, then come back and try again.`) }
@@ -790,6 +795,13 @@ const fileName = (v) => v.file && h('p.small.soft.file', {}, `${v.file.name}${v.
 
 // The ones you can choose from, starting with the one that stands out.
 const toChoose = ({ outcome: o = {}, versions: v }) => Object.keys(v).filter((n) => v[n].changed && !v[n].failed && !o.same?.[n]).toSorted((a, b) => (o.kind === 'best') * ((b === o.winner) - (a === o.winner)))
+// None of them is quite it, so you say what is, in the box you already have.
+const canAskElse = (t) => canFix(t) && !working() && !state.next && !t.outcome.packages && toChoose(t).length > 1
+function askElse(run) {
+  Object.assign(ui, { other: ui.other === run ? null : run, waiting: false, change: null }); draw()
+  if (ui.other) focusAsk()
+}
+
 // Every version side by side, each with one button that puts it in your project.
 // Without a picture of each, they are plain rows. When your message has to know which one it builds on, that's what the buttons say instead.
 function goOn(t) {
@@ -805,7 +817,8 @@ function goOn(t) {
         n === t.used ? h('p.in', {}, svg(ICONS.tick, 16), 'In your project') : ask ? h('button.take', { type: 'button', id: `on-${t.id}/${n}`, onclick: () => buildOn(t.id, n) }, 'Build on this one') : open && addButton(t, n, top && !o.packages)))
   }
   const legend = ask ? 'Which one should your message build on?' : open ? 'Which one do you want?' : 'The versions'
-  return names.length > 0 && h('fieldset.go', { id: `go-${t.id}` }, h(`legend${names.length > 1 ? '' : '.hidden'}`, {}, legend), !ask && !t.used && earlier(t, names.length === 1), h(`.options${pictures ? '' : '.rows'}`, {}, names.map(option)))
+  return names.length > 0 && h('fieldset.go', { id: `go-${t.id}` }, h(`legend${names.length > 1 ? '' : '.hidden'}`, {}, legend), !ask && !t.used && earlier(t, names.length === 1), h(`.options${pictures ? '' : '.rows'}`, {}, names.map(option)),
+    (ask || open) && canAskElse(t) && h('button.else', { type: 'button', id: `else-${t.id}`, 'aria-pressed': String(ui.other === t.id), onclick: () => askElse(t.id) }, svg(ICONS.pencil, 18), 'Something else…'))
 }
 
 function versionCard(t, name, text, ...content) {
@@ -1014,7 +1027,7 @@ function composer(first) {
   return h('form.card.stack.composer', { onsubmit: (e) => { e.preventDefault(); send() } },
     !first && h('label.hidden', { for: 'ask' }, state.paused?.question ? state.paused.question.question : 'What’s next?'),
     attachments(attached, (p) => h('button', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => write(draft, attached.filter((x) => x !== p)) }, svg(ICONS.cross, 14))),
-    h('textarea', { id: 'ask', placeholder: first ? (state.started ? 'Describe a change, or paste an error' : hint) : !state.paused?.question ? 'What’s next?' : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (working()) document.getElementById('send').hidden = !draft.trim() && !attached.length; if (first) readAlong(); if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
+    h('textarea', { id: 'ask', placeholder: first ? (state.started ? 'Describe a change, or paste an error' : hint) : !state.paused?.question ? (ui.other && ui.other === state.turns?.at(-1)?.id && !ui.change ? 'What would you like instead?' : 'What’s next?') : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (working()) document.getElementById('send').hidden = !draft.trim() && !attached.length; if (first) readAlong(); if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
       onpaste: (e) => { const files = [...e.clipboardData.files]; const text = e.clipboardData.getData('text/plain'); if (files.length && !text) { e.preventDefault(); addFiles(files) } else if (isLong(text) && attached.length < MOST) { e.preventDefault(); addFiles([new File([text], PASTED, { type: 'text/plain' })]) } }, // copied text can bring a picture of itself along
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!e.repeat) send() } } }),
     h('.tools', {},

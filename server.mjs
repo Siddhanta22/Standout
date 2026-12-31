@@ -224,7 +224,7 @@ function chosen(turns, { run, name }) {
 }
 
 // `change` is { run, name }, the version to go on with. Every ticked agent starts from it.
-// With `fix` it only goes back to its own agent.
+// With `fix` it only goes back to its own agent. With `other` you want something else than any of the versions, so they may look at all of them.
 // `later` is a message that waited its turn: { chat, who, level }. You may be looking at something else by now, and that stays as it is.
 function build(request, who, change, files = [], later) {
   idle(later?.chat ?? view().chat)
@@ -282,7 +282,7 @@ function also(id, name) {
   const t = findRun(id), turns = turnsOf(t.chat), done = ALL.filter((n) => t.results[n]?.diff && !t.results[n].failed), added = name ?? ALL.find((n) => !done.includes(n))
   if (t.chat !== view().chat || turns.at(-1).id !== id || t.used || !done.length || !['single', 'only'].includes(t.outcome.kind) || !ALL.includes(added) || done.includes(added)) throw new Problem('That isn’t possible for this request any more.', 409)
   const old = readJson(path.join(dirOf(id), 'turn.json'), {})
-  start({ request: t.request, asked: t.asked, notes: t.notes, project: t.project, files: sameAs(id, t.files), who: agentsOf([...done, added]), ticked: old.ticked, from: t.from, also: id, added, memory: old.memory ?? '', on: t.on, internet: !!old.internet })
+  start({ request: t.request, asked: t.asked, notes: t.notes, project: t.project, files: sameAs(id, t.files), who: agentsOf([...done, added]), ticked: old.ticked, from: t.from, also: id, added, ...(old.change?.other && { change: old.change }), memory: old.memory ?? '', on: t.on, internet: !!old.internet })
 }
 
 // Installs what the finished versions were waiting for, then checks and compares them. Nothing is built again.

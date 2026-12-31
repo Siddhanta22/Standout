@@ -248,6 +248,7 @@ button:has(> svg:first-child):not(.picker, .icon, .bin) { display: inline-flex; 
 .option:has(.try:focus-visible) { transform: translateY(-6px) scale(1.05); box-shadow: 0 22px 44px rgba(20, 24, 43, .28); z-index: 2; }
 @media (hover: hover) { .option:has(.try):hover { transform: translateY(-6px) scale(1.05); box-shadow: 0 22px 44px rgba(20, 24, 43, .28); z-index: 2; } }
 @media (prefers-reduced-motion: reduce) { .option:has(.try) { transition: none; transform: none !important; } }
+.else { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 16px; border-color: var(--edge); border-radius: 14px; text-align: left; } .else[aria-pressed=true] { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
 /* the preview */
 #try { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 14px 24px 8px; border: 0; background: var(--ink); color: #fff; }
 #try[open] { display: grid; grid-template: 'whose whose size add close' 44px 'left app app app right' minmax(0, 1fr) 'foot foot foot foot foot' minmax(36px, auto) / 48px minmax(0, 1fr) auto minmax(0, 1fr) 48px; gap: 12px 20px; align-items: center; }
