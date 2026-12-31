@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { hash, snapshot, undo, useVersion } from '../files.mjs'
+import { bringUpToDate, hash, layTogether, snapshot, takeFile, undo, useVersion } from '../files.mjs'
 
 // A project with two files, and a finished version that edits one, deletes one and adds one.
 function setup() {
@@ -117,4 +117,87 @@ test('the restore point exists before the first file changes', () => {
 test('signing your Git commits doesn’t get in the way', () => {
   Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'true' })
   try { setup() } finally { for (const k of ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']) delete process.env[k] }
+})
+
+// A version that changed the top of a longer file, while you changed something else in it.
+const LINES = ['title', 'one', 'two', 'three', 'four', 'five', 'six', 'hours', 'end', '']
+const lines = (change = {}) => LINES.map((l) => change[l] ?? l).join('\n')
+function longer(file = 'page.txt', start = lines(), version = lines({ title: 'new title' })) {
+  const t = setup(), runDir = path.join(t.root, 'run2'), copy = path.join(runDir, 'copy')
+  t.put(t.project, file, start); t.put(copy, file, start)
+  fs.writeFileSync(path.join(runDir, 'start.json'), JSON.stringify({ [file]: hash(path.join(copy, file)) }))
+  snapshot(path.join(runDir, 'claude.git'), copy)
+  t.put(copy, file, version)
+  return { ...t, runDir, copy, use: (o) => useVersion(t.project, runDir, 'claude', copy, o), undo: (o) => undo(t.project, runDir, o) }
+}
+
+test('edits to different parts of a file go in together, and Undo only takes out the version’s', () => {
+  const t = longer()
+  t.put(t.project, 'page.txt', lines({ hours: '8 to 6' }))
+  assert.deepEqual(t.use({ check: true }), { conflicts: [], skipped: [] })
+  assert.equal(t.read('page.txt'), lines({ hours: '8 to 6' }))
+  assert.deepEqual(t.use().conflicts, [])
+  assert.equal(t.read('page.txt'), lines({ title: 'new title', hours: '8 to 6' }))
+  assert.equal(fs.readFileSync(path.join(t.copy, 'page.txt'), 'utf8'), lines({ title: 'new title' }))
+  assert.deepEqual(t.undo().conflicts, [])
+  assert.equal(t.read('page.txt'), lines({ hours: '8 to 6' }))
+})
+
+test('edits to the same part, a deleted file and a file that isn’t text are yours to decide', () => {
+  const same = longer(); same.put(same.project, 'page.txt', lines({ title: 'my title' }))
+  const gone = longer(); fs.rmSync(path.join(gone.project, 'page.txt'))
+  const picture = longer('a.bin', '\0\n1\n2\n3\n4\n5\n6\n', '\0x\n1\n2\n3\n4\n5\n6\n'); picture.put(picture.project, 'a.bin', '\0\n1\n2\n3\n4\n5\n6x\n')
+  for (const [t, f] of [[same, 'page.txt'], [gone, 'page.txt'], [picture, 'a.bin']]) { const was = t.read(f); assert.deepEqual(t.use().conflicts, [f]); assert.equal(t.read(f), was) }
+})
+
+test('a settings file that would no longer be valid isn’t combined', () => {
+  const file = 'package.json', json = (a, b) => `{\n  "a": 1${a}\n\n\n\n\n  "z": 2${b}\n}\n`, t = longer(file, json(',', ''), json(',', ',\n  "new": 1'))
+  t.put(t.project, file, json(',\n  "new": 2,', ''))
+  assert.deepEqual(t.use().conflicts, []) // both are fine together
+  const bad = longer(file, '{\n  "a": 1,\n\n\n\n  "z": 2\n}\n', '{\n  "a": 1\n\n\n\n}\n')
+  bad.put(bad.project, file, '{\n  "b": 1,\n  "a": 1,\n\n\n\n  "z": 2\n}\n')
+  for (const f of bad.use().conflicts) assert.equal(f, file)
+  assert.doesNotThrow(() => JSON.parse(bad.read(file)))
+})
+
+test('the next message starts from the latest project plus what this conversation changed', () => {
+  const t = longer(), dest = path.join(t.root, 'next'), next = path.join(t.root, 'run3')
+  t.put(t.copy, 'mine.txt', 'by the version')
+  t.put(t.project, 'page.txt', lines({ hours: '8 to 6' })); t.put(t.project, 'other.txt', 'from another conversation'); fs.rmSync(path.join(t.project, 'a.txt'))
+  fs.writeFileSync(path.join(t.runDir, 'start.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(t.runDir, 'start.json'), 'utf8')), 'a.txt': hash(path.join(t.root, 'run', 'copy', 'gone.txt')) }))
+  t.put(t.copy, 'a.txt', 'old')
+  fs.mkdirSync(next); fs.cpSync(t.copy, dest, { recursive: true })
+  const listed = Object.fromEntries(['page.txt', 'other.txt', 'gone.txt'].map((f) => [f, hash(path.join(t.project, f))]))
+  bringUpToDate(t.project, listed, { runDir: t.runDir, name: 'claude', copy: t.copy }, next, dest)
+  const read = (f) => { try { return fs.readFileSync(path.join(dest, f), 'utf8') } catch { return null } }
+  assert.deepEqual([read('page.txt'), read('other.txt'), read('mine.txt')], [lines({ title: 'new title', hours: '8 to 6' }), 'from another conversation', 'by the version'])
+  // It goes in without a question, also after yet another edit to that file.
+  snapshot(path.join(next, 'codex.git'), dest)
+  fs.writeFileSync(path.join(dest, 'page.txt'), lines({ title: 'new title', hours: '8 to 6', four: 'FOUR' }))
+  t.put(t.project, 'page.txt', lines({ hours: '8 to 6', end: 'the end' }))
+  assert.deepEqual(useVersion(t.project, next, 'codex', dest).conflicts, [])
+  assert.deepEqual([t.read('page.txt'), t.read('mine.txt')], [lines({ title: 'new title', hours: '8 to 6', four: 'FOUR', end: 'the end' }), 'by the version'])
+})
+
+test('a part both changed stays as this conversation has it, and is still asked about when it’s added', () => {
+  const t = longer(), dest = path.join(t.root, 'next'), next = path.join(t.root, 'run3')
+  t.put(t.project, 'page.txt', lines({ title: 'my title' }))
+  fs.mkdirSync(next); fs.cpSync(t.copy, dest, { recursive: true })
+  bringUpToDate(t.project, { 'page.txt': hash(path.join(t.project, 'page.txt')) }, { runDir: t.runDir, name: 'claude', copy: t.copy }, next, dest)
+  snapshot(path.join(next, 'codex.git'), dest)
+  assert.equal(fs.readFileSync(path.join(dest, 'page.txt'), 'utf8'), lines({ title: 'new title' }))
+  assert.deepEqual(useVersion(t.project, next, 'codex', dest).conflicts, ['page.txt'])
+})
+
+test('what can’t be combined is laid side by side, in a copy', () => {
+  const t = longer(), dest = path.join(t.root, 'dest'), marks = ['mine', 'before', 'theirs']
+  for (const f of ['photo.bin', 'package-lock.json']) { t.put(t.copy, f, 'a\0'); t.put(t.project, f, 'b\0') }
+  t.put(t.copy, 'new.txt', 'new'); t.put(t.project, 'page.txt', lines({ title: 'my title' }))
+  fs.cpSync(t.project, dest, { recursive: true })
+  assert.deepEqual(layTogether(dest, { runDir: t.runDir, name: 'claude', copy: t.copy }, marks), { marked: ['page.txt'], whole: [{ file: 'photo.bin', yours: true, theirs: true }], locks: ['package-lock.json'] })
+  assert.equal(fs.readFileSync(path.join(dest, 'page.txt'), 'utf8').split('\n').slice(0, 8).join('|'), '<<<<<<< mine|my title|||||||| before|title|=======|new title|>>>>>>> theirs|one')
+  assert.equal(fs.readFileSync(path.join(dest, 'new.txt'), 'utf8'), 'new')
+  assert.equal(t.read('page.txt'), lines({ title: 'my title' }))
+  takeFile(dest, t.copy, 'photo.bin')
+  assert.equal(fs.readFileSync(path.join(dest, 'photo.bin'), 'utf8'), 'a\0')
 })

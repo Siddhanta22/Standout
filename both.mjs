@@ -13,13 +13,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { AGENTS, NAMES, agentsOf } from './agents.mjs'
-import { DEMO, changedFiles, git, hasKeys, hash, leaveOut, must, onlyLooks, snapshot } from './files.mjs'
+import { DEMO, bringUpToDate, changedFiles, git, hasKeys, hash, layTogether, leaveOut, must, onlyLooks, snapshot, takeFile } from './files.mjs'
 import { activity, doing, ending, spoken } from './activity.mjs'
 import { answer, antigravity, conversation, tooEarly } from './antigravity.mjs'
 import { after, awake } from './awake.mjs'
 import { contenders, decide } from './outcome.mjs'
 import { askPrompt, askSchema, readAsk } from './asking.mjs'
-import { inFull, lastWord, readNote, withoutSample } from './conversation.mjs'
+import { MARKS, choicePrompt, choiceSchema, fitPrompt, readChoices, stillMarked, wholeFile } from './fitting.mjs'
+import { inFull, lastWord, passedOn, readNote, withoutSample } from './conversation.mjs'
 import { findPostgres, needsPostgres, notSetUp, readSettings, settingsPrompt, settingsSchema, startPostgres } from './database.mjs'
 import { CantOpen, PORT_TAKEN, TALKATIVE, canStart, installer, isPage, notInstalled, openCopy } from './open.mjs'
 import { FOLDER as FILES, described, toBuild, toCompare, unpackPdfs } from './attached.mjs'
@@ -28,6 +29,7 @@ import { isPicture } from './app/kinds.js'
 import { RESULTS, lay, readCopies, readMade, readProject, readablePrompt, tellMade, toShow, unreadIn } from './reading.mjs'
 import { screenshots } from './screenshots.mjs'
 import { caches, keptFrom, looksTested, readHow, readTests, testsPrompt, testsSchema } from './testing.mjs'
+import { readTell, tellPrompt, tellSchema } from './telling.mjs'
 import { filesIn, needsSetting, overview, planPrompt, planSchema, readPlan, tryAll, tryPrompt } from './trying.mjs'
 import { ranOut, readUsage } from './usage.mjs'
 import { SYSTEM, cleanEnv, copyFolder, findAgent, lockedAway, lockedLater, missing, sandboxed, sweep, toolsIn, workFolder } from './system.mjs'
@@ -69,21 +71,24 @@ const quit = Object.fromEntries(Object.keys(AGENTS).map((n) => [n, new AbortCont
 process.on('exit', () => Object.values(quit).forEach((q) => q.abort()))
 // What you sent after they had started. Everyone gets it: whoever is at work goes on from what it has, and whoever was done starts again.
 const added = [], took = {} // took: agent -> how many of those it knows about
-const whole = (request) => [request, ...added].join('\n')
+const extras = [], notes = [...job?.notes ?? []] // the ones that belong to the request, and what another conversation passed on
+const whole = (request) => [request, ...extras].join('\n')
 const behind = (name) => took[name] < added.length && !stopped.has(name)
 const atWork = new Map() // agent -> its program, while it builds
 const resting = new Map() // agent -> tells it whether there's more to do
-let closed = false, planAgain = () => {}
-function take({ id, text, files }) {
+let closed = false, planAgain = () => {}, decided = () => {}
+function take({ id, text, files, from }) {
   if (closed) return tell({ took: id, ok: false })
-  added.push(text); sent.push(...files)
+  added.push({ text, from }); from ? notes.push({ from, text }) : extras.push(text)
+  sent.push(...files)
   if (files.length) unpackPdfs(files, sentTo)
   tell({ took: id, ok: true })
   planAgain()
   for (const child of atWork.values()) stop(child)
   for (const [name, wake] of resting) if (behind(name) && wake(true)) resting.delete(name)
 }
-process.on('message', ({ stop: name, add }) => {
+process.on('message', ({ stop: name, add, answers }) => {
+  if (answers) return decided(answers)
   if (add) return take(add)
   stopped.add(name)
   quit[name]?.abort()
@@ -119,9 +124,10 @@ function run(cmd, args, { cwd, input = '', limit, extraEnv = {}, agent, own, onL
 
 // ---------- 2. Copying the project ----------
 
+// Tracked + new files as they are now, minus whatever Git ignores.
+const filesOf = (project) => must('git', ['ls-files', '-co', '--exclude-standard', '-z', '--', '.'], { cwd: project }).split('\0').filter(Boolean)
 function copyProject(project, dest) {
-  // Tracked + new files as they are now, minus whatever Git ignores.
-  const files = must('git', ['ls-files', '-co', '--exclude-standard', '-z', '--', '.'], { cwd: project }).split('\0').filter(Boolean)
+  const files = filesOf(project)
   fs.mkdirSync(dest, { recursive: true })
   for (const f of files) {
     const from = path.join(project, f)
@@ -144,7 +150,7 @@ function changes(gitDir, copy) {
 // ---------- 3. Building ----------
 
 const sent = [...job?.files ?? []], sentTo = appRun && path.join(appRun, 'files') // what came with the request
-const task = (request, about = described) => `${job?.memory ? `${job.memory}\n\n` : ''}<request>\n${inFull({ request: whole(request), asked: job?.asked })}\n</request>${sent.length ? `\n\n${about(sent, sentTo)}` : ''}`
+const task = (request, about = described) => `${job?.memory ? `${job.memory}\n\n` : ''}<request>\n${inFull({ request: whole(request), asked: job?.asked })}\n</request>${passedOn(notes)}${sent.length ? `\n\n${about(sent, sentTo)}` : ''}`
 // Puts them where an agent or a judge may read them. Returns the pictures among them, which some agents have to be handed.
 function putFiles(copy) {
   if (!sent.length) return []
@@ -162,7 +168,7 @@ const NO_BROWSER = 'Browsers can’t open here, so don’t try to start one.'
 
 // `begun` is what it had already changed when it ran out of usage, or when you added something: { files, later, did }.
 const listed = (files) => `${files.slice(0, 40).join(', ')}${files.length > 40 ? ' and more' : ''}`
-const sinceThen = ({ files, later, did }) => `\nYou were already working on this when the person added the following, which is also in the request above:\n<added>\n${later}\n</added>\n${files.length ? `Your work so far is in this folder: ${listed(files)}. Something may be half done. Look it over first, then` : 'Nothing has changed in this folder yet, so'} carry on until the whole request is done. Where the addition says something else than the request before it, the addition wins. Your final message is the only one the person reads, so cover everything you did, not only the addition.\n${did ? `\nThis is what you had done:\n<done_so_far>\n${did}\n</done_so_far>\n` : ''}`
+const sinceThen = ({ files, later, did, own, notes }) => `\nYou were already working on this when the person added the following, which is also above:\n<added>\n${later}\n</added>\n${files.length ? `Your work so far is in this folder: ${listed(files)}. Something may be half done. Look it over first, then` : 'Nothing has changed in this folder yet, so'} carry on until the whole request is done. ${[own && 'Where the addition says something else than the request before it, the addition wins.', notes && 'What came from another conversation only has to fit with yours: where it goes against the request, the request wins.'].filter(Boolean).join(' ')} Your final message is the only one the person reads, so cover everything you did, not only the addition.\n${did ? `\nThis is what you had done:\n<done_so_far>\n${did}\n</done_so_far>\n` : ''}`
 const buildPrompt = (request, rules, begun) => `Complete this request in the project in the current folder.
 
 ${task(request, toBuild)}
@@ -629,22 +635,30 @@ const optional = (from, to) => { if (fs.existsSync(from)) fs.cpSync(from, to, { 
 // Fills the copy every agent starts from: the project as it is now, a version that isn't in the project yet,
 // or exactly what an earlier request started from.
 function startingPoint(project, runDir, dest) {
+  const sameStart = (earlier) => { for (const f of ['start.json', 'carried.json', 'origin']) optional(path.join(earlier, f), path.join(runDir, f)) }
   if (job?.resume) {
     const earlier = earlierRun(job.resume)
     copyFolder(readJson(earlier, 'begun.json').before, dest)
-    for (const f of ['start.json', 'carried.json']) optional(path.join(earlier, f), path.join(runDir, f))
-    return
+    return sameStart(earlier)
   }
   const same = job?.also ?? job?.recheck ?? job?.continues, id = same ?? job?.from?.run
   if (!id) return fs.writeFileSync(path.join(runDir, 'start.json'), JSON.stringify(copyProject(project, dest)))
   const earlier = earlierRun(id), { copies } = readJson(earlier, 'result.json')
   copyFolder(same ? copies.before : copies[job.from.name], dest)
-  fs.copyFileSync(path.join(earlier, 'start.json'), path.join(runDir, 'start.json')) // still what the real project looked like
-  optional(path.join(earlier, 'carried.json'), path.join(runDir, 'carried.json'))
-  if (same) return
-  const files = [...(fs.existsSync(path.join(runDir, 'carried.json')) ? Object.keys(readJson(runDir, 'carried.json')) : []),
-    ...changedFiles(path.join(earlier, `${job.from.name}.git`), copies[job.from.name]).map((f) => f.path)]
-  fs.writeFileSync(path.join(runDir, 'carried.json'), JSON.stringify(Object.fromEntries(files.map((f) => [f, hash(path.join(dest, f))]))))
+  if (same) return sameStart(earlier)
+  // The project may have changed since, such as by another conversation.
+  const listed = Object.fromEntries(filesOf(project).filter((f) => !leaveOut(f)).map((f) => [f, hash(path.join(project, f))]).filter(([, h]) => h)), was = readJson(earlier, 'start.json')
+  bringUpToDate(project, listed, { runDir: earlier, name: job.from.name, copy: copies[job.from.name] }, runDir, dest)
+  const [mine, yours] = [dest, project].map((dir) => path.join(dir, 'node_modules'))
+  if (was['package.json'] !== listed['package.json'] && fs.existsSync(yours)) addMissing(yours, mine)
+}
+// Packages that were installed in the project since. Its own ones stay.
+function addMissing(from, to) {
+  fs.mkdirSync(to, { recursive: true })
+  for (const name of fs.readdirSync(from)) {
+    if (name.startsWith('@') && fs.existsSync(path.join(to, name))) addMissing(path.join(from, name), path.join(to, name))
+    else if (!fs.existsSync(path.join(to, name))) copyFolder(path.join(from, name), path.join(to, name))
+  }
 }
 
 // A finished version is written down right away, so it can be used early and outlives an interruption.
@@ -683,6 +697,87 @@ function goOnFrom(name, runDir, dest) {
 }
 
 const EMPTY = (name) => ({ diff: '', note: '', model: `${modelOf(name)}, ${EFFORT}`, minutes: '', checks: {}, shots: [], files: 0 })
+
+// ---------- 7. Fitting a version into a project that changed in the same place ----------
+
+const FIT_LIMIT = 10 * 60_000
+const cannot = (why) => { tell({ cannot: why }); return new Error(why) } // in words for you, unlike whatever else may go wrong
+// Everything happens in a copy. Only when it's done and works does the app put it in the project.
+async function fit() {
+  const { of: runDir, name, project, theirs, version, checks: old, crash } = job
+  const names = agentsOf(job.who), bins = helpers = Object.fromEntries(names.map((n) => [n, findAgent(n)]).filter(([, bin]) => bin))
+  const folder = workFolder(appRun), copy = path.join(folder, randomBytes(4).toString('hex')), laid = path.join(folder, 'laid')
+  process.on('exit', () => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 }))
+  sweep()
+  fs.writeFileSync(path.join(appRun, 'start.json'), JSON.stringify(copyProject(project, copy)))
+  snapshot(path.join(appRun, 'fit.git'), copy)
+  const { marked, whole, locks } = layTogether(copy, { runDir, name, copy: version }, MARKS)
+  const own = path.join(version, 'node_modules')
+  if (fs.existsSync(own)) addMissing(own, path.join(copy, 'node_modules'))
+  const about = { request: job.request, theirs }
+  let choices = marked.length ? null : []
+  for (const n of Object.keys(bins)) choices ??= readChoices(await quick(n, bins[n], choicePrompt(about, marked.map((f) => ({ path: f, text: fs.readFileSync(path.join(copy, f), 'utf8') }))), choiceSchema, path.join(appRun, `choices-${n}`)))
+  if (!choices) throw cannot('Your agents couldn’t look at it just now.')
+  const all = [...choices, ...whole.map((w) => wholeFile(w, name))]
+  const answers = all.length ? await new Promise((ok) => { decided = ok; tell({ asks: all.map(({ question, project: yours, version: its }) => ({ question, project: yours, version: its })) }) }) : []
+  const chosen = all.map((c, i) => ({ ...c, from: answers[i] === 'version' ? 'version' : 'project', answer: answers[i] === 'version' ? c.version : c.project }))
+  for (const c of chosen) if (c.file && c.from === 'version') takeFile(copy, version, c.file)
+  let by = null
+  if (marked.length || (locks.length && online)) {
+    copyFolder(copy, laid)
+    let why = 'no agent is available'
+    for (const n of Object.keys(bins)) {
+      if (fs.readdirSync(copy).length === 0) copyFolder(`${laid}/.`, copy)
+      step(n, 'Building')
+      const r = await build(n, bins[n], copy, fitPrompt(about, { marked, locks, online }, chosen), FIT_LIMIT)
+      fs.appendFileSync(path.join(appRun, 'fit.log'), `${r.out}\n${r.err}\n`)
+      const left = marked.filter((f) => fs.existsSync(path.join(copy, f)) && stillMarked(fs.readFileSync(path.join(copy, f), 'utf8')))
+      if (r.ok && !left.length) { by = n; break }
+      why = r.ok ? 'some of it is still open' : whyFailed(r)
+      if (why === 'it stopped unexpectedly') why = ''
+      step(n, 'Stopped')
+      for (const f of fs.readdirSync(copy)) fs.rmSync(path.join(copy, f), { recursive: true, force: true })
+    }
+    if (!by) throw cannot(why ? `Your agents couldn’t finish it: ${why}.` : 'Your agents couldn’t finish it this time.')
+    fs.rmSync(laid, { recursive: true, force: true })
+  }
+  const maker = by ?? name
+  step(maker, 'Checking that it works')
+  const problem = await worksTogether(maker, bins, copy, { runDir, project, folder, old, crash })
+  if (problem) throw cannot(problem)
+  const home = path.join(appRun, 'copy')
+  copyFolder(copy, home)
+  fs.writeFileSync(path.join(appRun, 'fitted.json'), JSON.stringify({ copy: home, by }))
+}
+
+// What only goes wrong with both changes in. What already went wrong with just one of them doesn't count.
+async function worksTogether(agent, bins, copy, { runDir, project, folder, old, crash }) {
+  const changed = changedFiles(path.join(appRun, 'fit.git'), copy).map((f) => f.path)
+  let plan = readPlan(null)
+  try { plan = readPlan(readJson(runDir, 'plan.json')) } catch {}
+  const spare = async (from, use) => { const dir = path.join(folder, randomBytes(4).toString('hex')); try { from(dir); return await use(dir) } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }) } }
+  const checked = (from, how) => spare(from, (dir) => check(dir, agent, how, !onlyLooks(changed)))
+  const opens = (from) => spare(from, (dir) => withApp(agent, dir, async () => null).catch((e) => (e instanceof CantOpen && e.crash !== undefined && !e.needs && !needsSetting(e.crash) ? e.crash : null)))
+  const both = (dir) => copyFolder(copy, dir), alone = (dir) => copyProject(project, dir)
+  const how = await howTested(copy, plan, bins, path.join(appRun, 'tests')), now = await checked(both, how)
+  const worse = ['build', 'test'].filter((what) => now[what] === 'failed' && old?.[what] !== 'failed')
+  if (worse.length) {
+    const was = await checked(alone, how), only = worse.filter((what) => was[what] !== 'failed')
+    if (only.length) return only.includes('build') ? 'With both changes in, the project can’t be built.' : 'With both changes in, some of the project’s tests fail.'
+  }
+  if (canStart(copy) && crash === undefined && await opens(both) !== null && await opens(alone) === null) return 'With both changes in, the project doesn’t start.'
+  return null
+}
+
+// ---------- 8. What one conversation could tell another ----------
+
+async function draft() {
+  const bins = Object.fromEntries(agentsOf(job.who).map((n) => [n, findAgent(n)]).filter(([, bin]) => bin))
+  for (const [n, bin] of Object.entries(bins)) {
+    const answer = await quick(n, bin, tellPrompt(job), tellSchema, path.join(appRun, n))
+    if (answer) return fs.writeFileSync(path.join(appRun, 'told.json'), JSON.stringify(readTell(answer)))
+  }
+}
 
 async function main() {
   const [folder, request] = job ? [job.project, job.request] : process.argv.slice(2).filter((a) => a !== '--fast')
@@ -797,7 +892,7 @@ async function main() {
     for (const f of [FILES, 'both-screenshots', DEMO]) fs.rmSync(path.join(copies[name], f), { recursive: true, force: true })
     changes(gitDir, copies[name]) // so Git sees it all
     const real = fs.realpathSync(copies[name]), lines = r ? r.out.split('\n').flatMap((l) => activity(l, real)).map((x) => [x.text, x.code].filter(Boolean).join(' ')).filter(Boolean) : results[name]?.note ? [results[name].note] : []
-    return { files: changedFiles(gitDir, copies[name]).map((f) => f.path), later: added.slice(had).join('\n'), did: lines.slice(-30).join('\n').slice(-6000) }
+    return { files: changedFiles(gitDir, copies[name]).map((f) => f.path), later: added.slice(had).map((x) => (x.from ? `From “${x.from}”: ${x.text}` : x.text)).join('\n'), own: added.slice(had).some((x) => !x.from), notes: added.slice(had).some((x) => x.from), did: lines.slice(-30).join('\n').slice(-6000) }
   }
   const more = (name) => new Promise((ok) => {
     const can = !results[name].failed
@@ -823,6 +918,7 @@ async function main() {
       let r, said, demo
       for (;;) {
         step(name, 'Building')
+        tell({ works: name, copy: copies[name] })
         const had = took[name] = added.length
         ;({ r, said, demo } = await buildAndReview(name, bins[name], copies[name], gitDir, request, rules, log, planned, existing, begun[name]))
         if (!behind(name)) break
@@ -848,12 +944,13 @@ async function main() {
       for (const dir of both) if (fs.existsSync(`${dir}-done`)) { fs.rmSync(dir, { recursive: true, force: true }); fs.renameSync(`${dir}-done`, dir) }
       took[name] = added.length
       for (const [f, picture] of done.shots) fs.writeFileSync(f, picture)
-      results[name] = { ...done.result, missed: [done.result.missed, ...added.slice(done.had)].filter(Boolean).join('\n') }
+      results[name] = { ...done.result, missed: [done.result.missed, ...added.slice(done.had).map((x) => x.text)].filter(Boolean).join('\n') }
       keep(runDir, name, copies[name], results[name])
       return step(name, 'Finished')
     }
     if (done) for (const old of [done.copy, ...both.map((dir) => `${dir}-done`)]) fs.rmSync(old, { recursive: true, force: true })
     settle(name)
+    tell({ works: name, copy: copies[name] })
     if (stopped.has(name)) Object.assign(results[name], { failed: 'you stopped it', unavailable: false, out: false, checks: {} })
     const { failed, unavailable, out, back } = results[name]
     if (!failed) keep(runDir, name, copies[name], results[name])
@@ -977,4 +1074,4 @@ async function preview(finished, copies) {
   }))
 }
 
-main().catch((e) => { console.error(e.message); process.exitCode = 1 }).finally(() => process.exit()) // also ends checks nobody needs any more
+(job?.fit ? fit : job?.draft ? draft : main)().catch((e) => { console.error(e.message); process.exitCode = 1 }).finally(() => process.exit()) // also ends checks nobody needs any more

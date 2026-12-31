@@ -27,6 +27,24 @@ if (prompt === '/usage') {
 } else if (prompt.includes('Save a copy they can read')) { // only when the test wants one
   if (fs.existsSync(`${process.env.HOME}/copies`)) { fs.mkdirSync('both-readable'); fs.writeFileSync('both-readable/poster.pages.txt', `A poster by ${me}`) }
   fs.writeFileSync('extra.txt', 'must never reach the version')
+} else if (prompt.includes('has to choose about')) { // a version and the project changed the same part
+  fs.appendFileSync(`${process.env.HOME}/fit-prompts`, prompt)
+  const answer = { choices: says('EITHER') ? [{ question: 'Which opening hours should it be?', project: '9 to 5', version: '8 to 6' }] : [] }
+  if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
+  else console.log(JSON.stringify({ structured_output: answer }))
+} else if (prompt.includes('has two conversations going')) { // both are changing the same place
+  fs.appendFileSync(`${process.env.HOME}/tell-prompts`, prompt)
+  if (prompt.includes('SLOWTELL')) while (!fs.existsSync(`${process.env.HOME}/tell`)) await new Promise((r) => setTimeout(r, 50))
+  const answer = { clash: !prompt.includes('NOCLASH'), what: 'the opening hours', to_first: 'The second one says 9 to 5.', to_second: 'The first one says 8 to 6.' }
+  if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
+  else console.log(JSON.stringify({ structured_output: answer }))
+} else if (prompt.startsWith('Fit two changes')) { // keeps both sides, one after the other
+  fs.appendFileSync(`${process.env.HOME}/fit-prompts`, prompt)
+  if (says(`UNFIT-${me}`)) process.exit(1)
+  if (says('FITWAITS')) while (!fs.existsSync(`${process.env.HOME}/go`)) await new Promise((r) => setTimeout(r, 100))
+  const text = fs.readFileSync('page.txt', 'utf8'), took = /\(what the (project|version) has\)/.exec(prompt)?.[1]
+  fs.writeFileSync('page.txt', says('LEFTOPEN') ? text : text.replace(/<<<<<<< .*\n([\s\S]*?)\|\|\|\|\|\|\| [\s\S]*?=======\n([\s\S]*?)>>>>>>> .*(\n|$)/g, (_, a, b, end) => (took ? { project: a, version: b }[took] : a + b).replace(/\n$/, end)))
+  if (says('FITBREAKS')) fs.writeFileSync('package.json', JSON.stringify({ scripts: { test: 'false' } }))
 } else if (prompt.includes('too vague to build')) {
   if (says('ASKSTUCK')) process.exit(1)
   fs.appendFileSync(`${process.env.HOME}/asked`, `${me}\n`)
@@ -119,6 +137,15 @@ if (prompt === '/usage') {
   else if (says('MATCH')) fs.writeFileSync('made.txt', 'the same for everyone\n')
   else if (says('REBUILD')) fs.writeFileSync('second.txt', fs.existsSync('dist') ? 'leftovers' : 'no leftovers')
   else if (says(`STYLES-${me}`) || says('STYLES-all')) fs.writeFileSync('style.css', `h1 { color: red } /* ${me} */`)
+  else if (says('LINE')) { // changes one line of a longer page
+    const n = +/LINE-(\d+)/.exec(request)[1], all = fs.readFileSync('page.txt', 'utf8').split('\n')
+    all[n] = `line ${n} by ${me}${says('OTHER') ? ' too' : ''}`; fs.writeFileSync('page.txt', all.join('\n'))
+    if (says('SHOWS')) { // says what it wrote, and stays at it until the test says so
+      console.log(JSON.stringify(me === 'claude' ? { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Write', input: { file_path: `${process.cwd()}/page.txt` } }] } } : { type: 'item.completed', item: { type: 'file_change', changes: [{ kind: 'update', path: `${process.cwd()}/page.txt` }] } }))
+      if (prompt.includes('<passed_on>')) fs.appendFileSync(`${process.env.HOME}/heard`, `${prompt}\n=====\n`)
+      while (!fs.existsSync(`${process.env.HOME}/go`)) await new Promise((r) => setTimeout(r, 100))
+    }
+  }
   else if (says('SECOND')) fs.writeFileSync('second.txt', `second by ${me}\n`)
   else if (!says('NOTHING') && (!says('QUESTION') || says(`EDITS-${me}`))) { fs.writeFileSync('made.txt', `<b>by ${me}</b>\n`); fs.writeFileSync('readme.txt', `line one\nedited by ${me}\n`) }
   if (says('SCRIPTS')) fs.writeFileSync('package.json', JSON.stringify({ scripts: { build: 'mkdir -p dist && echo built > dist/out.js' } }))

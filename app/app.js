@@ -30,8 +30,9 @@ const HOLD = 2500 // most things are over in a blink, so each stays long enough 
 const turnOf = (ms) => (ms < 2000 ? 0 : ms < 5000 ? 1 : 2 + Math.floor((ms - 5000) / 5000))
 // Random, but the same each time the page asks, so a word never changes by itself.
 const mixed = (words, seed) => words.map((w, i) => [Math.sin((seed % 99_991) * (i + 1)) * 10_000 % 1, w]).sort((a, b) => a[0] - b[0]).map(([, w]) => w)
+const atWork = () => state.live ?? state.fit
 function saying(n) {
-  const { kind, what, code, at, end } = state.live?.doing?.[n] ?? {}, says = SAYS[n] ?? CODEX, step = state.live?.steps[n], now = Date.now()
+  const { kind, what, code, at, end } = atWork()?.doing?.[n] ?? {}, says = SAYS[n] ?? CODEX, step = atWork()?.steps[n], now = Date.now()
   if (step === 'Copying your project') return 'Getting started'
   if (step === 'Checking that it works') return step
   if (kind && (!end || now - at < HOLD)) return kind === 'think' ? what : says[kind]?.(what, code) ?? says.think[0]
@@ -43,7 +44,7 @@ const stepName = (step) => (step === 'Copying your project' ? 'Getting started' 
 const wordNow = (words, since) => words[Math.floor(Math.max(0, Date.now() - since) / 6000) % words.length]
 // Screen readers get the step's name once, not every change of words.
 const changing = (words, since) => [h('span.hidden', {}, words[0]), h('span.word', { 'aria-hidden': 'true', 'data-words': JSON.stringify(words), 'data-since': since }, wordNow(words, since))]
-const busyWith = (n) => [h('span.hidden', {}, state.live.steps[n] === 'Checking that it works' ? 'Checking that it works' : 'Working'), h('span.word', { 'aria-hidden': 'true', 'data-agent': n }, saying(n))]
+const busyWith = (n) => [h('span.hidden', {}, atWork().steps[n] === 'Checking that it works' ? 'Checking that it works' : 'Working'), h('span.word', { 'aria-hidden': 'true', 'data-agent': n }, saying(n))]
 setInterval(() => document.querySelectorAll('.word').forEach((x) => {
   const word = x.dataset.agent ? saying(x.dataset.agent) : wordNow(JSON.parse(x.dataset.words), x.dataset.since)
   if (x.textContent === word) return
@@ -54,7 +55,7 @@ setInterval(() => document.querySelectorAll('.word').forEach((x) => {
 let state = null
 let draft = ''
 let attached = [] // files waiting to go with it: { name, src, data } new ones, or { name, src, run, file } from an earlier request
-let ui = { panel: null, watch: [], open: [], picks: {}, waiting: false, code: null, warn: null, listOpen: false, listClosed: false, deleting: null, renaming: null, more: [], folded: [], search: '', found: null, cancelling: false, opening: [], notes: {}, installing: null, using: null, stopping: false, busy: false, change: null } // what's open on this page
+let ui = { telling: null, panel: null, watch: [], open: [], picks: {}, waiting: false, code: null, warn: null, fitting: [], listOpen: false, listClosed: false, deleting: null, renaming: null, more: [], folded: [], search: '', found: null, cancelling: false, opening: [], notes: {}, installing: null, using: null, stopping: false, busy: false, change: null } // what's open on this page
 
 // ---------- Small helpers ----------
 
@@ -98,7 +99,7 @@ const face = (n, size = 18, eyes = 'open') => {
 // Out of usage: lying down, until it's back.
 const lying = (n, size) => h('span.down', { 'aria-hidden': 'true' }, face(n, size, 'out'))
 const who = (n, text) => h('span.who', {}, face(n), text)
-const asked = (x) => [!x.added && attachments(sentWith(x)), h('p.asked', { tabindex: '0', id: `asked-${x.id}`, 'aria-label': 'Your request' }, x.added ? `Have ${NAMES[x.added]} try it too` : x.request), !x.added && x.asked && [h('p.said', {}, x.asked.question), h('p.asked', {}, x.asked.answer)], !x.added && sentBar(x)]
+const asked = (x) => [!x.added && attachments(sentWith(x)), h('p.asked', { tabindex: '0', id: `asked-${x.id}`, 'aria-label': 'Your request' }, x.added ? `Have ${NAMES[x.added]} try it too` : x.request), !x.added && x.asked && [h('p.said', {}, x.asked.question), h('p.asked', {}, x.asked.answer)], !x.added && x.notes?.map((n) => h('.from', {}, h('span.small.soft', {}, `From ${other(n.from)}`), h('p.asked', {}, n.text))), !x.added && sentBar(x)]
 // Shown when you point at a message you sent, or tap it.
 const sentAt = (at) => { const d = new Date(at), today = d.toDateString() === new Date().toDateString(); return d.toLocaleString('en-GB', { ...(!today && { day: 'numeric', month: 'short' }), hour: '2-digit', minute: '2-digit' }) }
 const sentBar = (x) => h('.bar', {}, h('span.small', {}, sentAt(x.at)),
@@ -171,7 +172,7 @@ const checkUsage = () => post('usage', {}).then((r) => { if (!ui.busy) { state =
 
 // ---------- What the buttons do ----------
 
-const reset = () => Object.assign(ui, { panel: null, watch: [], open: [], waiting: false, code: null, warn: null, cancelling: false, using: null, change: null })
+const reset = () => Object.assign(ui, { telling: null, panel: null, watch: [], open: [], waiting: false, code: null, warn: null, cancelling: false, using: null, change: null })
 const focusAsk = () => document.getElementById('ask')?.focus()
 function write(text, files = attached) { draft = text; attached = files; drawn = ''; draw(); focusAsk() }
 
@@ -214,17 +215,22 @@ addEventListener('drop', (e) => { document.body.classList.remove('dropping'); if
 let next = null
 function askedInternet(then) {
   if (state.internet !== null) return true // you've answered
-  next = then; ui.panel = 'internet'; draw()
+  next = then; ui.panel = 'internet'; pressedAt = Date.now(); draw()
   document.getElementById('packages-yes')?.focus()
   return false
 }
 async function setInternet(allow) {
+  if (justSent()) return // a second Enter right after sending isn't an answer yet
   const then = next
   closePanel()
   if (await act('internet', { allow }) && then) then()
 }
 
+// Stop takes the place Send had, so a double click on Send mustn't reach it. The second press comes with an empty box.
+let pressedAt = 0
+const justSent = () => Date.now() - pressedAt < 800
 async function send() {
+  if (justSent() && !draft.trim() && !attached.length) return
   if (state.paused?.question) return sendAnswer()
   const text = draft, files = attached
   if (!text.trim()) { say('Type what you want first.'); return focusAsk() }
@@ -233,14 +239,15 @@ async function send() {
   askToNotify()
   if (!state.project && !state.startNew) { next = send; ui.panel = 'places'; draw(); say('Where should this go?'); return document.querySelector('.places button')?.focus() }
   if (!askedInternet(send)) return
-  draft = ''; attached = []
-  if (await act('build', { request: text, files: toSend(files), change: ui.change ?? goingOn() })) { reset(); write(draft) } else write(text, files)
+  draft = ''; attached = []; pressedAt = Date.now()
+  if (await act('build', { request: text, files: toSend(files), change: ui.change ?? goingOn() })) { pressedAt = Date.now(); reset(); write(draft) } else write(text, files)
 }
 // While your agents work, your message waits its turn. Another one is added to it.
 async function sendLater() {
   const text = draft, files = attached
-  draft = ''; attached = []
+  draft = ''; attached = []; pressedAt = Date.now()
   const r = await act('wait', { request: text, files: toSend(files) })
+  pressedAt = Date.now()
   if (!r) return write(text, files)
   if (r.joined) { say('Added to your request.'); return focusAsk() } // so soon after the last one that it belongs to it
   document.getElementById('up-next')?.scrollIntoView({ block: 'nearest' })
@@ -278,8 +285,8 @@ async function sendAnswer(skip) {
   if (!skip && !text.trim() && !files.length) { say('Type your answer, or choose Just build it.'); return focusAsk() }
   if (working()) return
   askToNotify()
-  draft = ''; attached = []
-  if (await act('answer', { run: state.paused.id, text: skip ? '' : text, files: skip ? [] : toSend(files) })) { reset(); write(draft) } else write(text, files)
+  draft = ''; attached = []; pressedAt = Date.now()
+  if (await act('answer', { run: state.paused.id, text: skip ? '' : text, files: skip ? [] : toSend(files) })) { pressedAt = Date.now(); reset(); write(draft) } else write(text, files)
 }
 // The version your next message goes on from, as the app needs it. Undefined when there is nothing to pick, and null when only you can say.
 const pickedOf = (t) => (state.choose?.names.includes(ui.picks[t.id]) ? ui.picks[t.id] : state.choose?.names.includes(t.undone) ? t.undone : ['best', 'equal'].includes(t.outcome.kind) && state.choose?.names.includes(t.outcome.winner) ? t.outcome.winner : null)
@@ -331,7 +338,7 @@ async function go(what, data = {}) {
   const r = await act(what, data)
   if (!r) return
   say('') // what it still says is about the other one
-  reset()
+  reset(); ui.fitting = []
   ui.listOpen = false; ui.deleting = null; ui.renaming = null; look('')
   const to = state.chat ?? 'new', [text, files] = drafts[to] ?? ['', []]
   ui.change = changes[to] ?? null
@@ -363,15 +370,44 @@ async function use(run, name, force) {
   const early = state.live?.id === run
   if (early && !force && ui.using !== name && stillBuilding().length) return askUse(name)
   if (early) { ui.using = name; ui.stopping = true; ui.warn = null }
-  const r = await act('use', { run, name, force })
+  let r = await act('use', { run, name, force })
+  if (r?.conflicts?.length) { r = await act('fit', { run, name }); ui.fitting = [] } // the project changed in the same place
   ui.using = null; ui.stopping = false; draw()
   if (!r) return
-  ui.warn = r.conflicts.length ? { files: r.conflicts, run, name } : null
-  ui.code = null
+  ui.warn = null; ui.code = null
   if (ui.panel === 'changes') ui.panel = null
-  if (!ui.warn && state.turns.at(-1).id !== run && !ui.open.includes(run)) ui.open = [...ui.open, run]
+  if (state.turns.at(-1).id !== run && !ui.open.includes(run)) ui.open = [...ui.open, run]
   draw()
-  if (!ui.warn) document.getElementById(`t-${run}`)?.scrollIntoView({ block: 'start' })
+  document.getElementById(`t-${run}`)?.scrollIntoView({ block: 'start' })
+}
+const other = (x) => `“${x.length > 50 ? `${x.slice(0, 50).trim()}…` : x}”`
+const others = (all) => (all.length ? new Intl.ListFormat('en').format(all.map(other)) : 'your own changes')
+// One question at a time. The last answer sets it going.
+async function chooseFit(which) {
+  const { run, asks } = state.fit
+  ui.fitting = [...ui.fitting, which]
+  if (ui.fitting.length < asks.length) { draw(); return document.querySelector('.either button')?.focus() }
+  const r = await act('choosefit', { run, answers: ui.fitting })
+  ui.fitting = []; draw()
+  if (r) document.getElementById('drop-fit')?.focus({ preventScroll: true })
+}
+async function dropFit() { ui.fitting = []; if (await act('dropfit')) focusAsk() }
+// The version and the project changed the same thing. This takes the place of its card until it's settled.
+function fitting(t) {
+  const { name, with: them, asks, error, names } = state.fit, mine = h('b.named', {}, face(name, 16), `${NAMES[name]}’s version`)
+  if (error) return h('.card.stack', {}, heading('These don’t fit together yet'), h('p', {}, error), h('p', {}, 'Your project is just as it was. You can keep it that way, or put ', mine, ' over the newer changes. Undo would bring those back.'),
+    h('.row', {}, button('Keep my changes', dropFit, 'main'), button('Try again', async () => { ui.fitting = []; await act('fit', { run: t.id, name }) }), button('Replace them', () => use(t.id, name, true), 'link')))
+  if (asks) {
+    const at = asks[ui.fitting.length] ?? asks.at(-1), pick = (which, text) => h('button', { type: 'button', id: `pick-${which}`, onclick: () => chooseFit(which) }, h('b', {}, at[which]), h('span.small.soft', {}, text))
+    return h('.card.stack', {}, asks.length > 1 && h('p.small.soft', {}, `${ui.fitting.length + 1} of ${asks.length}`), heading(at.question), h('p', {}, 'Your project says one thing and ', mine, ' says another.'),
+      h('.either', { role: 'group', 'aria-label': at.question }, pick('project', `In your project now, from ${others(them)}`), pick('version', 'From this chat')),
+      h('div', {}, button('Not now', dropFit, 'link')))
+  }
+  const [n] = names, watched = n && ui.watch.includes(n)
+  return h('.card.stack', {}, h('div', {}, heading('Fitting both changes together'), h('p.small.soft', {}, `${them.length ? `${others(them)} changed` : 'You changed'} the same part since. Your project doesn’t change until this is done and checked.`)),
+    n ? h('.lane', {}, h('span.who', {}, hopping(state.fit, n), NAMES[n]), h('p', { 'aria-live': 'polite' }, WORKS.includes(state.fit.steps[n]) ? busyWith(n) : state.fit.steps[n]), time(state.fit.started[n]),
+      h('button.link', { type: 'button', id: `watch-${n}`, 'aria-expanded': String(watched), 'aria-label': `${watched ? 'Hide' : 'View'} what ${NAMES[n]} is doing`, onclick: () => { toggle('watch', n); follow() } }, watched ? 'Hide' : 'View')) : h('p', {}, 'Looking at what changed'),
+    watched && feed(n), h('div', {}, h('button', { type: 'button', id: 'drop-fit', onclick: dropFit }, 'Stop')))
 }
 // Puts everything so far in your project.
 function addToProject() {
@@ -383,7 +419,7 @@ function addToProject() {
 async function undo(run, force) {
   const r = await act('undo', { run, force })
   if (!r) return
-  ui.warn = r.conflicts.length ? { files: r.conflicts, run, undo: true } : null
+  ui.warn = r.conflicts.length ? { files: r.conflicts, run } : null
   if (!ui.warn) say('Undone. Your project is back to how it was.')
   draw()
 }
@@ -813,7 +849,7 @@ function composer(first) {
       first && folder(),
       whoBuilds(by, first),
       // While your agents work, Stop is where you'd look for it. Send joins it once you've typed something.
-      !first && working() && h('button.stop', { type: 'button', id: 'stop', 'aria-label': 'Stop', onclick: () => (ui.cancelling ? keepBuilding() : askCancel()) }, svg(ICONS.stop, 14), h('span', {}, 'Stop')),
+      !first && working() && h('button.stop', { type: 'button', id: 'stop', 'aria-label': 'Stop', onclick: () => { if (!justSent()) ui.cancelling ? keepBuilding() : askCancel() } }, svg(ICONS.stop, 14), h('span', {}, 'Stop')),
       h('button.main', { type: 'submit', id: 'send', hidden: !first && working() && !draft.trim() && !attached.length }, first ? 'Build it' : 'Send')))
 }
 
@@ -850,8 +886,8 @@ function lines(list) {
 }
 const feed = (n) => h('.feed', { id: `feed-${n}`, tabindex: '0', role: 'region', 'aria-label': `What ${NAMES[n]} is doing` }, lines(did[n]))
 async function follow() {
-  if (!state?.live?.started) return
-  await Promise.all(ui.watch.filter((n) => state.live.started[n]).map(async (n) => {
+  if (!atWork()?.started) return
+  await Promise.all(ui.watch.filter((n) => atWork().started[n]).map(async (n) => {
     const list = await get(`/api/did/${n}`).catch(() => null), box = document.getElementById(`feed-${n}`)
     if (!list || !box) return
     const last = did[n]?.at(-1)
@@ -923,6 +959,19 @@ const quiet = (live) => !ui.cancelling && Object.entries(live.quiet ?? {}).map((
   h('p', { role: 'status' }, h('b', {}, `${NAMES[n]} has been quiet for ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`), ' It may just be on a long step.'),
   h('.row', {}, button('Keep waiting', () => act('calm', { name: n }), 'main'), button(`Stop ${NAMES[n]}`, () => (live.names.length > 1 ? act('stop', { name: n }) : cancel())))))
 
+// Another conversation is changing the same part. You read what its agents would hear, change it if you like, and send it.
+const tells = {} // what you made of those messages
+function besides(live) {
+  const all = live.beside ?? [], one = all.find((x) => x.run === ui.telling) ?? all[0]
+  if (!one || ui.cancelling) return null
+  const send = async () => { const text = tells[one.run] ?? one.text; if (await act('tell', { run: one.run, text })) { delete tells[one.run]; say(`Sent to ${other(one.name)}.`); focusAsk() } }
+  return h('.card.stack', { id: 'beside' }, h('h2', {}, all.length > 1 ? `${all.length} other chats are changing the same things` : `${other(one.name)} is changing ${one.what} too`),
+    all.length > 1 && h('.row', { role: 'group', 'aria-label': 'Who to tell' }, all.map((x) => h('button', { type: 'button', id: `about-${x.run}`, 'aria-pressed': String(x === one), onclick: () => { ui.telling = x.run; draw() } }, other(x.name)))),
+    h('p.soft', {}, h('label', { for: `tell-${one.run}` }, `${all.length > 1 ? `It’s changing ${one.what} too. ` : ''}Want to let its agents know? You can change this first.`)),
+    h('textarea', { id: `tell-${one.run}`, rows: 2, maxlength: 4000, value: tells[one.run] ?? one.text, oninput: (e) => { tells[one.run] = e.target.value } }),
+    h('.row', {}, button(`Send to ${other(one.name)}`, send, 'main'), button('Not now', async () => { if (await act('donttell', { run: one.run })) focusAsk() }, 'link')))
+}
+
 function progress(live) {
   const all = live.names.length > 1, one = NAMES[live.names[0]], ends = (n) => ENDS.includes(live.steps[n]), begun = Math.min(...Object.values(live.started ?? {}))
   const top = live.judging ? h('.bout', {}, scuffle(live), heading('Finding the one that stands out'), h('p.small.soft', {}, changing(COMPARING, live.judgingSince), ' · ', time(live.judgingSince)))
@@ -937,7 +986,7 @@ function progress(live) {
       ran && !live.asks && h('button.link', { type: 'button', id: `watch-${n}`, 'aria-expanded': String(watched), 'aria-label': `${watched ? 'Hide' : 'View'} what ${NAMES[n]} is doing`, onclick: () => { toggle('watch', n); follow() } }, watched ? 'Hide' : 'View')),
       watched && [feed(n), canStop(live, n) && h('div', {}, button(`Stop only ${NAMES[n]}`, () => act('stop', { name: n }), 'link'))]]
   }
-  return [h('.card.stack', {}, top, live.names.filter((n) => !live.asks || ends(n)).map(lane), quiet(live)), readyNow(live)]
+  return [besides(live), h('.card.stack', {}, top, live.names.filter((n) => !live.asks || ends(n)).map(lane), quiet(live)), readyNow(live)]
 }
 
 // Nobody finished, because whoever could ran out of usage. What they did is kept, and the first one back goes on with it.
@@ -969,6 +1018,7 @@ function reply(t, latest) {
     // The newest notes that say how to get started, even if they came with an earlier change.
     const all = [...t.cameWith, { run: t.id, name: t.used }], start = all.map((x) => state.turns.find((y) => y.id === x.run).versions[x.name].start).findLast(Boolean)
     return versionCard(t, t.used, all.length > 1 ? `${all.length === 2 ? 'Both' : `All ${all.length}`} changes are in your project` : 'It’s in your project',
+      t.fitted && h('p', {}, `It’s fitted together with ${others(t.fitted.with)}${t.fitted.asked ? ', the way you chose' : ', so you have both'}.`),
       h('p', {}, t.canUndo ? 'Commit it yourself whenever you’re ready. Undo puts every file back the way it was.' : 'Newer changes were added after this one. To go back, undo those first.'),
       start && getStarted(start),
       t.skipped.length > 0 && h('p.small', {}, `Left out for safety: ${t.skipped.join(', ')}. Private settings and linked files are never copied in.`),
@@ -977,6 +1027,7 @@ function reply(t, latest) {
         t.needs.length > 0 && h('div', {}, h('button', { type: 'button', id: `install-${t.id}`, disabled: !!ui.installing, onclick: () => installPackages(t.id) }, ui.installing === t.id ? 'Installing…' : t.needs.length === 1 ? 'Install it' : 'Install them')), noteFor(t.id)),
       h('.row', {}, t.canUndo && button('Undo', () => undo(t.id)), openButton(t, t.used), button('See what changed', () => showCode(t.id, t.used), 'link')), noteFor(`${t.id}/${t.used}`, t, t.used))
   }
+  if (state.fit?.run === t.id) return fitting(t)
   if (o.out) return ranOut(t, latest, gone)
   if (t.lost) return h('.card.stack', {}, heading('This builds on a version you took out'), h('p', {}, 'Add the earlier change again to get this one back, or just ask for something new.'))
   if (o.packages) {
@@ -1079,7 +1130,7 @@ const howPicked = (o, n) => bestTag(o, n) || (['best', 'near', 'unjudged'].inclu
 // What you've made here that your project doesn't have yet. Once it's in, this goes away.
 function notAdded() {
   const count = state.notAdded.length
-  return count > 0 && !state.live && h('.waiting', {}, h('span', {}, `${count} ${count === 1 ? 'change' : 'changes'} not in your project yet`),
+  return count > 0 && !state.live && !state.fit && h('.waiting', {}, h('span', {}, `${count} ${count === 1 ? 'change' : 'changes'} not in your project yet`),
     count > 1 && h('button.link', { type: 'button', id: 'pick-changes', 'aria-expanded': String(ui.panel === 'changes'), onclick: () => { ui.panel = ui.panel === 'changes' ? null : 'changes'; draw() } }, ui.panel === 'changes' ? 'Hide them' : 'See them'),
     h('button.add-all', { type: 'button', id: 'add-all', disabled: working(), onclick: addToProject }, 'Add to my project'))
 }
@@ -1114,11 +1165,11 @@ const screens = {
   },
 
   warn() {
-    const { files, run, name, undo: undoing } = ui.warn, one = files.length === 1
+    const { files, run } = ui.warn, one = files.length === 1
     return h('.card.stack.narrow', {}, title(one ? `${files[0]} has changed since` : `${files.length} of these files have changed since`),
       !one && h('ul', {}, files.slice(0, 8).map((f) => h('li', {}, f)), files.length > 8 && h('li', {}, `and ${files.length - 8} more`)),
-      h('p', {}, undoing ? 'Undoing now would remove those newer changes. A copy of them is kept in the app’s runs folder.' : 'Adding this would replace those newer changes. Undo would bring them back.'),
-      h('.row', {}, button('Keep my changes', () => { ui.warn = null; draw() }, 'main'), button(undoing ? 'Undo anyway' : 'Replace them', () => (undoing ? undo(run, true) : use(run, name, true)))))
+      h('p', {}, 'Undoing now would remove those newer changes. A copy of them is kept in the app’s runs folder.'),
+      h('.row', {}, button('Keep my changes', () => { ui.warn = null; draw() }, 'main'), button('Undo anyway', () => undo(run, true))))
   },
 
   code() {
@@ -1251,11 +1302,11 @@ async function update() {
   const at = acted, s = await get('/api/state')
   if (at !== acted) return
   state = s
-  if (s.live?.id !== following) { following = s.live?.id; for (const n in did) delete did[n] }
+  if (atWork()?.id !== following) { following = atWork()?.id; for (const n in did) delete did[n] }
   draw(); follow(); listen()
 }
 async function refresh() {
   try { await update() } catch { if (state) say('The app isn’t running. Start it again in the terminal.') }
-  setTimeout(refresh, state?.live || state?.building ? 1000 : 4000)
+  setTimeout(refresh, state?.live || state?.building || state?.fit?.names || state?.chats.some((x) => x.building) ? 1000 : 4000)
 }
 refresh().then(checkUsage)

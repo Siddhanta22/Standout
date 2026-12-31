@@ -627,6 +627,221 @@ test('a message right after the last one joins it, and Send now reaches everyone
   assert.equal((await t.state()).request, s.request)
 })
 
+test('two conversations change the same file, and both changes end up in the project', async () => {
+  const t = await app(), page = (change = {}) => Array.from({ length: 12 }, (_, i) => change[i] ?? `line ${i}`).join('\n')
+  fs.writeFileSync(path.join(t.project, 'page.txt'), page())
+  const one = await t.build('LINE-1')
+  await t.post('fresh', { folder: t.project })
+  const two = await t.build('LINE-9')
+  assert.deepEqual((await t.post('use', { run: two.turns[0].id, name: 'claude' })).conflicts, [])
+  assert.equal(t.read('page.txt'), page({ 9: 'line 9 by claude' }))
+  // The first one goes on from what the project is now, without adding anything first.
+  await t.post('reopen', { id: one.chat })
+  const s = await t.build('LINE-5')
+  assert.deepEqual((await t.code('claude', 'page.txt')).lines.filter((l) => l[0] === '+').map((l) => l[2]), ['line 5 by claude'])
+  assert.deepEqual((await t.post('use', { run: s.turns.at(-1).id, name: 'claude' })).conflicts, [])
+  assert.equal(t.read('page.txt'), page({ 1: 'line 1 by claude', 5: 'line 5 by claude', 9: 'line 9 by claude' }))
+  await t.post('undo', { run: s.turns.at(-1).id })
+  assert.equal(t.read('page.txt'), page({ 9: 'line 9 by claude' }))
+})
+
+// Two conversations changed the same line, and the second one is in the project already.
+async function clash(request = '') {
+  const t = await app(), page = (line) => Array.from({ length: 12 }, (_, i) => (i === 5 ? line : `line ${i}`)).join('\n')
+  fs.writeFileSync(path.join(t.project, 'page.txt'), page('line 5'))
+  const one = await t.build(`LINE-5 ${request}`)
+  await t.post('fresh', { folder: t.project })
+  const two = await t.build('LINE-5 for the footer')
+  assert.deepEqual((await t.post('use', { run: two.turns[0].id, name: 'codex' })).conflicts, [])
+  await t.post('reopen', { id: one.chat })
+  const run = one.turns[0].id
+  assert.deepEqual((await t.post('use', { run, name: 'claude' })).conflicts, ['page.txt'])
+  return { ...t, run, page, theirs: page('line 5 by codex'), prompts: () => fs.readFileSync(path.join(t.home, 'fit-prompts'), 'utf8') }
+}
+
+// Two conversations at work on the same line of the same project, or as told.
+async function beside(one = '', two = 'LINE-5') {
+  const t = await app({ LOOK_EVERY: '150' })
+  fs.writeFileSync(path.join(t.project, 'page.txt'), Array.from({ length: 12 }, (_, i) => `line ${i}`).join('\n'))
+  const first = (await t.post('build', { request: `Opening hours LINE-5 SHOWS ${one}` })).state.chat
+  await t.post('fresh', { folder: t.project })
+  const second = (await t.post('build', { request: `The footer ${two} SHOWS OTHER` })).state.chat
+  const read = (f) => { try { return fs.readFileSync(path.join(t.home, f), 'utf8') } catch { return '' } }
+  return { ...t, first, second, go: () => fs.writeFileSync(path.join(t.home, 'go'), ''), asked: () => read('tell-prompts').split('has two conversations going').length - 1, prompts: () => read('tell-prompts'), heard: () => read('heard') }
+}
+
+test('two conversations change the same part: you’re offered a message, and it goes to every agent there', async () => {
+  const t = await beside()
+  let s = await t.until((x) => x.live?.beside?.length)
+  const [m] = s.live.beside
+  assert.deepEqual([m.name, m.what, m.text], ['Opening hours LINE-5 SHOWS', 'the opening hours', m.text])
+  assert.ok(['The second one says 9 to 5.', 'The first one says 8 to 6.'].includes(m.text))
+  assert.match(t.prompts(), /line 5 by/) // it sees the edits themselves
+  assert.equal(t.heard(), '') // nothing goes by itself
+  assert.match((await t.post('tell', { run: m.run, text: ' ' })).error, /Type what they should know/)
+  assert.equal((await t.post('tell', { run: m.run, text: 'We say 10 to 4. Please use that too.' })).status, 200)
+  assert.deepEqual((await t.state()).live.beside, [])
+  assert.equal((await t.post('tell', { run: m.run, text: 'again' })).status, 409)
+  await t.post('reopen', { id: t.first })
+  s = await t.state()
+  assert.deepEqual(s.live.notes, [{ from: 'The footer LINE-5 SHOWS OTHER', text: 'We say 10 to 4. Please use that too.' }])
+  assert.deepEqual(s.live.beside, []) // one way, and only once
+  t.go()
+  s = await t.until((x) => !x.live)
+  assert.equal(t.heard().split('=====').length - 1, 2) // both agents of that conversation
+  assert.match(t.heard(), /the request wins/)
+  assert.equal(s.turns[0].request, 'Opening hours LINE-5 SHOWS') // your own words stay as they were
+  assert.equal(s.turns[0].notes.length, 1)
+  assert.equal(t.asked(), 1)
+})
+
+test('it stays quiet about different parts, about what can stand together, and once you say not now', async () => {
+  const [apart, fine, no] = await Promise.all([beside('', 'LINE-9'), beside('NOCLASH'), beside()])
+  await no.until((x) => x.live?.beside?.length)
+  const { live } = await no.state()
+  await no.post('donttell', { run: live.beside[0].run })
+  assert.deepEqual((await no.state()).live.beside, [])
+  await fine.until(() => fine.asked() === 2) // looked at once more, because what they do may still change
+  await new Promise((r) => setTimeout(r, 2500))
+  assert.deepEqual([apart.asked(), fine.asked(), no.asked()], [0, 2, 1])
+  for (const t of [apart, fine, no]) { assert.deepEqual((await t.state()).live.beside, []); t.go() }
+})
+
+test('what a stopped agent changed doesn’t count, and a passed-on message never outranks the request', async () => {
+  const [t, both] = await Promise.all([beside('NOCLASH'), beside()])
+  await t.until(() => t.asked() === 1) // the second look is still to come
+  await t.post('stop', { name: 'claude' }); await t.post('stop', { name: 'codex' })
+  await new Promise((r) => setTimeout(r, 2500))
+  assert.equal(t.asked(), 1)
+  const s = await both.until((x) => x.live?.beside?.length)
+  await both.post('tell', { run: s.live.beside[0].run, text: 'We say 10 to 4.' })
+  await both.until(() => both.heard().split('=====').length > 2)
+  assert.doesNotMatch(both.heard(), /the addition wins/)
+  t.go(); both.go()
+})
+
+test('a message goes when the other is done, and the other hears it when this one is stopped', async () => {
+  const [done, stopped] = await Promise.all([beside(), beside()])
+  await done.until((x) => x.live?.beside?.length)
+  const [m] = (await done.state()).live.beside
+  await done.post('reopen', { id: done.first }); await done.post('cancel'); await done.post('reopen', { id: done.second })
+  assert.deepEqual((await done.state()).live.beside, [])
+  assert.equal((await done.post('tell', { run: m.run, text: 'too late' })).status, 409)
+  const s = await stopped.until((x) => x.live?.beside?.length)
+  await stopped.post('tell', { run: s.live.beside[0].run, text: 'We say 10 to 4.' })
+  await stopped.post('cancel')
+  await stopped.post('reopen', { id: stopped.first })
+  assert.match((await stopped.until((x) => x.live?.notes.length === 2)).live.notes[1].text, /was stopped/)
+  done.go(); stopped.go()
+})
+
+test('with many conversations on the same part, the messages are written one at a time, for the one you’re looking at first', async () => {
+  const t = await beside('SLOWTELL'), start = async (request) => { await t.post('fresh', { folder: t.project }); return (await t.post('build', { request })).state.chat }
+  await t.until(() => t.asked() === 1)
+  await start('The sign LINE-5 SHOWS SLOWTELL')
+  const here = await start('The menu LINE-5 SHOWS SLOWTELL')
+  await t.until((x) => x.live.steps.claude === 'Building')
+  await new Promise((r) => setTimeout(r, 1500))
+  assert.equal(t.asked(), 1)
+  fs.writeFileSync(path.join(t.home, 'tell'), '')
+  const s = await t.until((x) => x.live.beside.length === 3)
+  assert.equal(s.chat, here)
+  assert.ok(t.asked() <= 5) // the first one, its own three, and maybe the next
+  await t.until(() => t.asked() === 6)
+  await new Promise((r) => setTimeout(r, 600))
+  assert.equal(t.asked(), 6) // every pair once, whichever one you look at
+  t.go()
+})
+
+test('a double click on Send doesn’t stop your agents, and a second Enter doesn’t answer for you', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app({ JOIN_FOR: '10000' })
+  await t.post('internet', { allow: false })
+  await t.post('build', { request: 'LATE-claude LATE-codex' })
+  const browser = await openBrowser({ internet: true }), nap = (ms) => new Promise((r) => setTimeout(r, ms))
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const type = async (text) => { await on(`document.getElementById('ask').focus()`); await browser.send('Input.insertText', { text }); await nap(100) }
+  const middle = (id) => on(`const r = document.getElementById('${id}').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`)
+  const enter = async () => { await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' }); await browser.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }) }
+  const press = async ([x, y]) => { for (const type of ['mousePressed', 'mouseReleased']) await browser.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }) }
+  try {
+    await browser.go(t.url)
+    for (let i = 0; i < 50 && !await on(`return !!document.getElementById('stop')`); i++) await nap(100)
+    await type('also this')
+    const at = await middle('send')
+    await press(at); await nap(250); await press(at); await nap(400)
+    assert.equal((await t.state()).live?.request, 'LATE-claude LATE-codex\nalso this')
+    await nap(800)
+    await type('and this')
+    for (let i = 0; i < 2; i++) { await enter(); await nap(250) }
+    assert.doesNotMatch(await on(`return document.body.innerText`), /Type what you want first/)
+    await nap(1000)
+    await press(await middle('stop')) // Stop itself still works
+    await t.until((x) => !x.live)
+    await t.post('project', { folder: fs.mkdtempSync(path.join(t.root, 'other-')) }) // where you haven't said yet whether packages are okay
+    await browser.go(t.url); await nap(500)
+    await type('LATE-claude LATE-codex')
+    await enter(); await nap(250); await enter(); await nap(500)
+    assert.deepEqual([(await t.state()).internet, await on(`return document.activeElement.id`)], [null, 'packages-yes']) // the question is still there to read
+    await nap(500); await enter()
+    assert.equal((await t.until((x) => x.live)).internet, true)
+  } finally { await browser.close(); fs.writeFileSync(path.join(t.home, 'go'), '') }
+})
+
+test('both changed the same part: one agent fits them together, and only then it goes in', async () => {
+  const t = await clash('FITWAITS')
+  await t.post('fit', { run: t.run, name: 'claude' })
+  const at = await t.until((x) => x.fit?.steps.claude === 'Building')
+  assert.deepEqual([at.fit.with, at.fit.asks, at.chats.find((c) => c.id === at.chat).building, t.read('page.txt')], [['LINE-5 for the footer'], null, true, t.theirs])
+  assert.equal((await t.post('build', { request: 'more' })).status, 409)
+  fs.writeFileSync(path.join(t.project, 'other.txt'), 'meanwhile')
+  fs.writeFileSync(path.join(t.home, 'go'), '')
+  const s = await t.until((x) => !x.fit)
+  assert.deepEqual([s.used, s.fitted, t.read('page.txt'), t.read('other.txt')], ['claude', { by: 'claude', with: ['LINE-5 for the footer'], asked: false }, t.page('line 5 by codex\nline 5 by claude'), 'meanwhile'])
+  assert.match(t.prompts(), /The project was changed for this:[\s\S]*for the footer/)
+  assert.equal(fs.readdirSync(path.join(t.root, 'runs', t.run)).some((f) => f.startsWith('fit-')), false)
+  await t.post('undo', { run: t.run })
+  assert.equal(t.read('page.txt'), t.theirs)
+})
+
+test('two answers to the same thing: you choose, and nothing changes until you do', async () => {
+  for (const [pick, line] of [['project', 'line 5 by codex'], ['version', 'line 5 by claude']]) {
+    const t = await clash('EITHER')
+    await t.post('fit', { run: t.run, name: 'claude' })
+    const s = await t.until((x) => x.fit?.asks)
+    assert.deepEqual([s.fit.asks, s.chats.find((c) => c.id === s.chat).question, t.read('page.txt')], [[{ question: 'Which opening hours should it be?', project: '9 to 5', version: '8 to 6' }], true, t.theirs])
+    assert.equal((await t.post('choosefit', { run: t.run, answers: ['both'] })).status, 400)
+    assert.equal((await t.post('choosefit', { run: t.run, answers: [pick] })).status, 200)
+    assert.equal((await t.until((x) => !x.fit)).used, 'claude')
+    assert.equal(t.read('page.txt'), t.page(line))
+    assert.match(t.prompts(), pick === 'project' ? /should it be\? 9 to 5/ : /should it be\? 8 to 6/)
+  }
+})
+
+test('what doesn’t fit, or breaks something, never reaches the project', async () => {
+  for (const [word, why] of [['UNFIT-claude UNFIT-codex', /couldn’t finish it this time/], ['LEFTOPEN', /still open/], ['FITBREAKS', /tests fail/]]) {
+    const t = await clash(word)
+    await t.post('fit', { run: t.run, name: 'claude' })
+    const s = await t.until((x) => x.fit?.error)
+    assert.match(s.fit.error, why)
+    assert.deepEqual([s.used, t.read('page.txt')], [null, t.theirs])
+    if (word !== 'LEFTOPEN') continue
+    assert.equal((await t.post('use', { run: t.run, name: 'claude', force: true })).state.fit, null)
+    assert.equal(t.read('page.txt'), t.page('line 5 by claude'))
+  }
+})
+
+test('the next agent takes over when one can’t, and Stop leaves everything as it was', async () => {
+  const t = await clash('UNFIT-claude FITWAITS')
+  await t.post('fit', { run: t.run, name: 'claude' })
+  await t.until((x) => x.fit?.steps.codex === 'Building')
+  assert.equal((await t.post('dropfit')).state.fit, null)
+  assert.deepEqual([(await t.state()).used, t.read('page.txt')], [null, t.theirs])
+  fs.writeFileSync(path.join(t.home, 'go'), '')
+  await t.post('fit', { run: t.run, name: 'claude' })
+  assert.equal((await t.until((x) => !x.fit)).fitted.by, 'codex')
+  assert.equal(t.read('page.txt'), t.page('line 5 by codex\nline 5 by claude'))
+})
+
 test('a finished version stays when its agent can’t manage what you added', async () => {
   const t = await app()
   await t.post('build', { request: 'UNADDED-claude LATE-codex' })
@@ -968,6 +1183,7 @@ test('the packages question comes once, and installs show while the build goes o
     await until(`!!document.getElementById('ask')`)
     await ask('INSTALLS-claude')
     assert.match(await until(`document.querySelector('.panel')?.textContent`), /Okay to install the packages this needs\?/)
+    await new Promise((r) => setTimeout(r, 900)) // a press right after sending doesn't count
     await on(`document.getElementById('packages-no').click()`)
     assert.equal(await until(`[...document.querySelectorAll('.lane p')].map((p) => p.textContent).find((x) => /^Installing/.test(x))`), 'Installing chart.js and date-fns')
     fs.writeFileSync(path.join(t.home, 'go'), '')
@@ -1252,6 +1468,7 @@ test('the first screen fits the project, asks where to build, and the characters
     await on(`document.getElementById('start-new').click()`)
     await until(`document.getElementById('packages-no')`)
     assert.equal(await on(`return document.getElementById('pick-places').textContent`), 'New project')
+    await new Promise((r) => setTimeout(r, 900)) // a press right after sending doesn't count
     await on(`document.getElementById('packages-no').click()`)
     await t.until((s) => s.screen === 'chat' && !s.live)
     assert.equal(path.basename((await t.state()).project), 'tiny-shop')
@@ -1403,6 +1620,7 @@ test('Up next in the chat: add, edit, remove, stop, and pick a version', { skip:
     await until(`!document.getElementById('up-next')`)
     await send('red')
     await until(waiting)
+    await new Promise((r) => setTimeout(r, 900)) // a press right after sending doesn't count
     await click('stop') // the first request leaves nothing behind, so both come back
     await until(`document.body.className.includes('on-home') && ${box} === 'SLOW-claude SLOW-codex\\nred'`)
     await send('SPLIT')
