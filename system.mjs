@@ -171,7 +171,7 @@ export function sandboxed(copy, hidden, command, { localhost = false, internet =
     (allow file-read-metadata (subpath "/Users") (subpath ${q(home)}))
     (allow file-read* ${[copy, ...also, ...tools].map((p) => `(subpath ${q(real(p))})`).join(' ')})
     ${internet ? '' : '(deny network*)'}
-    ${localhost && !internet ? '(allow network* (local ip "localhost:*") (remote ip "localhost:*"))' : ''}
+    ${localhost && !internet ? '(allow network-bind (local ip)) (allow network-inbound (local ip)) (allow network-outbound (remote ip "localhost:*"))' : ''}
     ${block ? `(deny network-outbound (remote ip "localhost:${Number(block)}"))` : ''}
     ${apart ? `(deny network-outbound ${DATABASES.map((p) => `(remote ip "*:${p}")`).join(' ')})
     ${localhost ? '(allow network-outbound (remote ip "localhost:*"))' : ''}
