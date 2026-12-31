@@ -245,6 +245,31 @@ test('something you add that changes nothing in a version leaves that version as
   assert.deepEqual(['claude', 'codex'].map((n) => s.turns[1].versions[n].failed), [null, null])
 })
 
+test('naming another agent’s version gives everyone that version to look at, and nothing when none is named', async () => {
+  const t = await app(), log = path.join(t.home, 'looked')
+  fs.writeFileSync(path.join(t.project, 'page.txt'), Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n'))
+  const first = (await t.build('PAGE')).turns[0].id
+  const say = async (request) => {
+    fs.rmSync(log, { force: true })
+    const { turns } = await t.get('/api/state'), at = turns.at(-1)
+    assert.equal((await t.post('build', { request, ...(!at.used && { change: { run: at.id, name: 'claude' } }) })).status, 200) // as if you had picked it, in case of a close call
+    const s = await t.until((x) => !x.live), built = fs.readFileSync(log, 'utf8').trim().split('\n').filter((l) => l.includes(' built with '))
+    assert.ok(built.length >= 2, built)
+    return [s, [...new Set(built.map((l) => /with (.*?), \d+ attached/.exec(l)[1]))]]
+  }
+  assert.equal((await t.post('build', { request: 'LOOK LINE-1 make it blue', change: { run: first, name: 'claude' } })).status, 200)
+  await t.until((x) => !x.live)
+  assert.match(fs.readFileSync(log, 'utf8'), /built with none/)
+  await t.post('use', { name: 'claude' })
+  // both of codex's versions, as you may mean the older one, and none of claude's that the project already has
+  assert.deepEqual((await say('LOOK LINE-2 use code-x’s heading'))[1], ['codex,codex-2,codex-2-pictures,codex-pictures'])
+  assert.deepEqual((await say('LOOK LINE-3 make it green'))[1], ['none'])
+  const [s, seen] = await say('LOOK LINE-4 mix in the other version')
+  assert.match(seen[0], /^codex/)
+  const { copies } = JSON.parse(fs.readFileSync(path.join(t.root, 'runs', s.turns.at(-1).id, 'result.json')))
+  for (const n of ['claude', 'codex']) assert.equal(fs.existsSync(path.join(copies[n], 'both-files')), false)
+})
+
 test('clicking a version’s picture runs it in a preview, and what you typed there stays', { skip: !findBrowser() && 'no browser here' }, async () => {
   const t = await app()
   await t.post('internet', { allow: false })
