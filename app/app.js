@@ -38,7 +38,7 @@ const inStep = (ms) => `animation-delay:-${Date.now() % ms}ms`
 let state = null
 let draft = ''
 let attached = [] // files waiting to go with it: { name, src, data } new ones, or { name, src, run, file } from an earlier request
-let ui = { panel: null, watch: [], open: [], picks: {}, waiting: false, code: null, warn: null, listOpen: false, listClosed: false, deleting: null, cancelling: false, opening: [], notes: {}, installing: null, using: null, stopping: false, busy: false, change: null } // what's open on this page
+let ui = { panel: null, watch: [], open: [], picks: {}, waiting: false, code: null, warn: null, listOpen: false, listClosed: false, deleting: null, renaming: null, more: [], folded: [], search: '', found: null, cancelling: false, opening: [], notes: {}, installing: null, using: null, stopping: false, busy: false, change: null } // what's open on this page
 
 // ---------- Small helpers ----------
 
@@ -288,20 +288,20 @@ async function tickAgent(name, by) {
 }
 const changes = {} // which version each of those drafts is for, if you've said
 const drafts = {} // what you typed in each conversation but haven't sent
-async function go(what, id) {
+async function go(what, data = {}) {
   const from = state.chat ?? 'new'
   drafts[from] = [draft, attached]; changes[from] = ui.change
-  const r = await act(what, { id })
+  const r = await act(what, data)
   if (!r) return
   reset()
-  ui.listOpen = false; ui.deleting = null
+  ui.listOpen = false; ui.deleting = null; ui.renaming = null; look('')
   const to = state.chat ?? 'new', [text, files] = drafts[to] ?? ['', []]
   ui.change = changes[to] ?? null
   delete drafts[to]; delete changes[to]
   write(text, files)
 }
-const fresh = () => go('fresh')
-const reopen = (id) => go('reopen', id)
+async function fresh(folder) { await go('fresh', { folder }); focusAsk() }
+const reopen = (id) => go('reopen', { id })
 async function remove(id) {
   const here = id === state.chat
   if (!await act('delete', { id })) return
@@ -589,30 +589,85 @@ document.getElementById('shade').addEventListener('click', toggleList)
 wide.addEventListener('change', () => { drawn = ''; draw() })
 addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || !state) return
+  if (ui.renaming) { const { id } = ui.renaming; ui.renaming = null; draw(); return document.getElementById(`rename-${id}`)?.focus() }
+  if (ui.search && document.activeElement?.id === 'search') return look('')
   if (ui.panel) closePanel()
   else if (ui.cancelling) keepBuilding()
   else if (ui.deleting) { const id = ui.deleting; ui.deleting = null; draw(); document.getElementById(`delete-${id}`)?.focus() } else if (ui.listOpen && !wide.matches) toggleList()
 })
 
 // A click anywhere else closes an open panel, once that click has done its own job.
+// Clicking anywhere else keeps the name you typed, before that click does its own job.
+addEventListener('click', (e) => { if (ui.renaming && !e.target.closest?.('.rename')) saveName() }, true)
 addEventListener('click', (e) => {
   const open = ui.panel
   if (!open || open === 'path' || e.target.closest?.('.panel, .menu, .picker, .changes, #pick-changes')) return
   setTimeout(() => { if (ui.panel === open) { ui.panel = null; next = null; draw() } })
 })
 
-function side() {
-  const when = (at) => new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-  const about = (x) => (x.building ? 'Building…' : x.question ? 'Waiting for your answer' : x.paused ? 'Interrupted' : x.waiting ? `${NAMES[x.waiting.name]} goes on ${whenAt(x.waiting.at)}` : x.used ? `${NAMES[x.used]}’s version is in your project` : OUTCOMES[x.kind](x))
-  return [h('.row.between', {}, h('h2', {}, 'Conversations'), h('button.link.narrow-only', { type: 'button', id: 'close-list', onclick: toggleList }, 'Close')),
-    h('ul.chats', {}, chatList().map((x) => h(`li${x.id === state.chat ? '.current' : ''}`, {}, ui.deleting === x.id
-      ? h('.confirm', { role: 'group', 'aria-label': 'Delete this conversation?' }, h('p', {}, h('b', {}, 'Delete this conversation?')),
-          h('p.small', {}, x.used ? 'Its saved versions go for good, and you can’t undo the one in your project any more. Your project’s files stay as they are.' : 'Its saved versions go for good. Your project’s files stay as they are.'),
-          h('.row', {}, h('button.main', { type: 'button', id: 'confirm-delete', onclick: () => remove(x.id) }, 'Delete'), button('Keep it', () => { ui.deleting = null; draw(); document.getElementById(`delete-${x.id}`)?.focus() })))
-      : [h('button.chat', { type: 'button', id: `chat-${x.id}`, 'aria-current': x.id === state.chat ? 'true' : null, onclick: () => reopen(x.id) }, h('span.ask', {}, x.request),
-          h('span.small.soft', {}, [x.project, about(x)].join(' · ')), h('span.small.soft', {}, [x.count > 1 && `${x.count} requests`, when(x.at)].filter(Boolean).join(' · '))),
-        !x.building && state.chats && h('button.bin', { type: 'button', id: `delete-${x.id}`, title: 'Delete', 'aria-label': `Delete “${x.request.slice(0, 60)}”`, onclick: () => { ui.deleting = x.id; draw(); document.getElementById('confirm-delete')?.focus() } }, svg(ICONS.bin))])))]
+// Conversations under their projects, the one you last sent something in first.
+const about = (x) => (x.building ? 'Building…' : x.question ? 'Waiting for your answer' : x.paused ? 'Interrupted' : x.waiting ? `${NAMES[x.waiting.name]} goes on ${whenAt(x.waiting.at)}` : x.used ? `${NAMES[x.used]}’s version is in your project` : OUTCOMES[x.kind](x))
+const called = (x) => x.name ?? x.request
+const nameNow = ({ chat, request }) => chatList().find((x) => x.id === chat)?.name ?? request
+const needsYou = (x) => !!(x.question || x.paused)
+const FEW = 3
+// The ones with something to tell you, and the one you're in, are never folded away.
+const inSight = (all, folder) => (ui.found ? all : all.filter((x, i) => (i < FEW && !ui.folded.includes(folder)) || ui.more.includes(folder) || x.building || x.unseen || needsYou(x) || x.id === state.chat || x.id === ui.renaming?.id || x.id === ui.deleting))
+function sign(x) {
+  const dot = (i) => h('i', { style: `animation-delay:-${(Date.now() - i * 120) % 900}ms` })
+  if (x.building) return h('span.sign.dots', {}, h('span.hidden', {}, 'Building'), [0, 1, 2].map(dot))
+  if (needsYou(x)) return h('span.sign.needs', {}, 'Needs you')
+  return x.unseen && h('span.sign.new', {}, h('span.hidden', {}, 'Not opened yet'))
 }
+// Search is only there when they don't all fit, counting the ones folded away.
+const crowded = () => 130 + 52 * new Set(chatList().map((x) => x.folder)).size + 40 * chatList().length > innerHeight
+let looking = 0
+async function look(text) {
+  const mine = ++looking
+  ui.search = text
+  if (!text.trim()) { ui.found = null; return draw() }
+  draw()
+  try { const { found } = await post('search', { text }); if (mine === looking) { ui.found = found; draw() } } catch (e) { say(whatWent(e)) }
+}
+async function saveName() {
+  const { id, text } = ui.renaming ?? {}
+  if (!id) return
+  ui.renaming = null
+  const old = chatList().find((x) => x.id === id)
+  if (!old || text.trim() === called(old)) return draw()
+  if (text.trim()) old.name = text.trim()
+  acted++; draw()
+  try { const r = await post('rename', { id, name: text }); acted++; if (r.state.chat === state.chat) { state = r.state; draw() } } catch (e) { say(whatWent(e)) }
+}
+const flip = (what, folder) => { ui[what] = ui[what].includes(folder) ? ui[what].filter((f) => f !== folder) : [...ui[what], folder]; draw() }
+
+function chatLine(x) {
+  const when = new Date(x.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), name = called(x), back = (what) => document.getElementById(`${what}-${x.id}`)?.focus()
+  if (ui.deleting === x.id) return h('.confirm', { role: 'group', 'aria-label': 'Delete this conversation?' }, h('p', {}, h('b', {}, 'Delete this conversation?')),
+    h('p.small', {}, x.used ? 'Its saved versions go for good, and you can’t undo the one in your project any more. Your project’s files stay as they are.' : 'Its saved versions go for good. Your project’s files stay as they are.'),
+    h('.row', {}, h('button.main', { type: 'button', id: 'confirm-delete', onclick: () => remove(x.id) }, 'Delete'), button('Keep it', () => { ui.deleting = null; draw(); back('delete') })))
+  if (ui.renaming?.id === x.id) return h('form.rename', { onsubmit: async (e) => { e.preventDefault(); await saveName(); back('rename') } },
+    h('input', { id: 'new-name', 'aria-label': 'Name', value: ui.renaming.text, maxlength: '60', autocomplete: 'off', oninput: (e) => { ui.renaming.text = e.target.value } }))
+  return [h('button.chat', { type: 'button', id: `chat-${x.id}`, title: [x.name && x.request.slice(0, 200), `${when} · ${about(x)}`].filter(Boolean).join('\n'), 'aria-current': x.id === state.chat ? 'true' : null, onclick: () => reopen(x.id) },
+      h('span.ask', {}, name), ui.found?.[x.id] && h('span.small.soft.ask', {}, ui.found[x.id])), sign(x),
+    state.chats && h('.acts', {}, h('button', { type: 'button', id: `rename-${x.id}`, title: 'Rename', 'aria-label': `Rename “${name.slice(0, 60)}”`, onclick: () => { ui.renaming = { id: x.id, text: called(x).slice(0, 60) }; ui.deleting = null; draw(); document.getElementById('new-name')?.select() } }, svg(ICONS.pencil, 16)),
+      !x.building && h('button.bin', { type: 'button', id: `delete-${x.id}`, title: 'Delete', 'aria-label': `Delete “${name.slice(0, 60)}”`, onclick: () => { ui.deleting = x.id; ui.renaming = null; draw(); document.getElementById('confirm-delete')?.focus() } }, svg(ICONS.bin, 16)))]
+}
+function side() {
+  const all = chatList().filter((x) => !ui.found || Object.hasOwn(ui.found, x.id)), groups = Object.entries(Object.groupBy(all, (x) => x.folder))
+  const twice = (name) => groups.filter(([, [x]]) => x.project === name).length > 1
+  return [h('.tops', {}, h('button.new-one', { type: 'button', id: 'new-request', 'aria-current': state.screen === 'home' ? 'true' : null, onclick: () => fresh() }, svg(ICONS.plus), 'New request'), h('button.link.narrow-only', { type: 'button', id: 'close-list', onclick: toggleList }, 'Close')),
+    (crowded() || ui.search) && h('label.find', {}, svg(ICONS.search), h('input', { id: 'search', type: 'search', placeholder: 'Search', 'aria-label': 'Search your conversations', autocomplete: 'off', value: ui.search, oninput: (e) => look(e.target.value) })),
+    ui.found && !all.length && h('p.none.soft', { role: 'status' }, 'Nothing found'),
+    groups.map(([folder, chats], i) => {
+      const { project, gone } = chats[0], shown = inSight(chats, folder), hidden = chats.length - shown.length, folded = ui.folded.includes(folder) && !ui.found, more = ui.more.includes(folder)
+      return h('.group', {}, h('h2', {}, h('button.fold', { type: 'button', id: `fold-${i}`, title: folder, 'aria-expanded': String(!folded), onclick: () => { ui.more = ui.more.filter((f) => f !== folder); flip('folded', folder) } }, svg(ICONS.folder), h('span', {}, project), twice(project) && h('span.soft', {}, folder.split('/').at(-2))),
+        gone ? h('span.gone.soft', {}, 'Folder not found') : h('button.add-one', { type: 'button', id: `add-${i}`, title: `New request in ${project}`, 'aria-label': `New request in ${project}`, onclick: () => fresh(folder) }, svg(ICONS.plus))),
+        h('ul.chats', {}, shown.map((x) => h(`li${x.id === state.chat ? '.current' : ''}`, {}, chatLine(x)))),
+        !ui.found && !folded && (hidden > 0 || (more && chats.length > FEW)) && h('button.more', { type: 'button', id: `more-${i}`, onclick: () => flip('more', folder) }, more ? 'Show less' : `Show ${hidden} more`))
+    })]
+}
+addEventListener('resize', () => draw())
 
 // ---------- Ideas in the empty box ----------
 
@@ -940,7 +995,7 @@ function turn(t, latest) {
     open && reply(t, latest))
 }
 
-const elsewhere = () => state.building && !state.live && h('p.small', {}, `“${state.building.request.slice(0, 50)}${state.building.request.length > 50 ? '…' : ''}” is still building. You can send this when it’s done. `, button('Go to it', () => reopen(state.building.chat), 'link'))
+const elsewhere = () => state.building && !state.live && h('p.small', {}, `“${nameNow(state.building).slice(0, 50)}${nameNow(state.building).length > 50 ? '…' : ''}” is still building. You can send this when it’s done. `, button('Go to it', () => reopen(state.building.chat), 'link'))
 
 // What happens to your next message, when it isn't the usual.
 function startsFrom() {
@@ -1026,6 +1081,7 @@ const ICONS = {
   again: '<path d="M4 10h11a5 5 0 0 1 0 10h-3"/><path d="m8 6-4 4 4 4"/>',
   code: '<path d="m8 7-5 5 5 5M16 7l5 5-5 5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>',
   clip: '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7l-8.500 8.500a1.700 1.700 0 0 1-2.400-2.400L14.500 7"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
@@ -1049,7 +1105,7 @@ function where() {
 function top() {
   return [h('.row', {}, chatList().length > 0 && h('button.icon', { type: 'button', id: 'list', title: 'Conversations', 'aria-expanded': String(listShown()), 'aria-controls': 'side', onclick: toggleList }, svg(ICONS.list), h('span', {}, 'Conversations')), h('.logo', {}, svg(ICONS.mark, 26), 'Standout')),
     h('.row', {}, state.screen === 'chat' && state.project && where(),
-    state.screen === 'chat' && button('New request', fresh))].filter(Boolean)
+    state.screen === 'chat' && !listShown() && button('New request', () => fresh()))].filter(Boolean)
 }
 
 
@@ -1080,7 +1136,7 @@ function draw() {
   if (ui.code && !known(ui.code.run)) ui.code = null // moved on, maybe in another tab
   if (ui.warn && !known(ui.warn.run)) ui.warn = null
   const name = ui.warn ? 'warn' : ui.code ? 'code' : state.screen
-  const now = JSON.stringify([name, state, ui, attached.map((p) => p.src)])
+  const now = JSON.stringify([name, state, ui, crowded(), attached.map((p) => p.src)])
   if (now === drawn) return
   drawn = now
   const main = document.getElementById('main')
@@ -1093,7 +1149,7 @@ function draw() {
   document.getElementById('top').replaceChildren(...top())
   const list = document.getElementById('side'), at = list.scrollTop
   list.hidden = !listShown()
-  list.replaceChildren(...(list.hidden ? [] : side()))
+  list.replaceChildren(...(list.hidden ? [] : side().flat(9).filter(Boolean)))
   list.scrollTop = at
   document.getElementById('shade').hidden = list.hidden || wide.matches
   main.replaceChildren(...parts.filter((p) => typeof p !== 'function'))

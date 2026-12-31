@@ -90,7 +90,7 @@ test('typing goes on from the best result, and with no clear best your message w
     assert.deepEqual(await shown((x) => x.length), [['claude', true], ['codex', false]])
     assert.deepEqual(await on(`return [document.querySelector('.turn h2').textContent, document.querySelector('.tag').textContent]`), ['Claude’s stands out', 'Standout'])
     await on(`document.getElementById('list').click()`)
-    assert.match(await on(`return document.querySelector('.chat').textContent`), /Claude’s stands out/)
+    assert.match(await on(`return document.querySelector('.chat').title`), /Claude’s stands out/)
     await on(`document.getElementById('list').click()`)
     await type('SECOND SPLIT')
     let s = await t.until((x) => x.turns.length === 2)
@@ -548,6 +548,75 @@ test('switching conversations while one is building', async () => {
   s = (await t.post('cancel')).state // from somewhere else, so you stay where you are
   assert.deepEqual([s.chat, s.building, s.chats.length], [one, null, 1])
   assert.equal((await t.post('use', { name: 'claude' })).status, 200)
+})
+
+test('a conversation gets a short name, and yours wins', async () => {
+  const t = await app()
+  await t.build('NAMED please')
+  const id = (await t.state()).chat, name = async () => (await t.state()).chats.find((c) => c.id === id).name
+  await t.build('something else')
+  assert.equal(await name(), 'Opening hours')
+  assert.equal((await t.post('rename', { id, name: '  Shop \n hours ' })).status, 200)
+  t.child.kill(); await t.start()
+  assert.equal(await name(), 'Shop hours')
+  await t.post('rename', { id, name: ' ' })
+  assert.equal(await name(), 'Opening hours')
+  for (const bad of ['nope', null, '__proto__']) assert.equal((await t.post('rename', { id: bad, name: 'x' })).status, 404)
+  await t.post('fresh'); await t.build('without a name')
+  assert.equal((await t.state()).chats[0].name, null)
+})
+
+test('the list only moves when you send something, and says what you haven’t opened', async () => {
+  const t = await app()
+  await t.build('older')
+  const one = (await t.state()).chat
+  await t.post('fresh')
+  await t.post('build', { request: 'LATE-claude LATE-codex' })
+  const two = (await t.state()).chat, list = (s) => s.chats.map((c) => [c.id, c.unseen])
+  await t.post('reopen', { id: one })
+  await t.until((s) => s.building)
+  assert.deepEqual(list(await t.state()), [[two, false], [one, false]]) // looking at it doesn't move it
+  await t.post('wait', { request: 'and this' }).then((r) => assert.equal(r.status, 200))
+  await t.post('unwait')
+  assert.deepEqual(list(await t.state()), [[one, false], [two, false]])
+  fs.writeFileSync(path.join(t.home, 'go'), '')
+  await t.until((s) => !s.building)
+  assert.deepEqual(list(await t.state()), [[one, false], [two, true]]) // finishing doesn't either
+  t.child.kill(); await t.start()
+  assert.deepEqual(list((await t.post('reopen', { id: two })).state), [[one, false], [two, false]])
+})
+
+test('a new request in a project from the list, and one whose folder is gone', async () => {
+  const t = await app()
+  await t.build('here')
+  const id = (await t.state()).chat
+  assert.deepEqual([(await t.state()).chats[0].folder, (await t.state()).chats[0].gone], [t.project, false])
+  let s = (await t.post('fresh', { folder: t.project })).state
+  assert.deepEqual([s.screen, s.project], ['home', t.project])
+  assert.equal((await t.post('fresh')).state.project, null)
+  await t.post('reopen', { id })
+  fs.renameSync(t.project, `${t.project}-moved`)
+  const r = await t.post('fresh', { folder: t.project })
+  assert.deepEqual([r.status, (await t.state()).chat], [409, id]) // you stay where you are
+  assert.equal((await t.state()).chats[0].gone, true)
+  const b = await t.post('build', { request: 'more', change: { run: (await t.state()).turns[0].id, name: 'claude' } })
+  assert.deepEqual([b.status, b.error], [409, 'The folder project can’t be found. Put it back to carry on here, or start a new request.'])
+  assert.equal(fs.existsSync(t.project), false)
+})
+
+test('searching looks at names and at what you wrote', async () => {
+  const t = await app()
+  await t.build('NAMED please')
+  const one = (await t.state()).chat
+  await t.build('Make the header green')
+  await t.post('fresh'); await t.build('a quiz')
+  const two = (await t.state()).chat, find = async (text) => (await t.post('search', { text })).found
+  assert.deepEqual(await find('opening H'), { [one]: '' })
+  assert.deepEqual(await find('HEADER'), { [one]: 'Make the header green' })
+  await t.post('reopen', { id: one }); await t.build('We need a form where customers can order a birthday cake')
+  assert.equal((await find('order a'))[one], '…customers can order a birthday cake')
+  assert.deepEqual(await find('quiz'), { [two]: 'a quiz' })
+  assert.deepEqual([await find('by claude'), await find(' '), (await t.post('search', {})).status], [{}, {}, 400])
 })
 
 test('deleting a conversation removes all of it and nothing else', async () => {
