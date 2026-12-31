@@ -545,8 +545,8 @@ test('the characters hop next to their names while they build, lie down without 
   const until = async (code) => { for (let i = 0; i < 150; i++) { const x = await on(code); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
   try {
     await t.post('who', { who: ['claude', 'codex', 'extra'] })
-    await browser.go(t.url)
     await t.post('build', { request: 'a menu LATE-claude LATE-extra DRY-codex-2h' })
+    await browser.go(t.url)
     await until(`document.querySelectorAll('.seat').length === 3 && !!document.querySelector('.body.down')`)
     assert.deepEqual(await on(`[...document.querySelectorAll('.seat')].map((x) => [!!x.querySelector('.jogs'), x.querySelectorAll('.zed').length])`), [[true, 0], [false, 1], [true, 0]])
     fs.writeFileSync(path.join(t.home, 'go'), '')
@@ -554,6 +554,7 @@ test('the characters hop next to their names while they build, lie down without 
     await t.post('fresh'); await t.post('who', { who: ['claude', 'codex'] })
     fs.rmSync(path.join(t.home, 'go'))
     await t.post('build', { request: 'QUESTION LATE-claude LATE-codex which colour?' })
+    await browser.go(t.url)
     assert.equal(await until(`/thinking/.test(document.querySelector('#t-live h2')?.textContent) && document.title`), 'Thinking… · Standout')
     assert.equal(await on(`document.querySelectorAll('.seat, .lane').length`), 0)
   } finally { await browser.close() }
@@ -564,10 +565,11 @@ test('each line says what that agent is doing, in its own app’s words', { skip
   const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(code); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(`${code}: ${await on(`document.querySelector('#main').innerText`)}`) }
   const words = `[...document.querySelectorAll('.lane .word')].map((x) => x.textContent).join('|')`
   try {
-    await browser.go(t.url)
     await t.post('build', { request: 'a menu CHATTY LATE-claude LATE-codex' })
+    await browser.go(t.url)
     await until(`${words} === 'Crafting made.txt|Running npm test'`)
     await t.post('cancel'); await t.post('build', { request: 'a menu LATE-claude LATE-codex' })
+    await browser.go(t.url)
     await until(`/^(Thinking|Cerebrating|Cogitating|Considering|Contemplating|Deliberating|Mulling|Pondering|Ruminating)\\|Thinking$/.test(${words})`) // nothing said yet
   } finally { await browser.close() }
 })
@@ -1447,6 +1449,7 @@ test('the first screen fits the project, asks where to build, and the characters
     assert.equal(await until(`document.querySelector('h1')?.textContent`), 'What’s next for project?')
     assert.equal(await on(`return document.getElementById('ask').placeholder`), 'Describe a change, or paste an error')
     await t.build('first'); await t.post('fresh')
+    await browser.go(t.url)
     await until(`document.querySelector('h1')?.textContent === 'What should we build?'`)
     assert.deepEqual(await on(`return [...document.querySelectorAll('.perch > :not(.away)')].map((x) => x.dataset.name)`), ['claude', 'codex'])
     await type('a')
@@ -1461,6 +1464,7 @@ test('the first screen fits the project, asks where to build, and the characters
     assert.equal((await t.state()).request, 'do it')
     // Something new: it asks about packages first, then makes the folder and builds.
     await t.post('fresh')
+    await browser.go(t.url)
     await until(`document.querySelector('h1')?.textContent === 'What should we build?'`)
     await type('a tiny shop')
     await on(`document.getElementById('ask').form.requestSubmit()`)
@@ -1501,6 +1505,7 @@ test('one menu says who builds it and with which models', { skip: !findBrowser()
     await until(`!document.querySelector('.crew')`)
     // In a conversation it opens above the box, fully on the screen.
     await t.build('do it')
+    await browser.go(t.url)
     await until(`document.querySelector('.dock .picker')?.offsetHeight`)
     await press('pick-agents')
     assert.ok(await until(`document.querySelector('.crew')?.getBoundingClientRect().top > 0`))
@@ -2190,4 +2195,48 @@ test('one goes quiet: you’re told, and nothing stops by itself', async () => {
   s = await t.until((s) => s.live.quiet.codex)
   await t.post('stop', { name: 'codex' })
   assert.equal((await t.until((s) => !s.live)).outcome.kind, 'only')
+})
+
+test('each tab keeps its own conversation, also after a restart', async () => {
+  const t = await app(), as = (tab, at) => ({ 'x-standout-tab': tab, ...(at && { 'x-standout-at': at }) })
+  const see = async (tab, at) => (await fetch(`${t.url}/api/state`, { headers: as(tab, at) })).json()
+  await t.build('one'); const one = (await t.state()).chat
+  await t.post('fresh'); await t.build('two'); const two = (await t.state()).chat
+  assert.equal((await see('a')).chat, two) // without an address: wherever you were
+  await t.post('reopen', { id: one }, as('a'))
+  assert.equal((await see('b', two)).chat, two)
+  assert.equal((await see('a')).chat, one)
+  assert.equal((await t.post('build', { request: 'SECOND', change: { run: one, name: 'claude' } }, as('a'))).status, 200) // b was the last one you opened
+  await t.until((s) => !s.building)
+  assert.deepEqual([(await see('a')).turns.length, (await see('b')).turns.length], [2, 1])
+  t.child.kill(); await t.start()
+  assert.deepEqual([(await see('a', one)).chat, (await see('b', two)).chat, (await see('c', 'new')).chat, (await see('d', '2020-gone')).chat], [one, two, null, null])
+  await t.post('delete', { id: two }, as('a'))
+  assert.deepEqual([(await see('a')).chat, (await see('b')).screen], [one, 'home'])
+  assert.equal((await fetch(`${t.url}/chat/${one}`)).status, 200)
+})
+
+test('typed text survives a reload, and quick clicks all count', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(), browser = await openBrowser({ internet: true })
+  const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
+  const chat = (n) => `document.querySelectorAll('.chat')[${n}]`
+  try {
+    await browser.send('Emulation.setDeviceMetricsOverride', { width: 1240, height: 760, mobile: false, deviceScaleFactor: 1 })
+    await t.post('internet', { allow: false })
+    await t.build('one'); const one = (await t.state()).chat
+    await t.post('fresh'); await t.build('two')
+    await browser.go(t.url)
+    await until(chat(1))
+    await on(`const box = document.getElementById('ask'); box.value = 'half typed'; box.dispatchEvent(new Event('input')); location.reload()`)
+    await until(`document.getElementById('ask')?.value === 'half typed'`)
+    await on(`document.getElementById('pick-agents').click()`)
+    await until(`document.getElementById('level-fast')`)
+    await on(`document.getElementById('who-codex').click(); document.getElementById('level-fast').click()`)
+    await until(`document.getElementById('level-fast')?.getAttribute('aria-pressed') === 'true' && document.getElementById('who-codex').getAttribute('aria-checked') === 'false'`)
+    await on(`${chat(1)}.click()`)
+    await until(`location.pathname === '/chat/${one}' && document.getElementById('ask').value === ''`)
+    await on(`history.back()`)
+    await until(`location.pathname !== '/chat/${one}' && document.getElementById('ask').value === 'half typed'`)
+  } finally { await browser.close() }
 })

@@ -119,41 +119,77 @@ function say(text) {
   hide = setTimeout(() => (box.textContent = ''), 7000)
 }
 
+// Every tab has its own conversation open, and its address says which. A reloaded tab takes its name along; a copy of it gets a new one.
+const TAB = crypto.randomUUID(), inAddress = () => (location.pathname === '/new' ? 'new' : /^\/chat\/([\w-]+)$/.exec(location.pathname)?.[1])
+const kept = { take(key) { try { const x = sessionStorage[key]; delete sessionStorage[key]; return x } catch {} }, put(key, x) { try { sessionStorage[key] = x; return true } catch { return false } } }
+const before = kept.take('tab')
+addEventListener('pagehide', () => kept.put('tab', TAB))
+async function call(url, data) {
+  const at = state ? state.chat ?? 'new' : inAddress(), headers = { 'x-standout-tab': TAB, ...(at && { 'x-standout-at': at }), ...(!state && before && { 'x-standout-was': before }) }
+  const r = await fetch(url, data ? { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(data) } : { headers })
+  return { ok: r.ok, body: await r.json() }
+}
 async function get(url) {
-  const r = await fetch(url), body = await r.json()
-  if (!r.ok) throw new Error(body.error)
+  const { ok, body } = await call(url)
+  if (!ok) throw new Error(body.error)
   return body
 }
+const address = () => (state.chat ? `/chat/${state.chat}` : '/new')
+// A conversation that's gone leaves no address behind, so Back never leads there.
+function showAddress() {
+  if (location.pathname === address()) return
+  const gone = !lastScreen || (inAddress() !== 'new' && !state.chats.some((x) => x.id === inAddress()))
+  history[gone ? 'replaceState' : 'pushState'](null, '', address())
+}
+addEventListener('popstate', () => {
+  if (ui.code) { ui.code = null; draw() } // back from the changes to the conversation
+  const at = inAddress()
+  if (at && at !== (state.chat ?? 'new')) at === 'new' ? fresh() : reopen(at)
+})
 
 // Opens the system's own folder window, where you can also make a new folder.
 async function chooseProject() {
-  const r = await act('project')
-  if (!r) return false
+  const chat = state.chat
+  let r
+  try { r = await post('project', {}) } catch (e) { say(whatWent(e)); return false } // it can stay open for minutes, and nothing else has to wait for it
+  if (state.chat !== chat || chat) return false // you've opened a conversation meanwhile
+  acted++; state = r.state; draw()
   if (r.typePath) { ui.panel = 'path'; draw(); say('This computer has no folder window, so type the path instead.'); document.getElementById('folder').focus(); return false }
   if (r.setUp) say(`Git was set up in ${r.chosen}.`)
   return !!r.chosen
 }
 
 async function post(what, data) {
-  const r = await fetch(`/api/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) }), body = await r.json()
-  if (!r.ok) throw Object.assign(new Error(body.error), { crash: body.crash })
+  const { ok, body } = await call(`/api/${what}`, data)
+  if (!ok) throw Object.assign(new Error(body.error), { crash: body.crash })
   return body
 }
 const whatWent = (e) => (e instanceof TypeError ? 'The app isn’t running. Start it again in the terminal.' : e.message)
 
+// One click at a time, in the order you made them. The same one twice in a row is a double click, and counts once.
+// `data` can be a function, for what depends on the click before it. Nothing is sent if it gives nothing.
+const inLine = [], ANYWHERE = ['reopen', 'fresh', 'delete', 'use', 'fit', 'undo', 'level', 'signin', 'editor'] // these say themselves what they're about
+let last = Promise.resolve()
 async function act(what, data = {}) {
-  if (ui.busy) return null
-  ui.busy = true; acted++; draw()
+  const same = typeof data !== 'function' && (['build', 'answer'].includes(what) ? what : what + JSON.stringify(data)), first = last, waits = inLine.length > 0, chat = state.chat
+  if (same && inLine.includes(same)) return null
+  let done
+  inLine.push(same); last = new Promise((ok) => (done = ok))
+  if (waits) { await first; await new Promise((ok) => setTimeout(ok)) } // whoever asked for the one before finishes first
   try {
-    const r = await fetch(`/api/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) })
-    const body = await r.json()
+    if (state.chat !== chat && !ANYWHERE.includes(what)) return null // it was about the conversation you've left since
+    const sent = typeof data === 'function' ? data() : data
+    if (!sent) return null
+    ui.busy = true; acted++; draw()
+    const { fit } = state, { ok, body } = await call(`/api/${what}`, sent)
     if (body.state) state = body.state
-    if (!r.ok) throw new Error(body.error)
+    if (!ok) throw new Error(body.error)
+    if (fit && !state.fit && state.live && ['build', 'sendnow', 'also', 'compare'].includes(what)) say('Nothing was added to your project yet. You can add it when this is done.')
     return body
   } catch (e) {
     say(whatWent(e))
     return null
-  } finally { ui.busy = false; draw() }
+  } finally { ui.busy = false; acted++; inLine.shift(); done(); draw() }
 }
 
 // ---------- Out of usage ----------
@@ -168,12 +204,14 @@ const until = (ms) => whenAt(ms).replace(/^(at|on) /, '')
 const isOut = (n) => !!state.usage?.[n]?.out
 // Who builds next: everyone you ticked, except whoever is out. If they all are, it's still up to you.
 const able = (names) => { const can = names.filter((n) => !isOut(n)); return can.length ? can : names }
-const checkUsage = () => post('usage', {}).then((r) => { if (!ui.busy) { state = r.state; draw() } }).catch(() => {}) // only nice to know
+const checkUsage = () => { const at = acted; return post('usage', {}).then((r) => { if (at === acted) { state = r.state; draw() } }).catch(() => {}) } // only nice to know
 
 // ---------- What the buttons do ----------
 
 const reset = () => Object.assign(ui, { telling: null, panel: null, watch: [], open: [], waiting: false, code: null, warn: null, cancelling: false, using: null, change: null })
 const focusAsk = () => document.getElementById('ask')?.focus()
+// What couldn't be sent goes back into the box, or waits in the conversation it was for.
+function giveBack(chat, text, files) { if (state.chat === chat) write(text, files); else drafts[chat ?? 'new'] = [text, files] }
 function write(text, files = attached) { draft = text; attached = files; drawn = ''; draw(); focusAsk() }
 
 // ---------- Files ----------
@@ -185,6 +223,7 @@ const readFile = (f, how) => new Promise((ok) => { const r = new FileReader(); r
 // A long paste, such as an error, becomes a file, so there's room to say what's wrong.
 const PASTED = 'Pasted text.txt', isLong = (text) => text.length > 4000 || text.trim().split('\n').length > 25
 const fileLabel = (p) => (/^Pasted text( \(\d+\))?\.txt$/.test(p.name) ? [p.name.slice(0, -4), p.lines && h('span.soft', {}, ` ${p.lines.toLocaleString('en-US')} ${p.lines === 1 ? 'line' : 'lines'}`)] : p.name)
+const TYPES = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf' }
 async function addFiles(files) {
   const chat = state.chat, added = []
   let problem
@@ -192,8 +231,8 @@ async function addFiles(files) {
     const bytes = f.size > LARGEST ? { length: f.size } : await readFile(f, 'readAsArrayBuffer') // a folder can't be read
     const answer = bytes === null ? { problem: `${f.name} couldn’t be read. Folders can’t be added.` } : bytes.length > LARGEST ? { problem: 'Each file can be up to 10 MB.' } : check(f.name, new Uint8Array(bytes))
     if (answer.problem) { problem ??= answer.problem; continue }
-    const type = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf' }[answer.kind] ?? 'text/plain;charset=utf-8' // so opening one shows it, and never runs it
-    added.push({ name: f.name, lines: f.name === PASTED && new TextDecoder().decode(bytes).trim().split('\n').length, picture: type.startsWith('image/'), src: URL.createObjectURL(new Blob([bytes], { type })), data: (await readFile(f, 'readAsDataURL')).split(',')[1] ?? '' })
+    const type = TYPES[answer.kind] ?? 'text/plain;charset=utf-8' // so opening one shows it, and never runs it
+    added.push({ name: f.name, lines: f.name === PASTED && new TextDecoder().decode(bytes).trim().split('\n').length, picture: type.startsWith('image/'), type, src: URL.createObjectURL(new Blob([bytes], { type })), data: (await readFile(f, 'readAsDataURL')).split(',')[1] ?? '' })
   }
   if (state.chat !== chat) return // you've moved to another conversation meanwhile
   if (attached.length + added.length > MOST) problem = `You can add up to ${MOST} files.`
@@ -232,7 +271,7 @@ const justSent = () => Date.now() - pressedAt < 800
 async function send() {
   if (justSent() && !draft.trim() && !attached.length) return
   if (state.paused?.question) return sendAnswer()
-  const text = draft, files = attached
+  const { chat } = state, text = draft, files = attached
   if (!text.trim()) { say('Type what you want first.'); return focusAsk() }
   if (working() || (state.next && goingOn() === null)) return sendLater()
   if (goingOn() === null) return askPick()
@@ -240,15 +279,15 @@ async function send() {
   if (!state.project && !state.startNew) { next = send; ui.panel = 'places'; draw(); say('Where should this go?'); return document.querySelector('.places button')?.focus() }
   if (!askedInternet(send)) return
   draft = ''; attached = []; pressedAt = Date.now()
-  if (await act('build', { request: text, files: toSend(files), change: ui.change ?? goingOn() })) { pressedAt = Date.now(); reset(); write(draft) } else write(text, files)
+  if (await act('build', { request: text, files: toSend(files), change: ui.change ?? goingOn() })) { pressedAt = Date.now(); reset(); write(draft) } else giveBack(chat, text, files)
 }
 // While your agents work, your message waits its turn. Another one is added to it.
 async function sendLater() {
-  const text = draft, files = attached
+  const { chat } = state, text = draft, files = attached
   draft = ''; attached = []; pressedAt = Date.now()
   const r = await act('wait', { request: text, files: toSend(files) })
   pressedAt = Date.now()
-  if (!r) return write(text, files)
+  if (!r) return giveBack(chat, text, files)
   if (r.joined) { say('Added to your request.'); return focusAsk() } // so soon after the last one that it belongs to it
   document.getElementById('up-next')?.scrollIntoView({ block: 'nearest' })
   focusAsk()
@@ -263,7 +302,7 @@ async function sendNow() {
 }
 // Its files come back into the box as if you'd just added them.
 const waitingFiles = () => state.next.files.map((name) => ({ name, src: `/api/waiting/${state.chat}/${encodeURIComponent(name)}` }))
-const loaded = (list) => Promise.all(list.map(async (f) => { const blob = await (await fetch(f.src)).blob(); return { name: f.name, picture: isPicture(f.name), src: URL.createObjectURL(blob), data: (await readFile(blob, 'readAsDataURL')).split(',')[1] ?? '' } }))
+const loaded = (list) => Promise.all(list.map(async (f) => { const blob = await (await fetch(f.src)).blob(); return { name: f.name, picture: isPicture(f.name), type: blob.type, src: URL.createObjectURL(blob), data: (await readFile(blob, 'readAsDataURL')).split(',')[1] ?? '' } }))
 async function editNext() {
   const { request } = state.next, files = await loaded(waitingFiles())
   if (await act('unwait')) write([request, draft].filter((x) => x.trim()).join('\n'), [...files, ...attached].slice(0, MOST))
@@ -281,12 +320,12 @@ function upNext() {
 }
 // Standout asked something back. What you type next answers it, and nothing at all means: just build it.
 async function sendAnswer(skip) {
-  const text = draft, files = attached
+  const { chat } = state, text = draft, files = attached
   if (!skip && !text.trim() && !files.length) { say('Type your answer, or choose Just build it.'); return focusAsk() }
   if (working()) return
   askToNotify()
   draft = ''; attached = []; pressedAt = Date.now()
-  if (await act('answer', { run: state.paused.id, text: skip ? '' : text, files: skip ? [] : toSend(files) })) { pressedAt = Date.now(); reset(); write(draft) } else write(text, files)
+  if (await act('answer', { run: state.paused.id, text: skip ? '' : text, files: skip ? [] : toSend(files) })) { pressedAt = Date.now(); reset(); write(draft) } else giveBack(chat, text, files)
 }
 // The version your next message goes on from, as the app needs it. Undefined when there is nothing to pick, and null when only you can say.
 const pickedOf = (t) => (state.choose?.names.includes(ui.picks[t.id]) ? ui.picks[t.id] : state.choose?.names.includes(t.undone) ? t.undone : ['best', 'equal'].includes(t.outcome.kind) && state.choose?.names.includes(t.outcome.winner) ? t.outcome.winner : null)
@@ -324,19 +363,45 @@ function askCancel() {
 }
 function keepBuilding() { ui.cancelling = false; draw(); document.getElementById('stop')?.focus() }
 function closePanel() { const name = ui.panel; ui.panel = null; next = null; draw(); document.getElementById(`pick-${name}`)?.focus() }
-async function tickAgent(name, by) {
-  const now = by.includes(name) ? by.filter((n) => n !== name) : [...by, name]
-  if (!now.length || (now.every(isOut) && !by.every(isOut))) return say('At least one agent has to build it.')
-  ui.change = null
-  await act('who', { who: now })
+async function tickAgent(name) {
+  await act('who', () => {
+    const by = state.who, now = by.includes(name) ? by.filter((n) => n !== name) : [...by, name]
+    if (!now.length || (now.every(isOut) && !by.every(isOut))) return say('At least one agent has to build it.')
+    ui.change = null
+    return { who: now }
+  })
 }
 const changes = {} // which version each of those drafts is for, if you've said
 const drafts = {} // what you typed in each conversation but haven't sent
+// It's all still there after a reload. There's only room for small files, so you're told which ones to add again.
+function keepTyped() {
+  if (!state) return
+  const all = Object.entries({ ...drafts, [state.chat ?? 'new']: [draft, attached] }).filter(([, [text, files]]) => text || files.length)
+  const typed = (room) => JSON.stringify(all.map(([chat, [text, files]]) => ({ chat, text, change: (chat === (state.chat ?? 'new') ? ui.change : changes[chat]) ?? null, files: files.map(({ src, ...f }) => (f.run || room ? f : { name: f.name, lost: true })) })))
+  kept.put('typed', typed(true)) || kept.put('typed', typed(false))
+  kept.put('tells', JSON.stringify(tells))
+}
+addEventListener('pagehide', keepTyped)
+function recallTyped() {
+  let all = [], lost = []
+  try { Object.assign(tells, JSON.parse(kept.take('tells') ?? '{}')); all = JSON.parse(kept.take('typed') ?? '[]') } catch {}
+  for (const { chat, text, change, files } of all) {
+    lost = [...lost, ...files.filter((f) => f.lost).map((f) => f.name)]
+    drafts[chat] = [text, files.filter((f) => !f.lost).map((f) => ({ ...f, src: f.run ? `/api/file/${f.run}/${encodeURIComponent(f.file)}` : URL.createObjectURL(new Blob([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))], { type: f.type ?? 'text/plain;charset=utf-8' })) }))]
+    changes[chat] = change
+  }
+  const here = state.chat ?? 'new'
+  ;[draft, attached] = drafts[here] ?? ['', []]; ui.change = changes[here] ?? null
+  delete drafts[here]; delete changes[here]
+  if (lost.length) say(`${new Intl.ListFormat('en').format(lost)} ${lost.length > 1 ? 'were' : 'was'} too large to keep. Add ${lost.length > 1 ? 'them' : 'it'} again.`)
+}
 async function go(what, data = {}) {
-  const from = state.chat ?? 'new'
-  drafts[from] = [draft, attached]; changes[from] = ui.change
-  const r = await act(what, data)
-  if (!r) return
+  const r = await act(what, () => {
+    const from = state.chat ?? 'new'
+    drafts[from] = [draft, attached]; changes[from] = ui.change
+    return data
+  })
+  if (!r) return showAddress()
   say('') // what it still says is about the other one
   reset(); ui.fitting = []
   ui.listOpen = false; ui.deleting = null; ui.renaming = null; look('')
@@ -384,6 +449,7 @@ const other = (x) => `“${x.length > 50 ? `${x.slice(0, 50).trim()}…` : x}”
 const others = (all) => (all.length ? new Intl.ListFormat('en').format(all.map(other)) : 'your own changes')
 // One question at a time. The last answer sets it going.
 async function chooseFit(which) {
+  if (ui.busy) return // a double click answers once
   const { run, asks } = state.fit
   ui.fitting = [...ui.fitting, which]
   if (ui.fitting.length < asks.length) { draw(); return document.querySelector('.either button')?.focus() }
@@ -460,7 +526,9 @@ async function showCode(run, name, file) {
     const url = `/api/code/${run}/${name}`, same = ui.code?.run === run && ui.code.name === name
     const files = same ? ui.code.files : await get(url)
     const picked = file ?? files[0]?.path
-    ui.code = { run, name, files, file: picked, diff: picked ? await get(`${url}?file=${encodeURIComponent(picked)}`) : null }
+    const diff = picked ? await get(`${url}?file=${encodeURIComponent(picked)}`) : null
+    if (!ui.code) history.pushState(null, '', address()) // so Back closes it
+    ui.code = { run, name, files, file: picked, diff }
     draw()
   } catch (e) { say(e.message) }
 }
@@ -1274,7 +1342,7 @@ function draw() {
   main.replaceChildren(...parts.filter((p) => typeof p !== 'function'))
   parts.filter((p) => typeof p === 'function').forEach((after) => after())
   document.body.className = `on-${name}${listShown() ? ' with-list' : ''}`
-  if (state.chat !== lastChat) { lastChat = state.chat; lastTurn = null } // another conversation: show its newest message
+  if (state.chat !== lastChat) { showAddress(); lastChat = state.chat; lastTurn = null } // another conversation: show its newest message
   for (const [id, top, atEnd] of feeds) { const x = document.getElementById(id); if (x) { x.dataset.shown = '1'; x.scrollTop = atEnd ? x.scrollHeight : top } }
   if (typed && document.getElementById('folder')) document.getElementById('folder').value = typed
   if (scroll) document.querySelector('.files')?.scrollTo(0, scroll)
@@ -1301,7 +1369,10 @@ async function update() {
   if (ui.busy) return
   const at = acted, s = await get('/api/state')
   if (at !== acted) return
+  const first = !state, wanted = first && inAddress()
   state = s
+  if (first) recallTyped()
+  if (wanted && wanted !== (state.chat ?? 'new')) say('That conversation isn’t available any more.')
   if (atWork()?.id !== following) { following = atWork()?.id; for (const n in did) delete did[n] }
   draw(); follow(); listen()
 }

@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
 import { ALL, agentsOf, forPage } from './agents.mjs'
 import { base, cameWith, inFull, lostBase, notAdded, readNote, remember } from './conversation.mjs'
@@ -31,7 +32,16 @@ const PORT = Number(process.env.PORT ?? 4100)
 const readJson = (file, other) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return other } }
 fs.mkdirSync(RUNS, { recursive: true })
 let settings = readJson(SETTINGS, { project: null, level: 'best', chat: null, who: null, applied: [] })
-const save = (change) => { settings = { ...settings, ...change }; fs.writeFileSync(SETTINGS, JSON.stringify(settings, null, 2)) }
+// What you're looking at is each tab's own: its conversation, the folder for a new one, and who builds next. The settings keep the last one, to open with next time.
+const tabs = new Map(), tab = new AsyncLocalStorage(), OWN = ['chat', 'project', 'startNew', 'who']
+const view = () => tab.getStore() ?? settings
+const own = (from) => Object.fromEntries(OWN.map((k) => [k, from[k] ?? null]))
+const save = (change) => {
+  const mine = tab.getStore()
+  if (mine) for (const k of OWN) if (k in change) mine[k] = change[k]
+  keep(change)
+}
+const keep = (change) => { settings = { ...settings, ...change }; fs.writeFileSync(SETTINGS, JSON.stringify(settings, null, 2)) }
 
 class Problem extends Error { constructor(message, status = 400) { super(message); this.status = status } }
 
@@ -39,7 +49,7 @@ class Problem extends Error { constructor(message, status = 400) { super(message
 
 // Conversation -> { child, id, request, names, steps, judging, error } while its agents work, or when they couldn't start.
 const lives = new Map()
-const liveHere = () => lives.get(settings.chat) ?? null
+const liveHere = () => lives.get(view().chat) ?? null
 const liveRun = (id) => [...lives.values()].find((r) => r.id === id) ?? null
 const isBusy = (chat) => !!lives.get(chat)?.child
 // Conversation -> a version being fitted into a project that changed in the same place, or what it still has to ask or tell you.
@@ -191,7 +201,7 @@ setInterval(async () => {
 
 // Who gets the next request: whoever is ticked, and only you change that. One that's out of usage is skipped until it's back. Each conversation remembers its own.
 const usual = () => { const list = settings.group ? agentsOf(settings.group) : []; return list.length ? list : agentsOf() } // the last group you built with, or left ticked
-const picked = () => { const list = settings.who ? agentsOf(settings.who) : []; return list.length ? list : null }
+const picked = () => { const list = view().who ? agentsOf(view().who) : []; return list.length ? list : null }
 // Ends your pick. A group is remembered for new conversations; a single agent isn't.
 const unpick = () => ({ who: null, ...(picked()?.length > 1 && { group: picked() }) })
 // `going` is a build that isn't a turn yet. Conversations from before this was saved go by who built last.
@@ -217,12 +227,12 @@ function chosen(turns, { run, name }) {
 // With `fix` it only goes back to its own agent.
 // `later` is a message that waited its turn: { chat, who, level }. You may be looking at something else by now, and that stays as it is.
 function build(request, who, change, files = [], later) {
-  idle(later?.chat ?? settings.chat)
+  idle(later?.chat ?? view().chat)
   const only = who === undefined ? null : choice(who)
   if (typeof request !== 'string' || !request.trim()) throw new Problem('Type what you want first.')
-  const chat = later?.chat ?? settings.chat, turns = turnsOf(chat)
-  const cut = pausedIn(chat, turns), project = turns.at(-1)?.project ?? cut?.job.project ?? settings.project
-  if (!project && settings.startNew && !later) return buildNew(request, who, files)
+  const chat = later?.chat ?? view().chat, turns = turnsOf(chat)
+  const cut = pausedIn(chat, turns), project = turns.at(-1)?.project ?? cut?.job.project ?? view().project
+  if (!project && view().startNew && !later) return buildNew(request, who, files)
   if (!project) throw new Problem('Choose a project folder first.')
   if (installing.has(project)) idle(chat, project)
   if (!fs.existsSync(project)) throw new Problem(`The folder ${path.basename(project)} can’t be found. Put it back to carry on here, or start a new request.`, 409)
@@ -240,14 +250,14 @@ function build(request, who, change, files = [], later) {
 
 // The first request of something new. If it can't start, the folder made for it goes again.
 function buildNew(request, who, files) {
-  const { startNew } = settings, folder = newFolder(request)
+  const { startNew } = view(), folder = newFolder(request)
   try {
     setProject(folder)
-    if (typeof startNew.internet === 'boolean') save({ internet: { ...settings.internet, [settings.project]: startNew.internet } })
+    if (typeof startNew.internet === 'boolean') save({ internet: { ...settings.internet, [view().project]: startNew.internet } })
     build(request, who, undefined, files)
   } catch (e) {
-    const { [settings.project]: _, ...internet } = settings.internet ?? {}
-    if (settings.project && path.basename(settings.project) === path.basename(folder)) save({ internet })
+    const { [view().project]: _, ...internet } = settings.internet ?? {}
+    if (view().project && path.basename(view().project) === path.basename(folder)) save({ internet })
     fs.rmSync(folder, { recursive: true, force: true })
     save({ project: null, startNew })
     throw e
@@ -268,18 +278,18 @@ const sameAs = (run, names = []) => filesFrom(names.map((file) => ({ run, file }
 
 // Another agent does the same request from the same starting point, then all of them are judged.
 function also(id, name) {
-  idle(settings.chat)
+  idle(view().chat)
   const t = findRun(id), turns = turnsOf(t.chat), done = ALL.filter((n) => t.results[n]?.diff && !t.results[n].failed), added = name ?? ALL.find((n) => !done.includes(n))
-  if (t.chat !== settings.chat || turns.at(-1).id !== id || t.used || !done.length || !['single', 'only'].includes(t.outcome.kind) || !ALL.includes(added) || done.includes(added)) throw new Problem('That isn’t possible for this request any more.', 409)
+  if (t.chat !== view().chat || turns.at(-1).id !== id || t.used || !done.length || !['single', 'only'].includes(t.outcome.kind) || !ALL.includes(added) || done.includes(added)) throw new Problem('That isn’t possible for this request any more.', 409)
   const old = readJson(path.join(dirOf(id), 'turn.json'), {})
   start({ request: t.request, asked: t.asked, notes: t.notes, project: t.project, files: sameAs(id, t.files), who: agentsOf([...done, added]), ticked: old.ticked, from: t.from, also: id, added, memory: old.memory ?? '', on: t.on, internet: !!old.internet })
 }
 
 // Installs what the finished versions were waiting for, then checks and compares them. Nothing is built again.
 function compare(id) {
-  idle(settings.chat)
+  idle(view().chat)
   const t = findRun(id)
-  if (t.chat !== settings.chat || turnsOf(t.chat).at(-1).id !== id || t.used || !t.outcome.packages) throw new Problem('That isn’t possible for this request any more.', 409)
+  if (t.chat !== view().chat || turnsOf(t.chat).at(-1).id !== id || t.used || !t.outcome.packages) throw new Problem('That isn’t possible for this request any more.', 409)
   const old = readJson(path.join(dirOf(id), 'turn.json'), {})
   save({ internet: { ...settings.internet, [t.project]: true } })
   start({ request: t.request, asked: t.asked, notes: t.notes, project: t.project, files: sameAs(id, t.files), change: old.change, who: Object.keys(t.results), ticked: old.ticked, from: t.from, recheck: id, memory: old.memory ?? '', on: t.on, level: old.level ?? settings.level })
@@ -287,8 +297,8 @@ function compare(id) {
 
 // Goes on with a build that was cut off: what was finished is kept, and the rest starts again from the same files.
 function resume(id) {
-  idle(settings.chat)
-  const cut = pausedIn(settings.chat)
+  idle(view().chat)
+  const cut = pausedIn(view().chat)
   if (!cut || cut.id !== id) throw new Problem('That build can’t be resumed any more.', 409)
   if (cut.question) return answer(id, '')
   if (cut.lost) throw new Problem('This builds on a change you’ve since undone. Add that one again first.', 409)
@@ -299,8 +309,8 @@ function resume(id) {
 
 // Builds the request with your answer, or as it was if you'd rather not say more.
 function answer(id, text, files = []) {
-  idle(settings.chat)
-  const cut = pausedIn(settings.chat)
+  idle(view().chat)
+  const cut = pausedIn(view().chat)
   if (!cut?.question || cut.id !== id) throw new Problem('That question isn’t waiting for an answer any more.', 409)
   if (typeof text !== 'string') throw new Problem('Type your answer, or choose Just build it.')
   const { request, project, memory, on } = cut.job, said = text.trim(), ticked = nextAgents([], cut.job)
@@ -308,8 +318,8 @@ function answer(id, text, files = []) {
   fs.writeFileSync(path.join(dirOf(id), 'turn.json'), JSON.stringify({ ...cut.job, replaced: true }))
 }
 
-function start({ from, also: other, done, files = [], chat = settings.chat, ...job }) {
-  const { project } = settings, behind = chat !== settings.chat
+function start({ from, also: other, done, files = [], chat = view().chat, ...job }) {
+  const { project } = view(), behind = chat !== view().chat
   setProject(job.project)
   if (behind) save({ project })
   const needs = missing()
@@ -369,7 +379,7 @@ function start({ from, also: other, done, files = [], chat = settings.chat, ...j
     }
     if (m.judging) { run.judging = true; run.answers = run.asks = !!m.answers; run.judgingSince = Date.now() }
   })
-  child.on('close', () => {
+  child.on('close', () => tab.run(lookingAt(chat), () => {
     if (lives.get(chat) !== run) return // cancelled
     lives.delete(chat)
     // Cut off after it had begun: it waits for Resume. Before that, there is something to tell you.
@@ -377,10 +387,10 @@ function start({ from, also: other, done, files = [], chat = settings.chat, ...j
     if (!question && !readRun(id) && !fs.existsSync(path.join(dirOf(id), 'begun.json'))) {
       lives.set(chat, run); run.child = null; run.error = problem.trim() || 'It stopped unexpectedly. You can try again.'
     } else if (!question && !readRun(id)) console.error(problem.trim())
-    if (run.chat !== settings.chat) save({ unseen: [...new Set([...settings.unseen ?? [], run.chat])] })
+    finishedUnseen(run.chat)
     ended({ id, chat: run.chat, request: run.request, question, outcome: readRun(id)?.outcome ?? null })
     if (readRun(id) && !run.finishing) sendWaiting(run.chat)
-  })
+  }))
 }
 
 // ---------- Up next ----------
@@ -444,7 +454,7 @@ function clashesOf(a, b) {
 }
 function lookAround() {
   if ([...meetings.values()].some((m) => m.state === 'looking')) return // one at a time, because every look costs you some usage
-  const all = [...lives.values()].filter(canHear).sort((a, b) => (b.chat === settings.chat) - (a.chat === settings.chat)) // what you're looking at comes first
+  const all = [...lives.values()].filter(canHear).sort((a, b) => (b.chat === view().chat) - (a.chat === view().chat)) // what you're looking at comes first
   for (const [i, a] of all.entries()) for (const b of all.slice(i + 1)) {
     if (a.project !== b.project) continue // other projects never hear of each other
     const key = [a.id, b.id].sort().join('|'), m = meetings.get(key)
@@ -493,7 +503,7 @@ function tellStopped(run) {
 // Right after your last message, another one belongs to it. Later ones wait, and are added to each other, so there's only ever one.
 const JOIN = Number(process.env.JOIN_FOR ?? 10_000)
 async function wait(request, files = []) {
-  const { chat } = settings, { who } = state(), run = lives.get(chat)
+  const { chat } = view(), { who } = state(), run = lives.get(chat)
   if (typeof request !== 'string' || !request.trim()) throw new Problem('Type what you want first.')
   if (!chat || (!lives.has(chat) && !turnsOf(chat).length)) throw new Problem('That conversation isn’t available any more.', 409)
   const seen = [...filesFrom(files)]
@@ -522,7 +532,7 @@ async function sendNow(chat, change) {
 function sendNext(chat, change) {
   const m = upNext(chat)
   if (!m) throw new Problem('That message isn’t waiting any more.', 409)
-  const here = chat === settings.chat
+  const here = chat === view().chat
   build(m.request, undefined, change, [], { chat, who: here ? state().who : m.who, level: here ? settings.level : m.level, files: waitingFiles(chat, m.files) })
   forget(chat)
 }
@@ -572,7 +582,7 @@ function cancel() {
   ended(null)
   if (turnsOf(chat).length) return
   forget(chat)
-  if (settings.chat === chat) save({ chat: null })
+  closeChat(chat)
 }
 process.on('exit', () => { for (const r of [...lives.values(), ...fits.values(), ...meetings.values()]) r.child?.kill(); for (const key of previews.keys()) closePreview(key) })
 for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(0))
@@ -639,7 +649,7 @@ async function fitIn(id, name, tries = 0) {
   child.stderr.on('data', (d) => (problem = (problem + d).slice(-1000)))
   child.on('message', (m) => {
     if (m.cannot) f.cannot = m.cannot
-    if (m.asks) { f.asks = m.asks; if (t.chat !== settings.chat) save({ unseen: [...new Set([...settings.unseen ?? [], t.chat])] }) }
+    if (m.asks) { f.asks = m.asks; finishedUnseen(t.chat) }
     if (m.step) {
       if (!f.names.includes(m.agent)) { f.names = [m.agent]; f.started[m.agent] = Date.now(); f.did[m.agent] = [] }
       f.steps[m.agent] = m.step; f.doing[m.agent] = { end: Date.now() }
@@ -659,11 +669,11 @@ async function fitIn(id, name, tries = 0) {
       if (tries > 1) throw new Problem('Your project keeps changing in the same place. Try again when the other changes are in.')
       fitIn(id, name, tries + 1).catch((e) => { f.error = e.message; fits.set(t.chat, f) }) // it changed again meanwhile
     } catch (e) { f.error = e.message; if (!(e instanceof Problem)) console.error(e) }
-    if (t.chat !== settings.chat) save({ unseen: [...new Set([...settings.unseen ?? [], t.chat])] })
+    finishedUnseen(t.chat)
   })
 }
 function chooseFit(run, answers) {
-  const f = fits.get(settings.chat)
+  const f = fits.get(view().chat)
   if (!f?.asks || f.run !== run) throw new Problem('That question isn’t waiting for an answer any more.', 409)
   if (!Array.isArray(answers) || answers.length !== f.asks.length || !answers.every((a) => ['project', 'version'].includes(a))) throw new Problem('Choose one of the two.')
   f.child.send({ answers }); f.asks = null; f.asked = true
@@ -693,6 +703,31 @@ function takeBack(id, force) {
 
 // ---------- What the page shows ----------
 
+// The tab a request comes from. One this server hasn't met yet, also after a restart, says which conversation it has open: its id, 'new', or nothing for wherever you were last.
+// `was` is the same tab before you reloaded it.
+function tabOf(id, at, was) {
+  if (!id) return undefined
+  const now = Date.now()
+  if (!tabs.has(id)) {
+    for (const [key, t] of tabs) if (now - t.seen > 86_400_000) tabs.delete(key)
+    const there = at && at !== 'new' && !!(turnsOf(at).length || lives.has(at) || pausedIn(at)), chat = there ? at : null
+    const same = at ? [tabs.get(was), settings].find((t) => t && (t.chat ?? null) === (at === 'new' ? null : at)) : settings
+    tabs.delete(was)
+    tabs.set(id, { ...own(same ?? {}), ...(at && { chat }) })
+    if (there) { save({ chat }); seen(chat) }
+  }
+  return Object.assign(tabs.get(id), { seen: now })
+}
+const lookingAt = (chat) => [...tabs.values()].filter((t) => t.chat === chat).sort((a, b) => b.seen - a.seen)[0]
+// A tab you closed says nothing, so one that's been silent for a while doesn't count. A hidden one still asks every minute.
+const isOpen = (chat) => settings.chat === chat || Date.now() - (lookingAt(chat)?.seen ?? 0) < 120_000
+const finishedUnseen = (chat) => { if (!isOpen(chat)) save({ unseen: [...new Set([...settings.unseen ?? [], chat])] }) }
+// The conversation is gone, in whichever tab it was open.
+function closeChat(chat, change = {}) {
+  for (const t of tabs.values()) if (t.chat === chat) Object.assign(t, { chat: null, ...change })
+  if (settings.chat === chat) keep({ chat: null, ...change })
+}
+
 // Conversations with a build that has no answer.
 const cutOff = () => fs.readdirSync(RUNS).filter((id) => /^\d{4}-/.test(id) && !cache.has(id) && !liveRun(id)).map((id) => readJson(path.join(dirOf(id), 'turn.json'), {})).filter((t) => t.resumes && !t.cancelled && !t.replaced).map((t) => t.chat)
 
@@ -717,7 +752,7 @@ function rename(id, name) {
 // Every conversation, the one you last sent something in first, including one whose first request is still being built.
 function listChats(runs) {
   // Attempts you stopped don't count, and a conversation with nothing else is only listed while it's open.
-  const chats = Object.values(Object.groupBy(runs, (t) => t.chat)).filter((turns) => turns[0].chat === settings.chat || turns.some((t) => !t.outcome.stopped)).map((all) => {
+  const chats = Object.values(Object.groupBy(runs, (t) => t.chat)).filter((turns) => turns[0].chat === view().chat || turns.some((t) => !t.outcome.stopped)).map((all) => {
     const kept = all.filter((t) => !t.outcome.stopped), turns = kept.length ? kept : all.slice(-1), last = turns.at(-1)
     return { id: last.chat, first: turns[0].id, request: turns[0].request, count: turns.length, folder: last.project, kind: last.outcome.kind, winner: last.outcome.winner ?? null, broken: !!last.outcome.broken, judges: last.outcome.judges ?? null, answers: !!last.outcome.answers, unopened: !!last.outcome.unopened, packages: !!last.outcome.packages, stopped: !!last.outcome.stopped, unavailable: !!last.outcome.unavailable, out: last.outcome.out ?? null, waiting: waits.get(last.id) ?? null, used: turns.findLast((t) => t.used)?.used ?? null, at: last.at, building: false }
   })
@@ -741,15 +776,16 @@ function listChats(runs) {
 
 // A build carries on while you look at something else.
 function leave(chat) {
-  const old = settings.chat, m = upNext(old)
+  const old = view().chat, m = upNext(old)
   if (m) keepWaiting(old, { ...m, who: state().who, level: settings.level }) // what you picked for it
-  if (!isBusy(old)) lives.delete(old)
   save({ chat, ...unpick() })
+  if (isOpen(old)) return // in another tab
+  if (!isBusy(old)) lives.delete(old)
   if (m && !turnsOf(old).length && !lives.has(old) && !pausedIn(old)) forget(old) // its first build never started, so there's nothing to go back to
 }
 function reopen(id) {
   if (!turnsOf(id).length && !lives.has(id) && !pausedIn(id)) throw new Problem('That conversation isn’t available any more.', 404)
-  if (id !== settings.chat) leave(id)
+  if (id !== view().chat) leave(id)
   seen(id)
 }
 const seen = (chat) => { if (settings.unseen?.includes(chat)) save({ unseen: settings.unseen.filter((c) => c !== chat) }) }
@@ -778,7 +814,9 @@ function deleteChat(id) {
   if (isFitting(id)) throw new Problem('Its changes are still being fitted together. Stop it first.', 409)
   lives.delete(id); dropFit(id)
   for (const [key, p] of previews) if (mine.includes(p.run)) closePreview(key)
-  save({ applied: (settings.applied ?? []).filter((dir) => !mine.includes(path.basename(dir))), ...(settings.chat === id && { chat: null, project: null, ...unpick() }) })
+  save({ applied: (settings.applied ?? []).filter((dir) => !mine.includes(path.basename(dir))) })
+  if (view().chat === id) save(unpick())
+  closeChat(id, { project: null, who: null })
   const without = (all = {}) => Object.fromEntries(Object.entries(all).filter(([chat]) => chat !== id))
   save({ names: without(settings.names), sent: without(settings.sent) }); seen(id)
   forget(id)
@@ -796,18 +834,18 @@ function show(t, turns, undoable) {
     canUndo: !!t.used && canUndo(t, undoable), needs: t.used && canUndo(t, undoable) ? needs(t) : [], continued: turns.find((x) => x.from?.run === t.id)?.from.name ?? null, compared: turns.find((x) => x.also === t.id)?.added ?? null, includes: !!t.from, lost: !t.used && lostBase(t, turns) }
 }
 
-const fitHere = () => { const f = fits.get(settings.chat); return f ? { id: f.id, run: f.run, name: f.name, with: f.with, asks: f.asks, error: f.error, names: f.names, steps: f.steps, doing: f.doing, started: f.started } : null }
+const fitHere = () => { const f = fits.get(view().chat); return f ? { id: f.id, run: f.run, name: f.name, with: f.with, asks: f.asks, error: f.error, names: f.names, steps: f.steps, doing: f.doing, started: f.started } : null }
 function state() {
-  const runs = allRuns(), here = liveHere(), turns = runs.filter((t) => t.chat === settings.chat && t.id !== here?.recheck && t.id !== here?.continues)
-  const paused = here ? null : pausedIn(settings.chat, turns)
-  const project = turns.at(-1)?.project ?? here?.project ?? paused?.job.project ?? settings.project
-  const startNew = !project && !!settings.startNew
-  const common = { project, startNew, usage: usageNow(), internet: project ? allowed(project) : startNew ? settings.startNew.internet ?? null : null, level: settings.level, who: nextAgents(turns, here ?? paused?.job), chat: settings.chat, chats: listChats(runs), building: [...lives.values()].some((r) => r.child), heard: endings.length }
+  const runs = allRuns(), here = liveHere(), turns = runs.filter((t) => t.chat === view().chat && t.id !== here?.recheck && t.id !== here?.continues)
+  const paused = here ? null : pausedIn(view().chat, turns)
+  const project = turns.at(-1)?.project ?? here?.project ?? paused?.job.project ?? view().project
+  const startNew = !project && !!view().startNew
+  const common = { project, startNew, usage: usageNow(), internet: project ? allowed(project) : startNew ? view().startNew.internet ?? null : null, level: settings.level, who: nextAgents(turns, here ?? paused?.job), chat: view().chat, chats: listChats(runs), building: [...lives.values()].some((r) => r.child), heard: endings.length }
   if (!turns.length && !here && !paused) {
     const last = applied().at(-1)
     return { ...common, chat: null, screen: 'home', recent: recent(runs), started: project ? hasWork(project) : false, last: last ? { id: last.id, request: last.request, name: last.used, project: path.basename(last.project) } : null }
   }
-  const undoable = applied(), { from, choose } = base(turns), next = upNext(settings.chat)
+  const undoable = applied(), { from, choose } = base(turns), next = upNext(view().chat)
   return { ...common, screen: 'chat', from: from?.name ?? null, choose: choose ?? null, next: next && { request: next.request, files: next.files }, notAdded: notAdded(turns), fit: fitHere(), turns: turns.map((t) => show(t, turns, undoable)),
     paused: paused && { id: paused.id, at: startedAt(paused.id), request: paused.job.request, files: paused.job.files ?? [], notes: paused.job.notes ?? [], asked: paused.job.asked ?? null, question: paused.question, added: paused.job.added ?? null, names: paused.names, kept: paused.kept, lost: paused.lost },
     live: here && { id: here.id, at: startedAt(here.id), versions: Object.fromEntries(here.names.filter((n) => early(here, n)).map((n) => [n, version(here.id, n, here.ready[n].copy, brief(here.ready[n].result))])), whys: here.whys, out: here.out, quiet: quietIn(here), continues: !!here.continues, installing: here.installing, recheck: !!here.recheck, closed: here.closed, request: here.request, files: here.files, notes: here.notes, beside: beside(here), asked: here.asked, change: here.change, added: here.added, names: here.names, steps: here.steps, doing: here.doing, asks: here.asks && !here.recheck && !Object.values(here.ready).some((r) => r.result.diff), woke: here.woke, judging: here.judging, answers: here.answers, error: here.error, started: here.started, ended: here.ended, judgingSince: here.judgingSince } }
@@ -826,7 +864,7 @@ const repoOf = (folder) => { const r = spawnSync('git', ['rev-parse', '--show-to
 let choosing = null // one folder window at a time, even with two tabs open
 const ask = (command, args) => new Promise((resolve) => execFile(command, args, { timeout: 300_000 }, (error, out, err) => resolve({ error, err, answer: out.trim().replace(/(.)\/$/, '$1') })))
 async function openWindow() {
-  const near = settings.project ?? recent(allRuns())[0]?.folder, start = near && fs.existsSync(path.dirname(near)) ? path.dirname(near) : os.homedir()
+  const near = view().project ?? recent(allRuns())[0]?.folder, start = near && fs.existsSync(path.dirname(near)) ? path.dirname(near) : os.homedir()
   for (const [command, args] of folderWindows(start)) {
     const { error, err, answer } = await ask(process.env.FOLDER_WINDOW || command, args)
     if (!error) return answer ? { folder: fromWindow(answer) } : {}
@@ -968,15 +1006,15 @@ const actions = {
   level: ({ level }) => { if (!['best', 'fast'].includes(level)) throw new Problem('Unknown level.'); save({ level }) },
   internet: ({ allow }) => {
     const { project } = state()
-    if ((!project && !settings.startNew) || typeof allow !== 'boolean') throw new Problem('Choose a project first.')
+    if ((!project && !view().startNew) || typeof allow !== 'boolean') throw new Problem('Choose a project first.')
     if (!project) return save({ startNew: { internet: allow } })
     save({ internet: { ...settings.internet, [project]: allow } })
   },
   who: ({ who }) => save({ who: choice(who) }),
   build: ({ request, who, change, files }) => build(request, who, change, files),
   wait: ({ request, files }) => wait(request, files),
-  unwait: () => { if (!upNext(settings.chat)) throw new Problem('Your agents have already started on that one.', 409); forget(settings.chat) },
-  sendnow: ({ change }) => sendNow(settings.chat, change),
+  unwait: () => { if (!upNext(view().chat)) throw new Problem('Your agents have already started on that one.', 409); forget(view().chat) },
+  sendnow: ({ change }) => sendNow(view().chat, change),
   resume: ({ run }) => resume(run),
   usage: checkUsage,
   holdon: ({ run }) => waitFor(run),
@@ -1003,7 +1041,7 @@ const actions = {
   choosefit: ({ run, answers }) => chooseFit(run, answers),
   tell: ({ run, text }) => tellOther(run, text),
   donttell: ({ run }) => { const here = liveHere(), m = here && between(here.id, run); if (m) m.state = 'over' },
-  dropfit: () => dropFit(settings.chat),
+  dropfit: () => dropFit(view().chat),
   use: ({ run, name, force }) => use(run, name, force === true),
   undo: ({ run, force }) => takeBack(run, force === true),
   open: ({ run, name }) => openVersion(run, name),
@@ -1024,7 +1062,7 @@ async function readBody(req, limit) {
   return JSON.parse(text || '{}')
 }
 
-const server = http.createServer(async (req, res) => {
+const server = http.createServer((req, res) => tab.run(undefined, async () => {
   const send = (status, body, type = 'application/json', keep = 'no-store') => res.writeHead(status, { 'content-type': type, 'cache-control': keep, 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY',
     'content-security-policy': "default-src 'self'; img-src 'self' blob:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com" }).end(type === 'application/json' ? JSON.stringify(body) : body)
   try {
@@ -1032,18 +1070,19 @@ const server = http.createServer(async (req, res) => {
     // Other websites open in your browser must not be able to read or press anything here.
     if (![`localhost:${port}`, `127.0.0.1:${port}`].includes(req.headers.host)) throw new Problem('Not allowed.', 403)
     const url = new URL(req.url, `http://${req.headers.host}`)
+    if (url.pathname.startsWith('/api/')) tab.enterWith(tabOf(req.headers['x-standout-tab'], req.headers['x-standout-at'], req.headers['x-standout-was']))
     const [, api, what, run, name] = url.pathname.split('/')
     if (req.method === 'POST') {
       if (req.headers.origin !== url.origin || !req.headers['content-type']?.startsWith('application/json')) throw new Problem('Not allowed.', 403)
       if (api !== 'api' || !Object.hasOwn(actions, what)) throw new Problem('Not found.', 404)
       const reply = await actions[what](await readBody(req, ['build', 'answer', 'wait'].includes(what) ? BODY_LIMIT : 1_000_000))
-      if (SENDS.includes(what) && settings.chat) save({ sent: { ...settings.sent, [settings.chat]: new Date().toISOString() } })
+      if (SENDS.includes(what) && view().chat) save({ sent: { ...settings.sent, [view().chat]: new Date().toISOString() } })
       return send(200, { ...reply, state: state() })
     }
     if (url.pathname === '/api/state') return send(200, state())
     if (url.pathname === '/api/ending') return waitForEnd(res, url.searchParams.get('heard'))
     if (api === 'api' && what === 'did') {
-      const live = liveHere() ?? fits.get(settings.chat)
+      const live = liveHere() ?? fits.get(view().chat)
       if (!live || !Object.hasOwn(live.did, run)) throw new Problem('Nothing to show.', 404)
       return send(200, live.did[run])
     }
@@ -1066,13 +1105,13 @@ const server = http.createServer(async (req, res) => {
       return send(200, fileDiff(gitDir, copy, file))
     }
     if (url.pathname === '/agents.js') return send(200, forPage(), TYPES['.js'])
-    const page = { '/': 'index.html', '/app.js': 'app.js', '/kinds.js': 'kinds.js', '/style.css': 'style.css' }[url.pathname]
+    const page = { '/': 'index.html', '/app.js': 'app.js', '/kinds.js': 'kinds.js', '/style.css': 'style.css', '/new': 'index.html' }[url.pathname] ?? (/^\/chat\/\d{4}-[\w-]+$/.test(url.pathname) && 'index.html')
     if (!page) throw new Problem('Not found.', 404)
     send(200, fs.readFileSync(path.join(HERE, 'app', page)), `${TYPES[path.extname(page)]}; charset=utf-8`)
   } catch (e) {
     if (!(e instanceof Problem)) console.error(e)
     send(e.status ?? 500, { error: e.message, crash: e.crash })
   }
-})
+}))
 server.on('error', (e) => { console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is busy. The app may already be running at http://localhost:${PORT}` : e.message); process.exit(1) })
 server.listen(PORT, '127.0.0.1', () => console.log(`Standout is ready: http://localhost:${server.address().port}`))
