@@ -149,6 +149,23 @@ addEventListener('popstate', () => {
 })
 
 // Opens the system's own folder window, where you can also make a new folder.
+// A project whose folder is gone, and not just moved. You show where it is.
+const goneHere = () => state.chats.find((x) => x.id === state.chat && x.gone)
+async function findFolder(folder, to) {
+  let r
+  try { r = await post('find', { folder, to }) } catch (e) { return say(whatWent(e)) } // it can stay open for minutes, and nothing else has to wait for it
+  acted++; state = r.state
+  ui.different = r.different ? { folder, to: r.different, name: r.name } : null
+  draw()
+  if (r.found) say(`Found it. This project is now in ${r.found}.`)
+  if (r.different) document.getElementById('use-folder')?.focus()
+}
+const isItThis = () => { const { folder, to, name } = ui.different; return [h('p', {}, h('b', {}, `${name} looks like another project`)), h('p.small', {}, `It doesn’t have the files ${folder.split('/').pop()} had. Use it for these chats anyway?`),
+  h('.row', {}, h('button.main', { type: 'button', id: 'use-folder', onclick: () => findFolder(folder, to) }, 'Use it'), button('Choose another', () => { ui.different = null; findFolder(folder) }))] }
+function missingFolder({ folder, project }) {
+  if (ui.different?.folder === folder) return h('.card.stack', { id: 'gone' }, isItThis())
+  return h('.card.stack', { id: 'gone' }, heading(`We can’t find the ${project} folder`), h('p', {}, 'It may have been deleted, or it’s on a disk that isn’t connected. Your chats and versions are still here.'), h('.row', {}, h('button.main', { type: 'button', id: 'find-here', onclick: () => findFolder(folder) }, 'Find it')))
+}
 async function chooseProject() {
   const chat = state.chat
   let r
@@ -262,6 +279,7 @@ async function send() {
   const { chat } = state, text = draft, files = attached
   if (!text.trim()) { say('Type what you want first.'); return focusAsk() }
   if (sayingFit()) return sayFit()
+  if (goneHere() && !working()) { say('Find the folder first, and then send it.'); document.getElementById('gone')?.scrollIntoView({ block: 'center' }); return document.getElementById('find-here')?.focus() }
   if (working() || (state.next && goingOn() === null)) return sendLater()
   if (goingOn() === null) return askPick()
   askToNotify()
@@ -938,7 +956,8 @@ function side() {
     groups.map(([folder, chats], i) => {
       const { project, gone } = chats[0], shown = inSight(chats, folder), hidden = chats.length - shown.length, folded = ui.folded.includes(folder) && !ui.found, more = ui.more.includes(folder)
       return h('.group', {}, h('h2', {}, h('button.fold', { type: 'button', id: `fold-${i}`, title: folder, 'aria-expanded': String(!folded), onclick: () => { ui.more = ui.more.filter((f) => f !== folder); flip('folded', folder) } }, svg(ICONS.folder), h('span', {}, project), twice(project) && h('span.soft', {}, folder.split('/').at(-2))),
-        gone ? h('span.gone.soft', {}, 'Folder not found') : h('button.add-one', { type: 'button', id: `add-${i}`, title: `New request in ${project}`, 'aria-label': `New request in ${project}`, onclick: () => fresh(folder) }, svg(ICONS.plus))),
+        gone ? h('button.link.gone', { type: 'button', id: `find-${i}`, title: 'We can’t find this folder', 'aria-label': `Find the folder ${project}`, onclick: () => findFolder(folder) }, 'Find it') : h('button.add-one', { type: 'button', id: `add-${i}`, title: `New request in ${project}`, 'aria-label': `New request in ${project}`, onclick: () => fresh(folder) }, svg(ICONS.plus))),
+        ui.different?.folder === folder && !chats.some((x) => x.id === state.chat) && h('.confirm', {}, isItThis()),
         h('ul.chats', {}, shown.map((x) => h(`li${x.id === state.chat ? '.current' : ''}`, {}, chatLine(x)))),
         !ui.found && !folded && (hidden > 0 || (more && chats.length > FEW)) && h('button.more', { type: 'button', id: `more-${i}`, onclick: () => flip('more', folder) }, more ? 'Show less' : `Show ${hidden} more`))
     })]
@@ -1372,7 +1391,7 @@ const screens = {
       live && h('section.turn', { id: 't-live' }, asked(live), parts.filter((p) => typeof p !== 'function'),
         live.error && h('.card.stack', {}, heading('It couldn’t start'), h('p', {}, live.error),
           h('.row', {}, button('Try again', () => again(inFull(live), undefined, live.change, sentWith(live)), 'main'), button('Edit the request', () => write(inFull(live), sentWith(live)))))),
-      state.next && upNext(),
+      state.next && upNext(), !live && goneHere() && missingFolder(goneHere()),
       h('.dock', {}, ui.cancelling && working() && confirmCancel(state.live), ui.panel && panels[ui.panel]?.(),
         startsFrom(), composer(false)),
       ...parts.filter((p) => typeof p === 'function')]
