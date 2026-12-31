@@ -21,7 +21,7 @@ export function base(turns) {
     }
     const names = finished(t), suggested = names.includes(t.outcome.winner) ? t.outcome.winner : null
     if (names.length > 1) return { choose: { run: t.id, names: names.toSorted((a, b) => (b === suggested) - (a === suggested)), suggested } }
-    if (suggested) return { from: { run: t.id, name: suggested } }
+    if (suggested || t.outcome.ask) return { from: { run: t.id, name: suggested ?? names[0] } }
   }
   return {}
 }

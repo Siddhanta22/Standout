@@ -251,21 +251,8 @@ addEventListener('dragover', (e) => { if (!carries(e)) return; e.preventDefault(
 addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dropping') })
 addEventListener('drop', (e) => { document.body.classList.remove('dropping'); if (!carries(e)) return; e.preventDefault(); if (canAdd()) addFiles([...e.dataTransfer.files]) })
 
-// Asked once for each project, before its first build. What you were doing carries on after you answer.
+// What you were doing before it asked where to put things. It carries on after you choose.
 let next = null
-function askedInternet(then) {
-  if (state.internet !== null) return true // you've answered
-  next = then; ui.panel = 'internet'; pressedAt = Date.now(); draw()
-  document.getElementById('packages-yes')?.focus()
-  return false
-}
-async function setInternet(allow) {
-  if (justSent()) return // a second Enter right after sending isn't an answer yet
-  const then = next
-  closePanel()
-  if (await act('internet', { allow }) && then) then()
-}
-
 // Stop takes the place Send had, so a double click on Send mustn't reach it. The second press comes with an empty box.
 let pressedAt = 0
 const justSent = () => Date.now() - pressedAt < 800
@@ -278,7 +265,6 @@ async function send() {
   if (goingOn() === null) return askPick()
   askToNotify()
   if (!state.project && !state.startNew) { next = send; ui.panel = 'places'; draw(); say('Where should this go?'); return document.querySelector('.places button')?.focus() }
-  if (!askedInternet(send)) return
   draft = ''; attached = []; pressedAt = Date.now()
   if (await act('build', { request: text, files: toSend(files), change: ui.change ?? goingOn() })) { pressedAt = Date.now(); reset(); write(draft) } else giveBack(chat, text, files)
 }
@@ -332,7 +318,7 @@ async function sendAnswer(skip) {
 const pickedOf = (t) => (state.choose?.names.includes(ui.picks[t.id]) ? ui.picks[t.id] : ['best', 'equal'].includes(t.outcome.kind) && state.choose?.names.includes(t.outcome.winner) ? t.outcome.winner : null)
 function goingOn() {
   const t = state.turns?.at(-1)
-  if (ui.other && ui.other === t?.id && !ui.change) { // it starts from the one that stands out, and may look at the rest
+  if ((ui.other === t?.id || t?.outcome.ask) && t && !ui.change) { // it starts from the one that stands out, and may look at the rest
     const name = t.used ?? (state.choose?.run === t.id ? pickedOf(t) ?? state.choose.names[0] : null)
     if (name) return { run: t.id, name, other: true }
   }
@@ -801,6 +787,10 @@ function packageNames(names) {
   return [...shown.flatMap((n, i) => [i ? (i === shown.length - 1 && !more ? ' and ' : ', ') : '', h('b', {}, n)]), more ? ` and ${more} more` : '']
 }
 
+// What a version brought along, and what was kept out of it.
+const packageLine = (v) => [v.added?.length > 0 && h('p.small.soft', {}, `Added ${v.added.length === 1 ? 'one package' : `${v.added.length} packages`}: `, ...packageNames(v.added)),
+  v.left?.length > 0 && h('p.small', {}, 'Left out ', ...packageNames(v.left), `, which ${v.left.length > 1 ? 'are' : 'is'} known to be harmful.`)]
+
 // "menu.docx and 6 more files"
 const fileName = (v) => v.file && h('p.small.soft.file', {}, `${v.file.name}${v.file.more ? ` and ${v.file.more} more ${v.file.more === 1 ? 'file' : 'files'}` : ''}`)
 
@@ -822,7 +812,7 @@ function goOn(t) {
     const broken = v[n].crash !== undefined && canFix(t), top = o.kind === 'best' && n === o.winner && !o.broken && !crashed(t, n)
     return h(`.option${n === (t.used ?? t.continued) ? '.on' : ''}`, {}, pictures && shotOf(t, n),
       h('.name', {}, face(n), `${NAMES[n]}’s`, bestTag(o, n) && !crashed(t, n) && h('span.tag', {}, bestTag(o, n))),
-      h('.more', {}, matches(t, n), withoutIt(v[n]), fileName(v[n]), v[n].packages && h('p.small.soft', {}, 'Needs ', ...packageNames(v[n].packages)), !pictures && !o.advice && v[n].points.good[0] && h('p.small', {}, v[n].points.good[0]),
+      h('.more', {}, matches(t, n), withoutIt(v[n]), fileName(v[n]), v[n].packages ? h('p.small.soft', {}, 'Needs ', ...packageNames(v[n].packages)) : packageLine(v[n]), !pictures && !o.advice && v[n].points.good[0] && h('p.small', {}, v[n].points.good[0]),
         broken && [h('p.small', {}, 'Needs a fix before it opens.'), !ask && h('div', {}, h('button', { type: 'button', id: `fix-${t.id}/${n}`, onclick: () => askFix(t.id, n, v[n].crash) }, 'Ask for a fix'))],
         n !== t.used && [h('.links', {}, !broken && openButton(t, n, 'link', pictures), button('See what changed', () => showCode(t.id, n), 'link')), noteFor(`${t.id}/${n}`, t, n)],
         n === t.used ? h('p.in', {}, svg(ICONS.tick, 16), 'In your project') : ask ? h('button.take', { type: 'button', id: `on-${t.id}/${n}`, onclick: () => buildOn(t.id, n) }, 'Build on this one') : open && addButton(t, n, top && !o.packages)))
@@ -835,7 +825,7 @@ function goOn(t) {
 function versionCard(t, name, text, ...content) {
   return h('.card.split', {}, picture(t, name), h('.stack', {},
     h('.row.between', {}, who(name, `${NAMES[name]}’s version`), h('span.small.soft', {}, [modelName(t.versions[name].model), took(t.versions[name].minutes)].filter(Boolean).join(' · '))),
-    heading(text), matches(t, name), fileName(t.versions[name]), ...content))
+    heading(text), matches(t, name), fileName(t.versions[name]), packageLine(t.versions[name]), ...content))
 }
 
 // Versions that are finished while the build goes on. Nobody has to wait for the rest to look at one.
@@ -843,12 +833,12 @@ function readyNow(live) {
   const names = Object.keys(live.versions ?? {}).filter((n) => live.versions[n].changed), t = { ...live, live: true }
   if (!names.length) return null
   const pictured = names.every((x) => live.versions[x].shot)
-  const card = (n) => [pictured && picture(t, n, '?first'), h('.stack', {}, who(n, `${NAMES[n]}’s version is finished`), fileName(t.versions[n]), facts(t, n), versionButtons(t, n, pictured))]
+  const card = (n) => [pictured && picture(t, n, '?first'), h('.stack', {}, who(n, `${NAMES[n]}’s version is finished`), fileName(t.versions[n]), packageLine(t.versions[n]), facts(t, n), versionButtons(t, n, pictured))]
   if (names.length > 1) return h('.split.pair', {}, names.map((n) => h('.card.stack', {}, card(n))))
   return h(`.card${live.versions[names[0]].shot ? '.split' : '.stack'}`, {}, card(names[0]))
 }
 
-const OUTCOMES = { best: (x) => (x.broken ? `Closest: ${NAMES[x.winner]}` : x.judges === 1 ? `Recommended: ${NAMES[x.winner]}` : `${NAMES[x.winner]}’s stands out`), near: () => 'A close call', equal: (x) => (x.answers ? 'They agree' : x.broken ? 'The versions need more work' : 'The versions are about the same'), only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, same: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.answers ? 'Answered' : x.packages ? 'Almost there' : x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.out ? (x.out.length > 1 ? 'Out of usage' : `${NAMES[x.out[0]]} ran out of usage`) : x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
+const OUTCOMES = { best: (x) => (x.broken ? `Closest: ${NAMES[x.winner]}` : x.judges === 1 ? `Recommended: ${NAMES[x.winner]}` : `${NAMES[x.winner]}’s stands out`), near: () => 'A close call', equal: (x) => (x.answers ? 'They agree' : x.broken ? 'The versions need more work' : 'The versions are about the same'), only: (x) => `Only ${NAMES[x.winner]} finished`, single: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, same: (x) => `${NAMES[x.winner]}’s version ${x.broken ? 'needs more work' : 'is ready'}`, unjudged: (x) => (x.answers ? 'Answered' : x.ask || x.packages ? 'Almost there' : x.unopened ? 'Needs a fix' : 'No recommendation'), nochange: () => 'No changes made', failed: (x) => (x.out ? (x.out.length > 1 ? 'Out of usage' : `${NAMES[x.out[0]]} ran out of usage`) : x.stopped ? 'You stopped this one' : x.unavailable ? 'Not available' : 'Didn’t finish') }
 // Past conversations, on the left. Always there on a wide window, and one click away on a narrow one.
 const wide = matchMedia('(min-width: 1000px)')
 const chatList = () => state.chats ?? state.history ?? []
@@ -882,7 +872,7 @@ addEventListener('click', (e) => {
 // Conversations under their projects, the one you last sent something in first.
 const about = (x) => (x.building ? 'Building…' : x.question ? 'Waiting for your answer' : x.paused ? 'Interrupted' : x.waiting ? `${NAMES[x.waiting.name]} goes on ${whenAt(x.waiting.at)}` : x.used ? `${NAMES[x.used]}’s version is in your project` : OUTCOMES[x.kind](x))
 const called = (x) => x.name ?? x.request
-const needsYou = (x) => !!(x.question || x.paused)
+const needsYou = (x) => !!(x.question || x.paused || x.asks)
 const FEW = 3
 // The ones with something to tell you, and the one you're in, are never folded away.
 const inSight = (all, folder) => (ui.found ? all : all.filter((x, i) => (i < FEW && !ui.folded.includes(folder)) || ui.more.includes(folder) || x.building || x.unseen || needsYou(x) || x.id === state.chat || x.id === ui.renaming?.id || x.id === ui.deleting))
@@ -1121,7 +1111,7 @@ function stage(live, at) {
 const since = (at) => `-${Math.max(0, Date.now() - at)}ms`
 
 // While they build, each hops next to its name. There's no line to run along: being first means nothing here.
-const JOG = 1400, ENDS = ['Stopped', 'Not available'], WORKS = ['Copying your project', 'Building', 'Looking at its own screenshots', 'Getting its files ready to compare', 'Checking that it works']
+const JOG = 1400, ENDS = ['Stopped', 'Not available'], WORKS = ['Copying your project', 'Building', 'Looking at its own screenshots', 'Using a safer package', 'Getting its files ready to compare', 'Checking that it works']
 const spots = new Map() // what each one has been seen doing, so a movement starts when you can see it, and only once
 function hopping(live, n) {
   const step = live.steps[n], key = `${live.id}/${n}`, now = Date.now(), out = !!live.out?.[n], lately = (time) => (now - (time ?? 0) < 5000 ? now : 0)
@@ -1201,6 +1191,20 @@ function ranOut(t, latest, gone) {
     latest && !t.lost && h('.row', {}, go, others, many && button('Edit the request', () => write(inFull(t), sentWith(t)), 'link')))
 }
 
+// What only you can decide before the versions are compared: a website the app needs, or a package they can't do without.
+function asksYou(t, latest) {
+  const { ask: a, ask: { wrong: w } } = t.outcome, hours = w?.out && Math.round((Date.now() - w.out) / 3_600_000)
+  const card = (text, about, ...answers) => h('.card.stack', {}, heading(text), h('p', {}, about), latest && !working() && [
+    h('.row', {}, answers.map(([label, say], i) => h(`button${i ? '' : '.main'}`, { type: 'button', id: `say-${say}`, onclick: () => { askToNotify(); act('decide', { run: t.id, say }) } }, label))),
+    !state.next && h('button.else', { type: 'button', id: `else-${t.id}`, 'aria-pressed': String(ui.other === t.id), onclick: () => askElse(t.id) }, svg(ICONS.pencil, 18), 'Something else…')])
+  if (a.kind === 'sites') {
+    const many = a.sites.length > 1, all = new Intl.ListFormat('en').format(a.sites)
+    return card(`Can this app connect to ${all}?`, `${a.why || `Part of it won’t work without ${many ? 'them' : 'it'}.`} Other websites stay blocked.`, ['Yes, allow it', 'yes'], ['Not now', 'no'])
+  }
+  if (w.why === 'harmful') return card('We left out a harmful package', [h('b', {}, w.name), ` is on a public list of harmful packages, and ${a.who.length > 1 ? 'your agents' : NAMES[a.who[0]]} couldn’t find a safe one that does the same. The rest of your app is built.`], [a.part ? `Go on without ${a.part}` : 'Go on without it', 'without'])
+  return card(`${w.name}${w.older ? ` ${w.version}` : ''} came out ${hours > 23 ? 'yesterday' : hours > 1 ? `${hours} hours ago` : hours === 1 ? 'an hour ago' : 'just now'}`, `${w.older ? 'The version before it doesn’t fit here' : 'There’s no older version to use'}, and harmful packages are often caught in their first day. Another package can do the same job.`, ['Use another package', 'another'], ['Use it anyway', 'anyway'])
+}
+
 // What the agents answered.
 function reply(t, latest) {
   const o = t.outcome, v = t.versions, all = Object.keys(v), names = all.filter((n) => !o.same?.[n]), finished = names.filter((n) => !v[n].failed), rest = (...shown) => finished.filter((n) => !shown.includes(n))
@@ -1233,6 +1237,7 @@ function reply(t, latest) {
   if (state.fit?.run === t.id) return fitting(t)
   if (o.out) return ranOut(t, latest, gone)
   if (t.lost) return h('.card.stack', {}, heading('This builds on a version you took out'), h('p', {}, 'Add the earlier change again to get this one back, or just ask for something new.'))
+  if (o.ask) return asksYou(t, latest)
   if (o.packages) {
     const built = finished.filter((n) => v[n].changed), one = built.length === 1, all = new Set(built.flatMap((n) => v[n].packages ?? [])), it = all.size === 1
     return results(heading('Almost there'), h('p', {}, `${one ? `${NAMES[built[0]]}’s version is` : built.length === 2 ? 'Both versions are' : 'All versions are'} built. To open and ${one ? 'check it' : 'compare them'}, we need to install ${it ? 'one package' : 'a few packages'} first.`),
@@ -1449,9 +1454,6 @@ const panels = {
     if (r?.chosen) { ui.panel = null; draw(); if (r.setUp) say(`Git was set up in ${r.chosen}.`) }
   } }, h('label', { for: 'folder' }, 'Project folder'), h('input', { id: 'folder', placeholder: '~/my-project', required: true, spellcheck: false, autocomplete: 'off' }),
     h('.row', {}, h('button.main', { type: 'submit' }, 'Use this folder'), button('Close', () => { ui.panel = null; draw() }, 'link'))),
-  internet: () => h('.card.stack.panel', {}, h('h2', {}, 'Okay to install the packages this needs?'),
-    h('p', {}, 'This also lets agents access the internet. We’ll only ask once for this project.'),
-    h('.row', {}, h('button.main', { type: 'button', id: 'packages-yes', onclick: () => setInternet(true) }, 'Yes'), h('button', { type: 'button', id: 'packages-no', onclick: () => setInternet(false) }, 'Not now'))),
 }
 
 // ---------- Drawing ----------

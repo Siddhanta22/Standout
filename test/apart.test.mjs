@@ -28,6 +28,17 @@ test('checks can’t reach what already runs on this computer, but can use what 
   } finally { yours.forEach((s) => s.close()); fs.rmSync(dir, { recursive: true }) }
 })
 
+test('without internet nothing gets out, not even straight to an address', onMac, async () => {
+  const dir = folder()
+  fs.writeFileSync(path.join(dir, 'try.mjs'), `import net from 'node:net'; import http from 'node:http'
+    const own = http.createServer((q, r) => r.end('hi')); await new Promise((ok) => own.listen(0, ok))
+    const out = await new Promise((ok) => net.connect(443, '1.1.1.1').on('connect', () => ok('reached')).on('error', (e) => ok(e.code)))
+    console.log(out, await (await fetch('http://localhost:' + own.address().port)).text()); process.exit()`)
+  try {
+    for (const apart of [true, false]) assert.equal(await new Promise((ok) => { let out = ''; const c = spawn(...sandboxed(dir, [], [process.execPath, 'try.mjs'], { localhost: true, apart }), { cwd: dir }); for (const s of [c.stdout, c.stderr]) s.on('data', (d) => (out += d)); c.on('close', () => ok(out.trim())) }), 'EPERM hi')
+  } finally { fs.rmSync(dir, { recursive: true }) }
+})
+
 test('work on one project can’t read a folder another build makes later', { skip: SYSTEM !== 'mac' || !fs.existsSync('/Users/Shared') }, async () => {
   const mine = workFolder(os.tmpdir()), copy = path.join(mine, 'copy')
   fs.mkdirSync(copy); fs.writeFileSync(path.join(copy, 'a.txt'), 'mine')

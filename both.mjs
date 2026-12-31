@@ -22,6 +22,8 @@ import { askPrompt, askSchema, readAsk } from './asking.mjs'
 import { MARKS, choicePrompt, choiceSchema, fitPrompt, readChoices, stillMarked, wholeFile } from './fitting.mjs'
 import { inFull, lastWord, passedOn, readNote, withoutSample } from './conversation.mjs'
 import { findPostgres, needsPostgres, notSetUp, readSettings, settingsPrompt, settingsSchema, startPostgres } from './database.mjs'
+import { openGate, packageSites, settled } from './gate.mjs'
+import { idOf, leftFor, linesWith, newIn, newlyListed, packagesIn, problems, readWhy, swapPrompt, whyPrompt, whySchema, withRelated, workOut } from './guard.mjs'
 import { CantOpen, PORT_TAKEN, TALKATIVE, canStart, installer, isPage, notInstalled, openCopy } from './open.mjs'
 import { FOLDER as FILES, described, toBuild, toCompare, unpackPdfs } from './attached.mjs'
 import { adviceSchema, advicePrompt, callThem, readAdvice, readSays, saidPrompt, saidSchema } from './advice.mjs'
@@ -41,7 +43,11 @@ const EFFORT = 'medium'
 const appRun = process.argv[2] === '--run' ? process.argv[3] : null
 const job = appRun && JSON.parse(fs.readFileSync(path.join(appRun, 'turn.json'), 'utf8')) // { project, request, level, who, memory, from, also, resume }
 const earlierRun = (id) => path.join(path.dirname(appRun), id)
-const online = !!job?.internet // your answer for this project
+const online = !!job?.internet // packages may be installed, unless you once said not to
+const sites = job?.sites ?? [] // what you allowed for this project, besides the usual package sites
+// One way out for each version and purpose, so what was refused can be told apart.
+const gates = new Map()
+const gateFor = async (key) => online && (gates.has(key) ? gates : gates.set(key, openGate(sites, job.fine))).get(key)
 const level = job?.level ?? (process.argv.includes('--fast') ? 'fast' : 'best')
 const modelOf = (name, which = level) => AGENTS[name].models[which].id // matched, so nobody gets a stronger class of model
 const pick = (name) => ['--model', modelOf(name), '--effort', EFFORT]
@@ -204,7 +210,7 @@ const buildPrompt = (request, rules, begun) => `Complete this request in the pro
 
 ${task(request, toBuild)}
 ${begun?.later ? sinceThen(begun) : begun?.length ? `\nYou already started on this, and were cut off before you finished. Your work so far is in this folder: ${listed(begun)}. Something may be half done. Look it over first, then finish the job from there.\n` : ''}${rules ? `\n<project_rules>\n${rules}\n</project_rules>\n` : ''}
-Work without asking questions; make sensible choices. Only change files in this folder. ${online ? 'You can use the internet to look things up and to install packages with npm. Never send anything from this project anywhere.' : 'There is no internet access, so use what is already installed.'} Don't start long-running servers. ${NO_BROWSER} Pictures of any page are taken for you afterwards. If you make a new web app that needs a server, let \`npm start\` start it, on the port in the PORT environment variable and without any other settings (if it needs a password, it makes one on first start and saves it in a file that Git ignores), unless the request or the project calls for something other than Node. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing. If they only asked a question, or for your opinion, change nothing either: answer it in your final message. Look at the project before you say anything about it, start with the answer itself, use plain words, and make it no longer than it needs to be.
+Work without asking questions; make sensible choices. Only change files in this folder. ${online ? 'You can look things up online, and install packages from the usual package sites for JavaScript, Python, Ruby and .NET. Your commands can’t reach other websites. If a package can’t be installed because it, or that version of it, only came out today, use the version before it or another package. If the app itself has to use another website, write it as it should be: the person is asked about it afterwards. Never send anything from this project anywhere.' : 'There is no internet access, so use what is already installed.'} Don't start long-running servers. ${NO_BROWSER} Pictures of any page are taken for you afterwards. If you make a new web app that needs a server, let \`npm start\` start it, on the port in the PORT environment variable and without any other settings (if it needs a password, it makes one on first start and saves it in a file that Git ignores), unless the request or the project calls for something other than Node. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing. If they only asked a question, or for your opinion, change nothing either: answer it in your final message. Look at the project before you say anything about it, start with the answer itself, use plain words, and make it no longer than it needs to be.
 
 If the result is a plain web page (an index.html that opens directly), also save ${DEMO} in this folder: a short script that, run in the open page, fills it with realistic sample data through the page's own controls. It is only used to take screenshots and is removed afterwards, so don't link to it or mention it.
 ${GET_STARTED}`
@@ -229,7 +235,7 @@ const claudeSettings = (downloads) => JSON.stringify({
   permissions: { blockReadsOutsideWorkingDirectories: true },
   sandbox: {
     enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
-    network: { strictAllowlist: true, allowedDomains: online ? ['*'] : [], deniedDomains: ['localhost', '127.0.0.1'] },
+    network: { strictAllowlist: true, allowedDomains: online ? packageSites(sites) : [], deniedDomains: ['localhost', '127.0.0.1'] },
     filesystem: { denyRead: PRIVATE, ...(downloads && { allowWrite: [downloads], allowRead: [downloads, ...toolsIn()] }) },
   },
 })
@@ -240,7 +246,7 @@ const codexArgs = ['exec', '--ignore-user-config', '--ignore-rules', '--ephemera
 const codexLimits = (copy, downloads, net = online) => {
   const q = JSON.stringify, places = { ':root': 'read', ...Object.fromEntries([...lockedAway(copy), ...lockedLater(copy)].map((p) => [p, 'deny'])), ...Object.fromEntries(toolsIn().map((p) => [p, 'read'])), [copy]: 'write', [downloads]: 'write', ':tmpdir': 'write' }
   return ['default_permissions="own"', `permissions.own.filesystem={${Object.entries(places).map(([p, may]) => `${q(p)}=${q(may)}`).join(', ')}}`, `permissions.own.network={enabled=${net}}`,
-    ...(net ? ['features.network_proxy=true', 'permissions.own.network.domains={"*"="allow"}'] : [])].flatMap((c) => ['-c', c])
+    ...(net ? ['features.network_proxy=true', `permissions.own.network.domains={${packageSites(sites).map((s) => `${q(s)}="allow"`).join(', ')}}`] : [])].flatMap((c) => ['-c', c])
 }
 
 // How each agent's own program is asked to build, answer a question, try a page and judge. Every one of them gets the prompt as its input.
@@ -262,7 +268,7 @@ const RUNS_AS = {
     read: (r, answerFile) => JSON.parse(fs.readFileSync(answerFile, 'utf8')),
   },
   antigravity: {
-    build: ({ name, bin, copy, downloads }) => antigravity('build', bin, { copy, downloads, online, model: pick(name) }),
+    build: async ({ name, bin, copy, downloads }) => antigravity('build', bin, { copy, downloads, online, gate: await gateFor(`${name} commands`), model: pick(name) }),
     quick: ({ bin, model, dir, schema }) => antigravity('quick', bin, { copy: dir, model, schema }),
     test: ({ bin, model, dir, server }) => antigravity('test', bin, { copy: dir, model, server }),
     judge: ({ name, bin, dir, schema }) => antigravity('judge', bin, { copy: dir, model: pick(name), schema }),
@@ -296,7 +302,7 @@ function build(name, bin, copy, prompt, limit, shots = [], own = false) {
   const real = fs.realpathSync(copy)
   const downloads = path.join(path.dirname(real), 'downloads') // this agent's own, also for temporary files
   fs.mkdirSync(downloads, { recursive: true })
-  const more = { extraEnv: { npm_config_cache: path.join(downloads, 'npm'), TMPDIR: downloads } }
+  const more = { extraEnv: { npm_config_cache: path.join(downloads, 'npm'), TMPDIR: downloads, ...(online && !job.fine?.length && settled()) } }
   const onLine = (line) => { activity(line, real).forEach((did) => tell({ by: name, did })); const now = doing(line, real); if (now) tell({ by: name, now }) }
   return start('build', name, bin, { copy: real, downloads, pictures: shots }, { cwd: copy, input: prompt, limit, agent: name, own, onLine, onText: () => alive(name), ...more })
 }
@@ -311,16 +317,32 @@ const installing = (agent) => ({ names, text, done }) => {
 async function installIn(copy, agent) {
   const names = online && agent ? notInstalled(copy) : []
   if (!names.length) return
-  const { command, args } = installer(copy), say = installing(agent)
+  const { command, args } = installer(copy), say = installing(agent), gate = await gateFor(`${agent} checks`)
+  gate.during('install')
   say({ names })
-  await run(...sandboxed(copy, PRIVATE, [command, ...args, ...(command === 'npm' ? TALKATIVE : [])], { internet: true, block: process.env.STANDOUT_PORT, apart: true }), { cwd: copy, limit: 300_000, agent, extraEnv: caches(cache), onText: (text) => say({ text }) })
+  await run(...sandboxed(copy, PRIVATE, [command, ...args, ...(command === 'npm' ? TALKATIVE : [])], { internet: gate, block: process.env.STANDOUT_PORT, apart: true }), { cwd: copy, limit: 300_000, agent, extraEnv: { ...gate.env(), ...caches(cache) }, onText: (text) => say({ text }) })
   say({ done: true })
+}
+
+// Runs something in a folder of its own, with only the gate as a way out.
+const behindGate = (agent) => async (dir, [command, ...args]) => {
+  const gate = await gateFor(`${agent} checks`)
+  gate.during('install')
+  return run(...sandboxed(dir, PRIVATE, [command, ...args], { internet: gate, block: process.env.STANDOUT_PORT, apart: true }), { cwd: dir, limit: 120_000, agent, extraEnv: { ...caches(cacheDir()), ...gate.env() } })
+}
+// The packages that came with a version, and what is wrong with them.
+async function vet(copy, before, agent) {
+  const project = job?.project ?? before, all = newIn(copy, project), added = newlyListed(copy, before) // an earlier version may have brought one that wasn't settled
+  if (!online || (!added.length && !all.length)) return { added: added.map((p) => p.name), wrong: [] }
+  const had = new Set(packagesIn(project).map(idOf)), every = [...all, ...(await workOut(copy, behindGate(agent))).filter((p) => !had.has(idOf(p)))]
+  const wrong = await problems([...new Map(every.map((p) => [idOf(p), p])).values()], newlyListed(copy, project), job?.fine).catch((e) => { console.log(`  (couldn't look up the packages: ${e.message})`); return [] }) // the gate still keeps them in
+  return { added: added.map((p) => p.name), wrong }
 }
 
 // Some projects insist on one port, which the other version may be using right now. So wait a while for it.
 async function openFor(agent, copy, db) {
   for (const until = Date.now() + 120_000; ;) {
-    try { return await openCopy(copy, { internet: online, apart: true, db, block: Number(process.env.STANDOUT_PORT) || undefined, limit: 60_000, signal: quit[agent].signal, onInstall: installing(agent) }) } catch (e) {
+    try { return await openCopy(copy, { internet: await gateFor(agent), apart: true, db, block: Number(process.env.STANDOUT_PORT) || undefined, limit: 60_000, signal: quit[agent].signal, onInstall: installing(agent) }) } catch (e) {
       if (e.message !== PORT_TAKEN || Date.now() > until || stopped.has(agent)) throw e
       tell({ portTaken: true }) // maybe by a version you opened
       await new Promise((r) => setTimeout(r, 2000))
@@ -488,14 +510,17 @@ function scriptsIn(copy) {
 
 // `how` says how the tests run, for projects without an npm test script.
 let cache = null
+const cacheDir = () => (cache ??= fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-cache-${process.pid}-`)))
 process.on('exit', () => cache && fs.rmSync(cache, { recursive: true, force: true, maxRetries: 3 }))
-async function check(copy, agent, how, tests = true) {
+async function check(copy, agent, how, tests = true, before = null) {
   const scripts = scriptsIn(copy)
-  cache ??= fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-cache-${process.pid}-`))
+  cacheDir()
   await installIn(copy, agent)
+  const gate = await gateFor(`${agent} checks`)
+  if (gate) gate.during('test')
   let db = null
-  const go = (...command) => run(...sandboxed(copy, PRIVATE, command, { localhost: true, internet: online, block: process.env.STANDOUT_PORT, apart: true, mine: db ? [db.port] : [] }), { // it runs code the agents wrote
-    cwd: copy, limit: JUDGE_TIME_LIMIT, agent, extraEnv: { ...caches(cache), ...db?.env } })
+  const go = (...command) => run(...sandboxed(copy, PRIVATE, command, { localhost: true, internet: gate, block: process.env.STANDOUT_PORT, apart: true, mine: db ? [db.port] : [] }), { // it runs code the agents wrote
+    cwd: copy, limit: JUDGE_TIME_LIMIT, agent, extraEnv: { ...caches(cache), ...(gate && gate.env()), ...db?.env } })
   // Runs it again with an empty Postgres of its own, if that may be all it was missing.
   const withDatabase = async (...command) => {
     const r = await go(...command), said = `${r.out}\n${r.err}`
@@ -519,7 +544,11 @@ async function check(copy, agent, how, tests = true) {
     if (!tests) return scripts.test || how.test ? { ...results, test: 'skipped', testWhy: 'only styles, pictures or documents changed' } : results
     if (scripts.test) return { ...results, ...await tested(['npm', 'run', 'test'], true) }
     if (!how.test) return results
+    if (gate) gate.during('install')
     const ready = !how.setup || (online && (await go('sh', '-c', how.setup)).ok)
+    if (gate) gate.during('test')
+    const wrong = before && how.setup ? (await vet(copy, before, agent)).wrong.filter((p) => p.why === 'harmful') : [] // before anything of it runs
+    if (wrong.length) return { ...results, wrong }
     return { ...results, ...await tested(['sh', '-c', how.test], ready) }
   } finally { await db?.close() }
 }
@@ -710,7 +739,7 @@ function reuse(name, runDir, dest, results) {
   old.result.shots.forEach((f, i) => { fs.mkdirSync(path.dirname(shots[i]), { recursive: true }); fs.copyFileSync(f, shots[i]) })
   results[name] = { ...old.result, shots }
   optional(path.join(earlier, 'made', name), path.join(runDir, 'made', name))
-  if (earlier === (job.recheck && earlierRun(job.recheck))) return results[name].failed ? 'done' : 'check'
+  if (earlier === (job.recheck && earlierRun(job.recheck)) && !job.asIs) return results[name].failed ? 'done' : 'check'
   if (!old.result.made && /^Binary files /m.test(old.result.diff)) return 'check' // from before files could be read
   keep(runDir, name, dest, results[name])
   return 'done'
@@ -725,6 +754,17 @@ function goOnFrom(name, runDir, dest) {
   for (const f of [FILES, 'both-screenshots', DEMO]) fs.rmSync(path.join(dest, f), { recursive: true, force: true })
   changes(gitDir, dest) // so Git sees it all
   return changedFiles(gitDir, dest).map((f) => f.path)
+}
+
+// What only you can decide: a website the app needs, or a package none of them can do without.
+async function toAsk(finished, results, request, bins, runDir) {
+  const wrong = finished.map((n) => results[n].guard?.wrong[0]).find(Boolean), sites = [...new Set(finished.flatMap((n) => (results[n].sites?.length ? withRelated(results[n].sites, results[n].diff) : [])))].filter((s) => !job?.quiet?.includes(s) && !job?.sites?.includes(s))
+  if (!wrong && !sites.length) return null
+  const what = wrong ? [wrong.name] : sites, lines = [...new Set(finished.flatMap((n) => what.flatMap((w) => linesWith(results[n].diff, w))))].slice(0, 40)
+  let said = null
+  if (lines.length) for (const [name, bin] of Object.entries(bins)) if ((said = await quick(name, bin, whyPrompt(wrong ? `the package ${what}` : `the website${sites.length > 1 ? 's' : ''} ${what.join(' and ')}`, whole(request), lines), whySchema, path.join(runDir, `why-${name}`), 30_000))) break
+  const { why, part } = readWhy(said)
+  return wrong ? { kind: 'package', wrong, part, who: finished } : { kind: 'sites', sites, why }
 }
 
 const EMPTY = (name) => ({ diff: '', note: '', model: `${modelOf(name)}, ${EFFORT}`, minutes: '', checks: {}, shots: [], files: 0 })
@@ -894,7 +934,7 @@ async function main() {
   const looks = {} // the versions that only changed those
   const checkCopy = async (name, plan, tests = true) => {
     const spare = work(`check-${name}`)
-    try { copyFolder(copies[name], spare); return await check(spare, name, tests ? await howTested(copies[name], plan, bins, path.join(runDir, `tests-${name}`)) : plan, tests) } finally { tidy(`check-${name}`) }
+    try { copyFolder(copies[name], spare); return await check(spare, name, tests ? await howTested(copies[name], plan, bins, path.join(runDir, `tests-${name}`)) : plan, tests, copies.before) } finally { tidy(`check-${name}`) }
   }
   let beforeChecks = null
   if (names.length > 1) { // in a copy of its own, so what the checks leave behind never reaches an agent or a judge
@@ -917,17 +957,44 @@ async function main() {
       return r.ok ? await readCopies(spare, made, out) : made
     } catch (e) { console.log(`  (no readable copy from ${NAMES[name]}: ${e.message})`); return made } finally { tidy(`read-${name}`) }
   }
+  // Its packages have to be safe before anything of it runs. Its maker gets one chance to use something else.
+  const keepSafe = async (name, said, log, swap) => {
+    let { added, wrong } = await vet(copies[name], copies.before, name)
+    const fix = wrong.filter((p) => p.why !== 'brandnew' || swap)
+    if (!fix.length || !bins[name] || stopped.has(name)) return { said, guard: { added, wrong, left: [] } }
+    step(name, 'Using a safer package')
+    const r = await build(name, bins[name], copies[name], swapPrompt(task(request), fix, swap), JUDGE_TIME_LIMIT)
+    log(r)
+    if (r.ok) said = lastWord(said, closing(r))
+    ;({ added, wrong } = await vet(copies[name], copies.before, name))
+    return { said, guard: { added, wrong, left: [...new Set(fix.filter((p) => p.why === 'harmful' && !wrong.some((w) => w.name === p.name)).map((p) => p.name))] } }
+  }
   const checkVersion = async (name) => {
     const { diff, note, demo } = results[name], gitDir = path.join(runDir, `${name}.git`)
+    if (results[name].guard?.wrong.length) return // nothing of it runs until that's settled
     looks[name] = onlyLooks(changedFiles(gitDir, copies[name]).map((f) => f.path))
     step(name, 'Checking that it works')
-    const [made, { packages, ...checks }, tryResult] = await Promise.all([diff ? readVersion(name).catch((e) => { console.log(`  (couldn't read ${NAMES[name]}'s files: ${e.message})`); return changedFiles(gitDir, copies[name]).filter((f) => f.add === null).map((f) => ({ path: f.path, unread: true })) }) : [], checkCopy(name, await planned, !looks[name]), diff ? tryOut(name, copies[name], await planned, { bins, project, request, note, demo, runDir, original: copies.before, testers }) : null])
+    const [made, { packages, wrong, ...checks }, tryResult] = await Promise.all([diff ? readVersion(name).catch((e) => { console.log(`  (couldn't read ${NAMES[name]}'s files: ${e.message})`); return changedFiles(gitDir, copies[name]).filter((f) => f.add === null).map((f) => ({ path: f.path, unread: true })) }) : [], checkCopy(name, await planned, !looks[name]), diff ? tryOut(name, copies[name], await planned, { bins, project, request, note, demo, runDir, original: copies.before, testers }) : null])
     // What it can't be opened or tested without, when nothing may be installed.
     const lacks = !online && diff && (canStart(copies[name]) || scriptsIn(copies[name]).build || scriptsIn(copies[name]).test) ? notInstalled(copies[name]) : []
     Object.assign(results[name], { made, file: toShow(made, changedFiles(gitDir, copies[name]).map((f) => f.path), isPage(copies[name]) || canStart(copies[name]), whole(request)), checks, packages: lacks.length ? lacks : diff && packages ? packages : null, ...tryResult })
+    if (wrong) results[name].guard.wrong = wrong
+    // The websites it asked for. What an install or a test wanted only matters if that went wrong.
+    const [app, tools] = await Promise.all([gateFor(name), gateFor(`${name} checks`)]), crash = results[name].tried?.some((t) => t.what === 'It opens' && t.worked === 'no')
+    results[name].sites = !online || !diff ? [] : [...new Set([...app.refusedDuring('app', ...(crash ? ['install'] : [])), ...(['failed', 'unchecked'].includes(checks.test) ? tools.refusedDuring('install', 'test') : [])])]
   }
   await Promise.all([...again].map(async (name) => {
-    try { await checkVersion(name) } catch (e) { console.log(`  (couldn't check ${NAMES[name]}'s version again: ${e.message})`) }
+    try {
+      const gitDir = path.join(runDir, `${name}.git`), home = copies[name], old = results[name]
+      if (old.guard?.wrong.length) { // you said what to do about it, so its maker may have to change something, where agents work
+        copies[name] = work(name); copyFolder(home, copies[name])
+        const { said, guard } = await keepSafe(name, old.said ?? old.note, (r) => fs.appendFileSync(path.join(runDir, `${name}.log`), `${r.out}\n${r.err}\n`), job.swap)
+        Object.assign(old, { guard, diff: changes(gitDir, copies[name]), note: blind(said), start: readNote(said).start ?? old.start, files: changedFiles(gitDir, copies[name]).length })
+        fs.rmSync(home, { recursive: true, force: true })
+        settle(name)
+      }
+      await checkVersion(name)
+    } catch (e) { console.log(`  (couldn't check ${NAMES[name]}'s version again: ${e.message})`) }
     keep(runDir, name, copies[name], results[name])
     step(name, 'Finished')
   }))
@@ -969,12 +1036,14 @@ async function main() {
         begun[name] = soFar(name, gitDir, had, r)
       }
       if (sent.length || otherVersions().length) fs.rmSync(path.join(copies[name], FILES), { recursive: true, force: true })
+      let guard = { added: [], wrong: [], left: [] }
+      if (r.ok && !stopped.has(name) && !behind(name)) ({ said, guard } = await keepSafe(name, said, log))
       const diff = changes(gitDir, copies[name]), note = blind(said), { start } = readNote(said)
       const failed = stopped.has(name) ? 'you stopped it' : r.ok ? null : whyFailed(r)
       const out = failed && !stopped.has(name) && await ranOut(failed, () => readUsage(name, bins[name], level))
       const minutes = (earlier + (awake() - started) / 60_000).toFixed(1)
       console.log(`  ${NAMES[name]} ${failed ? `didn't finish: ${failed}` : `finished in ${minutes} min${diff ? '' : ' and says no changes are needed'}`}`)
-      results[name] = { failed, unavailable: !!failed && !stopped.has(name) && (!!out || UNAVAILABLE.test(failed)), ...(out && { out: true, back: out.back }), diff, note, start, demo, model: `${modelOf(name)}, ${EFFORT}`, minutes, checks: {}, shots: [], files: failed ? 0 : changedFiles(gitDir, copies[name]).length, ...(!diff && said !== note && { said }) } // in an answer, a name that was hidden from the judges can matter
+      results[name] = { failed, unavailable: !!failed && !stopped.has(name) && (!!out || UNAVAILABLE.test(failed)), ...(out && { out: true, back: out.back }), diff, note, start, demo, model: `${modelOf(name)}, ${EFFORT}`, minutes, checks: {}, shots: [], guard, files: failed ? 0 : changedFiles(gitDir, copies[name]).length, ...(!diff && said !== note && { said }) } // in an answer, a name that was hidden from the judges can matter
       if (!failed) {
         git(gitDir, copies[name], 'commit', '-qm', 'finished', '--allow-empty', '--no-verify')
         await checkVersion(name)
@@ -1006,13 +1075,17 @@ async function main() {
     while (await more(name)) await make(name)
   }))
   for (const n of names) { const r = results[n]; delete results[n]; results[n] = r } // the same order every time, whoever finished first
+  // A version that can't do without a package you shouldn't have is left out, as long as there is another.
+  const unsafe = names.filter((n) => !results[n].failed && results[n].guard?.wrong.length), fine = names.filter((n) => !results[n].failed && !unsafe.includes(n))
+  if (fine.length) for (const n of unsafe) { results[n].failed = leftFor(results[n].guard.wrong[0]); keep(runDir, n, copies[n], results[n]) }
   const finished = Object.keys(results).filter((n) => !results[n].failed)
   // If another version changed more than that, all of them get the tests, so they can be compared.
   const skipped = finished.filter((n) => results[n].checks.test === 'skipped')
   if (finished.some((n) => results[n].diff && !looks[n] && results[n].checks.test !== 'skipped')) await Promise.all(skipped.map(async (n) => { try { results[n].checks = await checkCopy(n, await planned); keep(runDir, n, copies[n], results[n]) } catch {} }))
   const before = finished.length > 1 ? await beforeChecks : {}
-  const save = (extra) => fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify({ request: whole(request), project, level, copies, before, results: Object.fromEntries(names.map((n) => [n, results[n]])), outcome: { ...decide(results, extra.verdicts, before), ...extra.words }, ...extra }, null, 2))
+  const save = (extra) => fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify({ request: whole(request), project, level, copies, before, results: Object.fromEntries(names.map((n) => [n, results[n]])), outcome: ask ? { kind: 'unjudged', ask } : { ...decide(results, extra.verdicts, before), ...extra.words }, ...extra }, null, 2))
 
+  const ask = await toAsk(finished, results, request, bins, runDir) // nothing is compared until you've answered
   const known = decide(results, {}, before) // what is clear without asking anyone
 
   console.log('')
@@ -1022,7 +1095,10 @@ async function main() {
     process.exitCode = 1
     return
   }
-  if (names.length === 1) {
+  if (ask) {
+    save({})
+    console.log('They are built, and wait for your answer.')
+  } else if (names.length === 1) {
     save({})
     console.log(`${NAMES[names[0]]} is done.`)
   } else if (finished.length === 1) {

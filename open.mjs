@@ -64,13 +64,31 @@ const shownBy = (port) => `frame-ancestors http://localhost:${port} http://127.0
 // Inside another page, Chrome only keeps a sign-in that says it may be used there. It stays apart from your other tabs.
 const keepSignIn = (cookie) => `${cookie.replace(/;\s*(samesite=[^;]*|secure|partitioned)(?=;|$)/gi, '')}; SameSite=None; Secure; Partitioned`
 
-// Sends the page on from an address of its own. Offline, the browser itself is told not to load anything from elsewhere.
-async function doorway(port, internet, within) {
+// A page may only load from itself and what its gate lets through, or only from itself without one. The browser tells us what it wanted besides that.
+const REFUSED = '/.standout/refused'
+function onlyFrom(gate, own = '') {
+  const sites = gate ? gate.sites.map((s) => `https://${s}`).join(' ') : ''
+  return `default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: ${sites}; connect-src 'self' data: blob: ${own} ${sites} ${sites.replaceAll('https:', 'wss:')}${gate ? `; report-uri ${REFUSED}` : ''}`.replace(/ +/g, ' ').replaceAll(' ;', ';').trim()
+}
+// Whether this was only the browser telling us so.
+function heard(req, res, gate) {
+  if (req.method !== 'POST' || req.url !== REFUSED) return false
+  let body = ''
+  req.setEncoding('utf8').on('data', (d) => { if (body.length < 20_000) body += d }).on('end', () => {
+    try { const { protocol, hostname } = new URL(JSON.parse(body)['csp-report']['blocked-uri']); if (/^(https?|wss?):$/.test(protocol)) gate?.refuse(hostname) } catch {} // something in the page itself
+    res.writeHead(204).end()
+  })
+  return true
+}
+
+// Sends the page on from an address of its own. `gate` is what it may reach, if anything.
+async function doorway(port, gate, within) {
   const inside = `localhost:${port}`
   const headers = (h) => ({ ...h, host: inside, ...(h.origin && { origin: `http://${inside}` }), ...(h.referer && { referer: h.referer.replace(/^http:\/\/[^/]+/, `http://${inside}`) }) })
   const mine = (req) => req.headers.host === `127.0.0.1:${server.address().port}`
   const server = http.createServer((req, res) => {
     if (!mine(req)) return res.writeHead(403).end()
+    if (heard(req, res, gate)) return
     const on = http.request({ host: 'localhost', port, method: req.method, path: req.url, headers: headers(req.headers) }, (from) => {
       const h = { ...from.headers }
       if (h.location) h.location = h.location.replace(new RegExp(`^https?://(localhost|127\\.0\\.0\\.1):${port}`), '')
@@ -79,7 +97,7 @@ async function doorway(port, internet, within) {
         h['content-security-policy'] = [h['content-security-policy']?.replace(FRAMES, ''), shownBy(within)].filter((x) => x?.trim()).join(', ')
         if (h['set-cookie'] && /Chrome\//.test(req.headers['user-agent'])) h['set-cookie'] = h['set-cookie'].map(keepSignIn)
       }
-      if (!internet) h['content-security-policy'] = [h['content-security-policy'], `default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self' data: blob: ws://127.0.0.1:${server.address().port}`].filter(Boolean)
+      h['content-security-policy'] = [h['content-security-policy'], onlyFrom(gate, `ws://127.0.0.1:${server.address().port}`)].filter(Boolean)
       res.writeHead(from.statusCode, h); from.pipe(res)
     })
     on.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end('This version has stopped. Open it again from Standout.') })
@@ -106,7 +124,7 @@ export const PORT_TAKEN = 'Something else is using the port it needs.'
 const BUILDS_ITSELF = /react-scripts|\bvite\b(?! preview)|webpack|parcel|nodemon|--watch|\b(ng|vue-cli-service|snowpack) serve|\b(next|astro|nuxt|remix|expo) (dev|start --dev)|gatsby develop/
 
 // Gives back the address and a way to stop it. `block` is Standout's own port, which a version has no business with. `apart` keeps it from your databases while it's being tried, and `db` is one of its own.
-// `within` is the port of a Standout that shows it inside its own page.
+// `within` is the port of a Standout that shows it inside its own page, and `internet` the gate it goes through, if it may use any.
 export async function startVersion(copy, { internet = false, hidden = [], block, within, apart = false, db, limit = 120_000, signal, onInstall } = {}) {
   const dir = path.join(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-open-${process.pid}-`)), 'project')
   let child, server, out = '', over = false
@@ -114,7 +132,7 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
   const close = () => { over = true; if (child) stop(); server?.close(); server?.closeAllConnections(); fs.rmSync(path.dirname(dir), { recursive: true, force: true, maxRetries: 3 }) }
   signal?.addEventListener('abort', close)
   const start = (command, extra = {}, heard) => {
-    child = spawn(...sandboxed(dir, hidden, command, { localhost: true, internet, block, apart, mine: db ? [db.port] : [] }), { cwd: dir, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...cleanEnv(), npm_config_cache: path.join(os.tmpdir(), 'standout-npm'), ...db?.env, ...extra } })
+    child = spawn(...sandboxed(dir, hidden, command, { localhost: true, internet, block, apart, mine: db ? [db.port] : [] }), { cwd: dir, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...cleanEnv(), npm_config_cache: path.join(os.tmpdir(), 'standout-npm'), ...(internet && internet.env()), ...db?.env, ...extra } })
     child.over = new Promise((ok) => child.on('error', () => ok(1)).on('close', (code) => ok(code ?? 1)))
     for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (d) => { out = (out + d).slice(-20_000); heard?.(d) })
   }
@@ -125,12 +143,14 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
       if (!internet) throw new CantOpen('This version needs packages that aren’t installed yet.')
       const { command, args } = installer(dir)
       onInstall?.({ names: notInstalled(dir) })
+      internet.during('install')
       start([command, ...args, ...(onInstall && command === 'npm' ? TALKATIVE : [])], {}, onInstall && ((text) => onInstall({ text: plain(text) })))
       const code = await Promise.race([child.over, wait(300_000).then(() => 'late')])
       onInstall?.({ done: true })
       if (code !== 0) throw new CantOpen(code === 'late' ? 'Installing its packages took too long.' : `Its packages couldn’t be installed. ${lastWords(out) ?? ''}`)
       out = ''
     }
+    if (internet) internet.during('app')
     if (db?.prepare) { // its tables
       start(['sh', '-c', db.prepare])
       await Promise.race([child.over, wait(120_000)]) // if it fails, the version will say what is missing
@@ -180,15 +200,17 @@ export const isPage = (copy) => fs.existsSync(path.join(copy, 'index.html')) && 
 
 async function servePage(copy, { internet, signal, within }) {
   const root = fs.realpathSync(copy)
+  if (internet) internet.during('app')
   const server = http.createServer((req, res) => {
     if (req.headers.host !== `127.0.0.1:${server.address().port}`) return res.writeHead(403).end()
+    if (heard(req, res, internet)) return
     try {
       const wanted = decodeURIComponent(new URL(req.url, 'http://x').pathname)
       const file = fs.realpathSync(path.join(root, wanted.endsWith('/') ? `${wanted}index.html` : wanted))
       if (!file.startsWith(root + path.sep)) throw new Error()
       const body = fs.readFileSync(file)
       res.writeHead(200, { 'content-type': TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
-        'content-security-policy': [!internet && "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:", within && shownBy(within)].filter(Boolean).join('; ') }) // no internet here either
+        'content-security-policy': [onlyFrom(internet), within && shownBy(within)].filter(Boolean).join('; ') })
       res.end(body)
     } catch { res.writeHead(404).end('Not found') }
   })

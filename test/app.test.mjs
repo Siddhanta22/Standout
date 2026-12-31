@@ -23,7 +23,7 @@ async function app(env = {}) {
   fs.mkdirSync(project); fs.writeFileSync(path.join(project, 'readme.txt'), 'line one\nmine\n'); execFileSync('git', ['init', '-q'], { cwd: project })
   const t = { root, project, home, window, read: (f) => { try { return fs.readFileSync(path.join(project, f), 'utf8') } catch { return null } } }
   t.start = async () => {
-    const child = spawn(process.execPath, [path.join(import.meta.dirname, '../server.mjs')], { env: { ...process.env, PORT: '0', BOTH_RUNS: runs, HOME: home, JOIN_FOR: '0', FOLDER_WINDOW: window, TERMINAL_WINDOW: path.join(root, 'terminal'), OPEN_WINDOW: path.join(root, 'open'), CLAUDE_BIN: fake, CODEX_BIN: fake, ...env }, stdio: ['ignore', 'pipe', 'inherit'] })
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, '../server.mjs')], { env: { ...process.env, PORT: '0', BOTH_RUNS: runs, HOME: home, JOIN_FOR: '0', PACKAGE_INFO: 'http://127.0.0.1:9', FOLDER_WINDOW: window, TERMINAL_WINDOW: path.join(root, 'terminal'), OPEN_WINDOW: path.join(root, 'open'), CLAUDE_BIN: fake, CODEX_BIN: fake, ...env }, stdio: ['ignore', 'pipe', 'inherit'] })
     servers.push(child); t.child = child
     t.url = await new Promise((ok) => child.stdout.on('data', (d) => { const m = /http:\S+/.exec(d); if (m) ok(m[0]) }))
   }
@@ -212,7 +212,8 @@ test('a version may be shown inside Standout and nowhere else, whatever it says 
   const { url } = await t.post('open', { name: 'claude' }), { port } = new URL(t.url)
   const chrome = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 Chrome/150.0' } }), other = await fetch(url, { headers: { 'user-agent': 'Safari' } })
   assert.equal(chrome.headers.get('x-frame-options'), null)
-  assert.equal(chrome.headers.get('content-security-policy'), `img-src 'self'; , frame-ancestors http://localhost:${port} http://127.0.0.1:${port}`)
+  const policy = chrome.headers.get('content-security-policy')
+  assert.ok(policy.startsWith(`img-src 'self'; , frame-ancestors http://localhost:${port} http://127.0.0.1:${port}, default-src 'self'`), policy) // its own, where it may be shown, and what it may reach
   assert.deepEqual(chrome.headers.getSetCookie(), ['session=1; Path=/; HttpOnly; SameSite=None; Secure; Partitioned', 'theme=dark; SameSite=None; Secure; Partitioned'])
   assert.deepEqual(other.headers.getSetCookie(), ['session=1; Path=/; HttpOnly; SameSite=Lax', 'theme=dark; Secure'])
   const page = await fetch(t.url)
@@ -958,7 +959,7 @@ test('with many conversations on the same part, the messages are written one at 
   t.go()
 })
 
-test('a double click on Send doesn’t stop your agents, and a second Enter doesn’t answer for you', { skip: !findBrowser() && 'no browser here' }, async () => {
+test('a double click on Send doesn’t stop your agents, and a second Enter does nothing', { skip: !findBrowser() && 'no browser here' }, async () => {
   const t = await app({ JOIN_FOR: '10000' })
   await t.post('internet', { allow: false })
   await t.post('build', { request: 'LATE-claude LATE-codex' })
@@ -982,13 +983,6 @@ test('a double click on Send doesn’t stop your agents, and a second Enter does
     await nap(1000)
     await press(await middle('stop')) // Stop itself still works
     await t.until((x) => !x.live)
-    await t.post('project', { folder: fs.mkdtempSync(path.join(t.root, 'other-')) }) // where you haven't said yet whether packages are okay
-    await browser.go(t.url); await nap(500)
-    await type('LATE-claude LATE-codex')
-    await enter(); await nap(250); await enter(); await nap(500)
-    assert.deepEqual([(await t.state()).internet, await on(`return document.activeElement.id`)], [null, 'packages-yes']) // the question is still there to read
-    await nap(500); await enter()
-    assert.equal((await t.until((x) => x.live)).internet, true)
   } finally { await browser.close(); fs.writeFileSync(path.join(t.home, 'go'), '') }
 })
 
@@ -1227,13 +1221,13 @@ test('a version with its own server opens in a spare copy, and says why when it 
   assert.equal(a.keys, true)
   const page = await fetch(a.url)
   assert.match(await page.text(), /served by claude, host localhost:/)
-  assert.match(page.headers.get('content-security-policy'), /default-src 'self'/) // offline until you allow it
+  assert.match(page.headers.get('content-security-policy'), /default-src 'self'/) // only the places it needs
   assert.match(await (await fetch(b.url)).text(), /served by codex/)
   assert.equal((await t.post('open', { name: 'claude' })).url, a.url) // already running
-  assert.equal((await t.post('internet', { allow: true })).state.internet, true)
+  assert.equal((await t.post('internet', { allow: false })).state.internet, false)
   const again = await t.post('open', { name: 'claude' })
   assert.notEqual(again.url, a.url)
-  assert.match((await fetch(again.url)).headers.get('content-security-policy'), /^frame-ancestors [^;,]*$/) // nothing is blocked now, it only says who may show it
+  assert.doesNotMatch((await fetch(again.url)).headers.get('content-security-policy'), /https:/) // no website at all now
   await t.post('delete', { id: (await t.state()).chat })
   await assert.rejects(fetch(again.url))
   await t.build('SERVER CRASH')
@@ -1364,23 +1358,108 @@ test('tests run in any language, and say so when they can’t', async () => {
   assert.deepEqual([v.claude.test, v.codex.test], ['passed', 'failed'])
 })
 
-test('the internet question is asked per project, and agents are told the answer', async () => {
-  const t = await app()
-  assert.equal((await t.state()).internet, null)
-  await t.build('TELL')
-  const told = async () => (await t.code('claude', 'told.txt')).lines.map((l) => l[2]).join(' ')
-  assert.match(await told(), /There is no internet access/) // not answered means no
-  assert.equal((await t.post('internet', { allow: 'yes' })).status, 400)
-  await t.post('internet', { allow: true })
-  await t.post('fresh')
-  await t.build('TELL')
-  assert.match(await told(), /You can use the internet/)
-  const other = path.join(t.root, 'other'); fs.mkdirSync(other)
-  await t.post('fresh')
-  assert.equal((await t.post('project', { folder: other })).state.internet, null)
+// Stands in for the public list and the package sites: 'evil' does harm, and 'baby' came out just now.
+async function packageInfo() {
+  const old = '2020-01-01T00:00:00Z', server = http.createServer(async (q, r) => {
+    let body = ''; for await (const d of q) body += d
+    const say = (x) => r.writeHead(x ? 200 : 404, { 'content-type': 'application/json' }).end(JSON.stringify(x))
+    if (q.url === '/osv/v1/querybatch') return say({ results: JSON.parse(body).queries.map((x) => (x.package.name === 'evil' ? { vulns: [{ id: 'MAL-1' }] } : {})) })
+    say({ '/npm/evil': { time: { '1.0.0': old } }, '/npm/good': { time: { '1.0.0': old } }, '/npm/baby': { time: { '1.0.0': new Date(Date.now() - 5 * 3_600_000).toISOString() } } }[q.url])
+  })
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok)); server.unref()
+  return { PACKAGE_INFO: `http://127.0.0.1:${server.address().port}` }
+}
+const linesOf = (t, f) => { try { return fs.readFileSync(path.join(t.home, f), 'utf8').trim().split('\n').toSorted() } catch { return [] } }
+
+test('a harmful package is swapped by whoever brought it, and the result says so', async () => {
+  const t = await app(await packageInfo()), s = await t.build('ADDS-codex-evil ADDS-claude-good')
+  assert.deepEqual([s.outcome.kind, s.versions.claude.added, s.versions.claude.left, s.versions.codex.added, s.versions.codex.left], ['best', ['good'], [], ['good'], ['evil']])
+  assert.deepEqual(linesOf(t, 'swapped'), ['codex: another'])
 })
 
-test('the packages question comes once, and installs show while the build goes on', { skip: !findBrowser() && 'no browser here' }, async () => {
+test('a version that can’t do without a harmful package is left out when another can', async () => {
+  const t = await app(await packageInfo()), s = await t.build('ADDS-codex-evil KEEPS')
+  assert.deepEqual([s.outcome.kind, s.outcome.winner, s.versions.codex.failed], ['only', 'claude', 'it needs evil, which is known to be harmful'])
+})
+
+test('when nobody can do without a harmful package you are asked, and it never goes in', async () => {
+  const t = await app(await packageInfo())
+  let s = await t.build('ADDS-all-evil KEEPS PAGE')
+  assert.deepEqual([s.outcome.kind, s.outcome.ask.kind, s.outcome.ask.wrong.why, s.outcome.ask.who, s.chats[0].asks], ['unjudged', 'package', 'harmful', ['claude', 'codex'], true])
+  assert.deepEqual([s.versions.claude.shot, s.versions.claude.tried], [null, []]) // nothing of it ran
+  for (const say of ['anyway', 'yes', undefined]) assert.equal((await t.post('decide', { say })).status, 400)
+  assert.equal((await t.post('decide', { say: 'without' })).status, 200)
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([s.turns.length, s.outcome.kind, s.outcome.ask, s.versions.claude.added, s.versions.claude.left], [1, 'best', undefined, ['good'], ['evil']])
+  assert.deepEqual(linesOf(t, 'swapped'), ['claude: another', 'claude: without', 'codex: another', 'codex: without'])
+  assert.doesNotMatch((await t.code('claude', 'package.json')).lines.map((l) => l[2]).join(''), /evil/)
+})
+
+test('a package with no older version is only used if you say so, and that is remembered', async () => {
+  const t = await app(await packageInfo())
+  let s = await t.build('ADDS-all-baby')
+  assert.deepEqual([s.outcome.ask.wrong.name, s.outcome.ask.wrong.why, linesOf(t, 'swapped')], ['baby', 'brandnew', []])
+  await t.post('decide', { say: 'anyway' })
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([s.outcome.kind, s.versions.claude.added], ['best', ['baby']])
+  await t.post('fresh')
+  assert.equal((await t.build('ADDS-all-baby')).outcome.kind, 'best')
+})
+
+test('a website the app needs is asked about once, and only that one opens up', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app(await packageInfo())
+  let s = await t.build('WEATHER PAGE')
+  assert.deepEqual([s.outcome.ask.kind, s.outcome.ask.sites, s.outcome.ask.why], ['sites', ['api.weather.example'], 'It gets the weather from there.'])
+  await t.post('decide', { say: 'yes' })
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([s.turns.length, s.outcome.kind], [1, 'best'])
+  const policy = (await fetch((await t.post('open', { name: 'claude' })).url)).headers.get('content-security-policy')
+  assert.match(policy, /https:\/\/api\.weather\.example/); assert.doesNotMatch(policy, /\*/)
+  await t.post('fresh')
+  assert.equal((await t.build('WEATHER PAGE again')).outcome.kind, 'best')
+  // Not now counts too: the versions are compared as they are.
+  const other = path.join(t.root, 'other'); fs.mkdirSync(other)
+  await t.post('fresh'); await t.post('project', { folder: other })
+  assert.equal((await t.build('WEATHER PAGE')).outcome.ask.kind, 'sites')
+  await t.post('decide', { say: 'no' })
+  assert.equal((await t.until((x) => !x.live)).outcome.kind, 'best')
+})
+
+test('something else can be typed instead of an answer, and builds on what is there', async () => {
+  for (const who of [['claude', 'codex'], ['claude']]) {
+    const t = await app(await packageInfo())
+    await t.post('who', { who })
+    const s = await t.build('ADDS-all-evil KEEPS'), change = s.choose && { run: s.choose.run, name: s.choose.names[0], other: true }
+    assert.equal((await t.post('build', { request: 'use a plain list SECOND', change })).status, 200)
+    const now = await t.until((x) => !x.live)
+    assert.ok(!Object.values(now.versions).some((v) => v.failed === null && !v.left.includes('evil'))) // still not allowed to bring it along
+  }
+})
+
+test('a harmful package never reaches your real project, and nothing is installed that couldn’t be checked', async () => {
+  const lists = [await packageInfo(), {}], says = [/evil is on a public list of harmful packages/, /couldn’t check these packages/]
+  for (const [i, env] of lists.entries()) {
+    const t = await app(env)
+    await t.post('internet', { allow: false })
+    await t.build('LISTS-evil')
+    await t.post('use', { name: 'claude' })
+    assert.match((await t.post('install')).error, says[i])
+    assert.equal(t.read('node_modules/evil/package.json'), null)
+  }
+})
+
+test('nobody is asked about packages first, and agents are told what they can reach', async () => {
+  const t = await app()
+  assert.equal((await t.state()).internet, true)
+  await t.build('TELL')
+  const told = async () => (await t.code('claude', 'told.txt')).lines.map((l) => l[2]).join(' ')
+  assert.match(await told(), /install packages from the usual package sites/)
+  await t.post('internet', { allow: false }) // what someone said before there was a gate
+  await t.post('fresh'); await t.build('TELL')
+  assert.match(await told(), /There is no internet access/)
+})
+
+test('nobody is asked about packages, and installs show while the build goes on', { skip: !findBrowser() && 'no browser here' }, async () => {
   const t = await app(), browser = await openBrowser({ internet: true })
   const on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
   const until = async (code) => { for (let i = 0; i < 100; i++) { const x = await on(`return ${code}`); if (x) return x; await new Promise((r) => setTimeout(r, 100)) } throw new Error(code) }
@@ -1389,9 +1468,6 @@ test('the packages question comes once, and installs show while the build goes o
     await browser.go(t.url)
     await until(`!!document.getElementById('ask')`)
     await ask('INSTALLS-claude')
-    assert.match(await until(`document.querySelector('.panel')?.textContent`), /Okay to install the packages this needs\?/)
-    await new Promise((r) => setTimeout(r, 900)) // a press right after sending doesn't count
-    await on(`document.getElementById('packages-no').click()`)
     assert.equal(await until(`[...document.querySelectorAll('.lane p')].map((p) => p.textContent).find((x) => /^Installing/.test(x))`), 'Installing chart.js and date-fns')
     fs.writeFileSync(path.join(t.home, 'go'), '')
     await on(`document.getElementById('watch-claude').click()`)
@@ -1400,8 +1476,7 @@ test('the packages question comes once, and installs show while the build goes o
     await t.until((x) => !x.live)
     await until(`!!document.querySelector('.go .take')`)
     await ask('SECOND')
-    const s = await t.until((x) => x.turns.length === 2) // and it isn't asked again
-    assert.equal(s.internet, false)
+    await t.until((x) => x.turns.length === 2)
   } finally { await browser.close() }
 })
 
@@ -1441,7 +1516,8 @@ test('versions that need packages wait for them, and are then compared without b
 })
 
 test('new packages are offered after Use this, and Undo covers the lock file', async () => {
-  const t = await app()
+  const t = await app(await packageInfo())
+  await t.post('internet', { allow: false })
   await t.build('PACKAGE')
   assert.match((await t.post('open', { name: 'claude' })).error, /needs packages that aren’t installed yet/)
   assert.equal((await t.post('install')).status, 409)
@@ -1667,7 +1743,7 @@ test('the first screen fits the project, asks where to build, and the characters
     await on(`document.querySelectorAll('.places button')[1].click()`)
     await t.until((s) => s.screen === 'chat' && !s.live) // picking it sends what you had typed
     assert.equal((await t.state()).request, 'do it')
-    // Something new: it asks about packages first, then makes the folder and builds.
+    // Something new: it makes the folder and builds.
     await t.post('fresh')
     await browser.go(t.url)
     await until(`document.querySelector('h1')?.textContent === 'What should we build?'`)
@@ -1675,11 +1751,7 @@ test('the first screen fits the project, asks where to build, and the characters
     await on(`document.getElementById('ask').form.requestSubmit()`)
     await until(`document.getElementById('start-new')`)
     await on(`document.getElementById('start-new').click()`)
-    await until(`document.getElementById('packages-no')`)
-    assert.equal(await on(`return document.getElementById('pick-places').textContent`), 'New project')
-    await new Promise((r) => setTimeout(r, 900)) // a press right after sending doesn't count
-    await on(`document.getElementById('packages-no').click()`)
-    await t.until((s) => s.screen === 'chat' && !s.live)
+    await t.until((s) => s.screen === 'chat' && !s.live && s.project)
     assert.equal(path.basename((await t.state()).project), 'tiny-shop')
   } finally { await browser.close() }
 })
@@ -1852,8 +1924,8 @@ test('something new gets its own folder, named after the request, and only once 
   await t.post('fresh')
   assert.match((await begin('hello')).error, /Choose a project/)
   let s = (await t.post('startnew')).state
-  assert.deepEqual([s.startNew, s.project, s.internet], [true, null, null])
-  s = (await t.post('internet', { allow: false })).state // asked before there's a folder
+  assert.deepEqual([s.startNew, s.project, s.internet], [true, null, true])
+  s = (await t.post('internet', { allow: false })).state
   assert.deepEqual([s.internet, made()], [false, null])
   assert.match((await begin('   ')).error, /Type what you want/)
   assert.equal(made(), null)
