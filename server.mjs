@@ -179,7 +179,7 @@ function goOn(id) {
   const t = wentOut(id); idle(t.chat)
   const old = readJson(path.join(dirOf(id), 'turn.json'), {})
   if (lostBase(t, turnsOf(t.chat))) throw new Problem('This builds on a change you’ve since undone. Add that one again first.', 409)
-  start({ request: t.request, asked: t.asked, notes: t.notes, project: t.project, files: sameAs(id, t.files), change: old.change, who: [t.outcome.out[0]], ticked: old.ticked, from: t.from, continues: id, memory: old.memory ?? '', on: t.on, level: old.level ?? settings.level, chat: t.chat, internet: !!old.internet && allowed(t.project) !== false })
+  start({ request: t.request, asked: t.asked, notes: t.notes, project: t.project, files: sameAs(id, t.files), change: old.change, others: old.others, who: [t.outcome.out[0]], ticked: old.ticked, from: t.from, continues: id, memory: old.memory ?? '', on: t.on, level: old.level ?? settings.level, chat: t.chat, internet: !!old.internet && allowed(t.project) !== false })
   stopWaiting(id)
 }
 // Its clock and this one may differ a little, so it's asked first. The time is looked at every second, because a longer timer stops while the computer sleeps.
@@ -223,8 +223,17 @@ function chosen(turns, { run, name }) {
   return t.used ? {} : { from: { run, name } } // once it's used, your project is that version
 }
 
+// Every version you may mean by its agent's name, newest first: all but the ones your project or this request already builds on.
+function others(turns, from, change) {
+  if (change?.fix) return undefined
+  const used = turns.findLast((t) => t.used), start = from?.name ?? used?.used ?? null, mine = new Set(turns.filter((t) => t.used).map((t) => `${t.id}/${t.used}`))
+  for (let at = from ?? used?.from; at; at = turns.find((t) => t.id === at.run)?.from) mine.add(`${at.run}/${at.name}`)
+  const list = turns.toReversed().flatMap((t) => ALL.filter((n) => t.results[n]?.diff && !t.results[n].failed && !mine.has(`${t.id}/${n}`)).map((name) => ({ run: t.id, name, request: t.request.replace(/\s+/g, ' ').slice(0, 120) })))
+  return list.length ? { start, all: change?.other ? change.run : null, list: ALL.flatMap((n) => list.filter((v) => v.name === n).slice(0, 4)).sort((a, b) => list.indexOf(a) - list.indexOf(b)) } : undefined
+}
+
 // `change` is { run, name }, the version to go on with. Every ticked agent starts from it.
-// With `fix` it only goes back to its own agent.
+// With `fix` it only goes back to its own agent. With `other` you want something else than any of the versions, so they may look at all of them.
 // `later` is a message that waited its turn: { chat, who, level }. You may be looking at something else by now, and that stays as it is.
 function build(request, who, change, files = [], later) {
   idle(later?.chat ?? view().chat)
@@ -242,7 +251,7 @@ function build(request, who, change, files = [], later) {
   if (only) save({ who: only })
   const ticked = later?.who ?? nextAgents(turns, cut?.job)
   if (!later && picked()?.length > 1) save({ group: ticked }) // ticking down to one agent later won't lose it
-  start({ ...(later && { chat, level: later.level }), request: request.trim(), project, change, files: seen, mayAsk: !turns.length && !seen.length && mightBeVague(request), who: change?.fix ? [change.name] : ready(ticked), ticked, from, memory: remember(turns.filter((t) => !t.outcome.stopped && !t.outcome.unavailable), from),
+  start({ ...(later && { chat, level: later.level }), request: request.trim(), project, change, files: seen, mayAsk: !turns.length && !seen.length && mightBeVague(request), who: change?.fix ? [change.name] : ready(ticked), ticked, from, others: others(turns, from, change), memory: remember(turns.filter((t) => !t.outcome.stopped && !t.outcome.unavailable), from),
     on: from ? turns.find((t) => t.id === from.run).on : turns.filter((t) => t.used).map((t) => t.id) })
   for (const t of turns) if (waits.has(t.id)) stopWaiting(t.id)
   if (cut) fs.writeFileSync(path.join(dirOf(cut.id), 'turn.json'), JSON.stringify({ ...cut.job, replaced: true })) // you moved on from it
@@ -282,7 +291,7 @@ function also(id, name) {
   const t = findRun(id), turns = turnsOf(t.chat), done = ALL.filter((n) => t.results[n]?.diff && !t.results[n].failed), added = name ?? ALL.find((n) => !done.includes(n))
   if (t.chat !== view().chat || turns.at(-1).id !== id || t.used || !done.length || !['single', 'only'].includes(t.outcome.kind) || !ALL.includes(added) || done.includes(added)) throw new Problem('That isn’t possible for this request any more.', 409)
   const old = readJson(path.join(dirOf(id), 'turn.json'), {})
-  start({ request: t.request, asked: t.asked, notes: t.notes, project: t.project, files: sameAs(id, t.files), who: agentsOf([...done, added]), ticked: old.ticked, from: t.from, also: id, added, memory: old.memory ?? '', on: t.on, internet: !!old.internet })
+  start({ request: t.request, asked: t.asked, notes: t.notes, project: t.project, files: sameAs(id, t.files), who: agentsOf([...done, added]), ticked: old.ticked, from: t.from, also: id, added, others: old.others, memory: old.memory ?? '', on: t.on, internet: !!old.internet })
 }
 
 // Installs what the finished versions were waiting for, then checks and compares them. Nothing is built again.
@@ -292,7 +301,7 @@ function compare(id) {
   if (t.chat !== view().chat || turnsOf(t.chat).at(-1).id !== id || t.used || !t.outcome.packages) throw new Problem('That isn’t possible for this request any more.', 409)
   const old = readJson(path.join(dirOf(id), 'turn.json'), {})
   save({ internet: { ...settings.internet, [t.project]: true } })
-  start({ request: t.request, asked: t.asked, notes: t.notes, project: t.project, files: sameAs(id, t.files), change: old.change, who: Object.keys(t.results), ticked: old.ticked, from: t.from, recheck: id, memory: old.memory ?? '', on: t.on, level: old.level ?? settings.level })
+  start({ request: t.request, asked: t.asked, notes: t.notes, project: t.project, files: sameAs(id, t.files), change: old.change, others: old.others, who: Object.keys(t.results), ticked: old.ticked, from: t.from, recheck: id, memory: old.memory ?? '', on: t.on, level: old.level ?? settings.level })
 }
 
 // Goes on with a build that was cut off: what was finished is kept, and the rest starts again from the same files.
@@ -303,7 +312,7 @@ function resume(id) {
   if (cut.question) return answer(id, '')
   if (cut.lost) throw new Problem('This builds on a change you’ve since undone. Add that one again first.', 409)
   const { job } = cut, begun = fs.existsSync(path.join(dirOf(id), 'begun.json'))
-  start({ request: job.request, asked: job.asked, notes: job.notes, project: job.project, files: sameAs(id, job.files), change: job.change, who: job.who, ticked: job.ticked, from: job.from, also: job.also, recheck: job.recheck, continues: job.continues, added: job.added, memory: job.memory, on: job.on, level: job.level,
+  start({ request: job.request, asked: job.asked, notes: job.notes, project: job.project, files: sameAs(id, job.files), change: job.change, others: job.others, who: job.who, ticked: job.ticked, from: job.from, also: job.also, recheck: job.recheck, continues: job.continues, added: job.added, memory: job.memory, on: job.on, level: job.level,
     internet: !!job.internet && allowed(job.project) !== false, resume: begun ? id : job.resume ?? null, done: begun ? cut.kept : [] })
 }
 
@@ -892,7 +901,7 @@ function state() {
   const paused = here ? null : pausedIn(view().chat, turns)
   const project = turns.at(-1)?.project ?? here?.project ?? paused?.job.project ?? view().project
   const startNew = !project && !!view().startNew
-  const common = { project, startNew, usage: usageNow(), internet: project ? allowed(project) : startNew ? view().startNew.internet ?? null : null, level: settings.level, who: nextAgents(turns, here ?? paused?.job), chat: view().chat, chats: listChats(runs), building: [...lives.values()].some((r) => r.child), heard: endings.length }
+  const common = { project, startNew, open: [...previews.values()].map((p) => `${p.run}/${p.name}`), usage: usageNow(), internet: project ? allowed(project) : startNew ? view().startNew.internet ?? null : null, level: settings.level, who: nextAgents(turns, here ?? paused?.job), chat: view().chat, chats: listChats(runs), building: [...lives.values()].some((r) => r.child), heard: endings.length }
   if (!turns.length && !here && !paused) {
     const last = applied().at(-1)
     return { ...common, chat: null, screen: 'home', recent: recent(runs), started: project ? hasWork(project) : false, last: last ? { id: last.id, request: last.request, name: last.used, project: path.basename(last.project) } : null }
@@ -979,7 +988,7 @@ async function openVersion(id, name) {
     while (previews.size >= MOST_OPEN) closePreview(previews.keys().next().value)
     const stop = new AbortController(), p = { run: id, name, project: t.project, internet, close: () => stop.abort() }
     previews.set(copy, p)
-    p.ready = openCopy(copy, { internet, block: server.address().port, signal: stop.signal })
+    p.ready = openCopy(copy, { internet, block: server.address().port, within: server.address().port, signal: stop.signal })
     const gone = () => { if (previews.get(copy) === p) closePreview(copy) }
     p.ready.then((r) => r.over?.then(gone), gone)
   }
@@ -1116,7 +1125,7 @@ async function readBody(req, limit) {
 
 const server = http.createServer((req, res) => tab.run(undefined, async () => {
   const send = (status, body, type = 'application/json', keep = 'no-store') => res.writeHead(status, { 'content-type': type, 'cache-control': keep, 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY',
-    'content-security-policy': "default-src 'self'; img-src 'self' blob:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com" }).end(type === 'application/json' ? JSON.stringify(body) : body)
+    'content-security-policy': "default-src 'self'; img-src 'self' blob:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-src http://127.0.0.1:*" }).end(type === 'application/json' ? JSON.stringify(body) : body)
   try {
     const port = server.address().port
     // Other websites open in your browser must not be able to read or press anything here.

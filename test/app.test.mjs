@@ -205,6 +205,135 @@ test('the changes page opens the unchanged lines between changes, a part at a ti
   } finally { await browser.close() }
 })
 
+test('a version may be shown inside Standout and nowhere else, whatever it says itself, and a sign-in still works there', async () => {
+  const t = await app(), s = await t.build('SERVER'), { copies } = JSON.parse(fs.readFileSync(path.join(t.root, 'runs', s.turns[0].id, 'result.json')))
+  fs.writeFileSync(path.join(copies.claude, 'server.js'), `require('http').createServer((q, r) => { r.writeHead(200, { 'content-type': 'text/html', 'x-frame-options': 'DENY', 'content-security-policy': "img-src 'self'; frame-ancestors 'none'", 'set-cookie': ['session=1; Path=/; HttpOnly; SameSite=Lax', 'theme=dark; Secure'] }); r.end('<h1>hi</h1>') }).listen(process.env.PORT)`)
+  await t.post('internet', { allow: true })
+  const { url } = await t.post('open', { name: 'claude' }), { port } = new URL(t.url)
+  const chrome = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 Chrome/150.0' } }), other = await fetch(url, { headers: { 'user-agent': 'Safari' } })
+  assert.equal(chrome.headers.get('x-frame-options'), null)
+  assert.equal(chrome.headers.get('content-security-policy'), `img-src 'self'; , frame-ancestors http://localhost:${port} http://127.0.0.1:${port}`)
+  assert.deepEqual(chrome.headers.getSetCookie(), ['session=1; Path=/; HttpOnly; SameSite=None; Secure; Partitioned', 'theme=dark; SameSite=None; Secure; Partitioned'])
+  assert.deepEqual(other.headers.getSetCookie(), ['session=1; Path=/; HttpOnly; SameSite=Lax', 'theme=dark; Secure'])
+  const page = await fetch(t.url)
+  assert.match(page.headers.get('content-security-policy'), /frame-src http:\/\/127\.0\.0\.1:\*/)
+  assert.equal(page.headers.get('x-frame-options'), 'DENY') // Standout itself is never shown inside another page
+})
+
+test('asking for something else starts from one version, and gives everyone the others to look at', async () => {
+  const t = await app(), s = await t.build('PAGE'), run = s.turns[0].id
+  assert.equal((await t.post('build', { request: 'LOOK codex’s heading with claude’s page', change: { run, name: 'claude', other: true } })).status, 200)
+  const after = await t.until((x) => !x.live), looked = fs.readFileSync(path.join(t.home, 'looked'), 'utf8')
+  assert.equal(after.turns.length, 2)
+  const seen = looked.trim().split('\n')
+  assert.ok(seen.length >= 3 && seen.every((line) => /\bcodex\b(,|$)/.test(line.replace(/^\w+/, ''))), looked) // both builders and the judges
+  const { copies } = JSON.parse(fs.readFileSync(path.join(t.root, 'runs', after.turns[1].id, 'result.json')))
+  for (const n of ['claude', 'codex']) assert.equal(fs.existsSync(path.join(copies[n], 'both-files')), false)
+  assert.ok((await t.get(`/api/code/${after.turns[1].id}/codex`)).every((f) => !f.path.startsWith('both-files')))
+})
+
+test('something you add that changes nothing in a version leaves that version as it was', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app()
+  fs.writeFileSync(path.join(t.project, 'page.txt'), Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n'))
+  const run = (await t.build('PAGE')).turns[0].id
+  await t.post('build', { request: 'LINE-3 PAUSE-claude', change: { run, name: 'claude' } })
+  await t.until((x) => x.live?.steps.codex === 'Looking at its own screenshots')
+  const { id } = (await t.get('/api/state')).live, saved = () => execFileSync('git', [`--git-dir=${path.join(t.root, 'runs', id, 'codex.git')}`, 'log', '--format=%s'], { encoding: 'utf8' }).includes('first version')
+  while (!saved()) await new Promise((r) => setTimeout(r, 20)) // its first draft, which it now goes over
+  await t.post('wait', { request: 'thanks' }); await t.post('sendnow')
+  const s = await t.until((x) => !x.live)
+  assert.deepEqual(['claude', 'codex'].map((n) => s.turns[1].versions[n].failed), [null, null])
+})
+
+test('naming another agent’s version gives everyone that version to look at, and nothing when none is named', async () => {
+  const t = await app(), log = path.join(t.home, 'looked')
+  fs.writeFileSync(path.join(t.project, 'page.txt'), Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n'))
+  const first = (await t.build('PAGE')).turns[0].id
+  const say = async (request) => {
+    fs.rmSync(log, { force: true })
+    const { turns } = await t.get('/api/state'), at = turns.at(-1)
+    assert.equal((await t.post('build', { request, ...(!at.used && { change: { run: at.id, name: 'claude' } }) })).status, 200) // as if you had picked it, in case of a close call
+    const s = await t.until((x) => !x.live), built = fs.readFileSync(log, 'utf8').trim().split('\n').filter((l) => l.includes(' built with '))
+    assert.ok(built.length >= 2, built)
+    return [s, [...new Set(built.map((l) => /with (.*?), \d+ attached/.exec(l)[1]))]]
+  }
+  assert.equal((await t.post('build', { request: 'LOOK LINE-1 make it blue', change: { run: first, name: 'claude' } })).status, 200)
+  await t.until((x) => !x.live)
+  assert.match(fs.readFileSync(log, 'utf8'), /built with none/)
+  await t.post('use', { name: 'claude' })
+  // both of codex's versions, as you may mean the older one, and none of claude's that the project already has
+  assert.deepEqual((await say('LOOK LINE-2 use code-x’s heading'))[1], ['codex,codex-2,codex-2-pictures,codex-pictures'])
+  assert.deepEqual((await say('LOOK LINE-3 make it green'))[1], ['none'])
+  const [s, seen] = await say('LOOK LINE-4 mix in the other version')
+  assert.match(seen[0], /^codex/)
+  const { copies } = JSON.parse(fs.readFileSync(path.join(t.root, 'runs', s.turns.at(-1).id, 'result.json')))
+  for (const n of ['claude', 'codex']) assert.equal(fs.existsSync(path.join(copies[n], 'both-files')), false)
+})
+
+test('clicking a version’s picture runs it in a preview, and what you typed there stays', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app()
+  await t.post('internet', { allow: false })
+  await t.build('PAGE')
+  const browser = await openBrowser({ internet: true }), on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (what) => { for (let i = 0; i < 100; i++) { if (await on(`return !!(${what})`)) return; await new Promise((r) => setTimeout(r, 100)) } throw new Error(what) }
+  const whose = () => on(`return document.querySelector('#try .whose b').textContent`), running = `document.querySelector('#try iframe') && !document.querySelector('#try .cover')`
+  try {
+    await browser.go(t.url)
+    await until(`document.querySelector('.option .try')`)
+    assert.equal(await on(`return [...document.querySelectorAll('main button')].some((b) => b.textContent === 'Open it')`), false)
+    await on(`document.querySelector('.option .try').click()`)
+    await until(running)
+    assert.equal(await whose(), 'Claude’s version')
+    await on(`document.querySelector('#try iframe').mark = 1; document.getElementById('try-right').click()`)
+    await until(`document.querySelectorAll('#try iframe').length === 2 && !document.querySelector('#try .cover')`)
+    assert.equal(await whose(), 'Codex’s version')
+    await on(`document.getElementById('try-left').click(); document.getElementById('try-phone').click()`)
+    await until(`document.querySelector('#try .app').getBoundingClientRect().width === 390`)
+    assert.equal(await on(`return document.querySelector('#try iframe:not(.away)').mark`), 1) // the same one, still running
+    await on(`document.getElementById('try-close').click()`)
+    assert.equal(await on(`return document.getElementById('try').open || document.activeElement.className !== 'try'`), false)
+    await on(`document.querySelector('.else').click()`)
+    assert.equal(await on(`return document.getElementById('ask').placeholder`), 'What would you like instead?')
+    await on(`document.querySelector('.option .try').click(); document.getElementById('try-add').click()`)
+    await until(`document.querySelector('.added .try')`)
+    assert.match(t.read('index.html'), /by claude/)
+  } finally { await browser.close() }
+})
+
+test('in the preview, a link to another website and an app that stops both offer a way back', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app()
+  await t.post('internet', { allow: true })
+  const s = await t.build('SERVER PAGE'), { copies } = JSON.parse(fs.readFileSync(path.join(t.root, 'runs', s.turns[0].id, 'result.json')))
+  fs.writeFileSync(path.join(copies.claude, 'server.js'), `require('http').createServer((q, r) => { if (q.url === '/order') process.exit(1); r.setHeader('content-type', 'text/html'); r.end('<style>body{margin:0}a{display:block;height:100px}</style><a href="https://example.com/">Elsewhere</a><a href="/order">Order</a>') }).listen(process.env.PORT)`)
+  const browser = await openBrowser({ internet: true }), on = async (code) => (await browser.send('Runtime.evaluate', { expression: `(() => { ${code} })()`, returnByValue: true })).result.value
+  const until = async (what) => { for (let i = 0; i < 100; i++) { if (await on(`return !!(${what})`)) return; await new Promise((r) => setTimeout(r, 100)) } throw new Error(what) }
+  const running = `document.querySelector('#try iframe') && !document.querySelector('#try .cover')`
+  const click = async (down, then) => { // inside the app, as you would. A click in its very first moment can get lost, so it tries again.
+    const { x, y } = await on(`const r = document.querySelector('#try iframe').getBoundingClientRect(); return { x: r.x + 20, y: r.y + ${down} }`)
+    for (let i = 0; i < 20; i++) {
+      for (const type of ['mousePressed', 'mouseReleased']) await browser.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
+      await new Promise((r) => setTimeout(r, 500))
+      if (await on(`return document.querySelector('#try .cover')?.textContent.includes('${then}')`)) return
+    }
+    throw new Error(then)
+  }
+  try {
+    await browser.go(t.url)
+    await until(`document.querySelector('.option .try')`)
+    const before = await on(`return history.length`)
+    for (let i = 0; i < 5; i++) await on(`document.querySelector('.option .try').click(); document.getElementById('try-close').click()`)
+    assert.equal(await on(`return history.length`), before + 1) // Back isn't filled with previews you closed
+    await on(`document.querySelector('.option .try').click()`)
+    await until(running)
+    await click(50, 'It leads to example.com')
+    await on(`document.getElementById('try-back').click()`)
+    await until(running) // the app itself is back
+    await click(150, 'This one stopped')
+    await on(`document.getElementById('try-again').click()`)
+    await until(running)
+  } finally { await browser.close() }
+})
+
 test('one judge writes the advice, without knowing whose version is whose', async () => {
   const t = await app(), advised = () => fs.readFileSync(path.join(t.home, 'advised'), 'utf8').trim().split('\n')
   let s = await t.build('COUNT')
@@ -1104,7 +1233,7 @@ test('a version with its own server opens in a spare copy, and says why when it 
   assert.equal((await t.post('internet', { allow: true })).state.internet, true)
   const again = await t.post('open', { name: 'claude' })
   assert.notEqual(again.url, a.url)
-  assert.equal((await fetch(again.url)).headers.get('content-security-policy'), null)
+  assert.match((await fetch(again.url)).headers.get('content-security-policy'), /^frame-ancestors [^;,]*$/) // nothing is blocked now, it only says who may show it
   await t.post('delete', { id: (await t.state()).chat })
   await assert.rejects(fetch(again.url))
   await t.build('SERVER CRASH')

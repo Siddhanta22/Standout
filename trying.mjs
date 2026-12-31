@@ -53,8 +53,11 @@ Reply with:
 - visible: true if the result can be seen or used on a web page, false if not (for example a library, a script, or a change nobody would see).
 - tries: 1 to 4 things a person would do in the browser to find out whether they got what they asked for. Empty if visible is false.
   - Only things the request itself asks for, the most important first. Don't add wishes of your own.
+  - Anything under <earlier_requests> is only there so you understand this request. Never check for something it says a version did, had or lacked.
+  - When the request points at another version, such as "use Codex's heading", you can't know what that looks like. Don't describe it or guess its words. Only check that the part is there and works.
   - Each is one short plain sentence saying what someone does or sees, such as "A customer orders a cake for pickup".
   - Don't guess at names of buttons or pages.
+  - Whoever tries it sees only the finished result, so never ask them to compare it with an earlier or another version.
   - Leave out anything that needs a real payment, a real email or a private key, and anything a person can't see, such as speed.
 ${testsRules}`
 

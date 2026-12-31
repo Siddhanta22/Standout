@@ -55,7 +55,7 @@ setInterval(() => document.querySelectorAll('.word').forEach((x) => {
 let state = null
 let draft = ''
 let attached = [] // files waiting to go with it: { name, src, data } new ones, or { name, src, run, file } from an earlier request
-let ui = { telling: null, panel: null, watch: [], open: [], picks: {}, waiting: false, code: null, warn: null, fitting: [], listOpen: false, listClosed: false, deleting: null, renaming: null, more: [], folded: [], search: '', found: null, cancelling: false, opening: [], adding: null, notes: {}, installing: null, using: null, stopping: false, busy: false, change: null } // what's open on this page
+let ui = { telling: null, panel: null, watch: [], open: [], picks: {}, waiting: false, code: null, warn: null, fitting: [], listOpen: false, listClosed: false, deleting: null, renaming: null, more: [], folded: [], search: '', found: null, cancelling: false, trying: null, other: null, adding: null, notes: {}, installing: null, using: null, stopping: false, busy: false, change: null } // what's open on this page
 
 // ---------- Small helpers ----------
 
@@ -142,6 +142,7 @@ function showAddress() {
   history[gone ? 'replaceState' : 'pushState'](null, '', address())
 }
 addEventListener('popstate', () => {
+  if (ui.trying) stopTrying()
   if (ui.code) { ui.code = null; draw() } // back from the changes to the conversation
   const at = inAddress()
   if (at && at !== (state.chat ?? 'new')) at === 'new' ? fresh() : reopen(at)
@@ -208,7 +209,7 @@ const checkUsage = () => { const at = acted; return post('usage', {}).then((r) =
 
 // ---------- What the buttons do ----------
 
-const reset = () => Object.assign(ui, { telling: null, panel: null, watch: [], open: [], waiting: false, code: null, warn: null, cancelling: false, using: null, change: null })
+const reset = () => Object.assign(ui, { telling: null, panel: null, watch: [], open: [], waiting: false, code: null, warn: null, cancelling: false, using: null, change: null, trying: null, other: null })
 const focusAsk = () => document.getElementById('ask')?.focus()
 // What couldn't be sent goes back into the box, or waits in the conversation it was for.
 function giveBack(chat, text, files) { if (state.chat === chat) write(text, files); else drafts[chat ?? 'new'] = [text, files] }
@@ -330,6 +331,11 @@ async function sendAnswer(skip) {
 // The version your next message goes on from, as the app needs it. Undefined when there is nothing to pick, and null when only you can say.
 const pickedOf = (t) => (state.choose?.names.includes(ui.picks[t.id]) ? ui.picks[t.id] : ['best', 'equal'].includes(t.outcome.kind) && state.choose?.names.includes(t.outcome.winner) ? t.outcome.winner : null)
 function goingOn() {
+  const t = state.turns?.at(-1)
+  if (ui.other && ui.other === t?.id && !ui.change) { // it starts from the one that stands out, and may look at the rest
+    const name = t.used ?? (state.choose?.run === t.id ? pickedOf(t) ?? state.choose.names[0] : null)
+    if (name) return { run: t.id, name, other: true }
+  }
   if (ui.change || !state.choose) return undefined
   const name = pickedOf(state.turns.find((t) => t.id === state.choose.run))
   return name && { run: state.choose.run, name }
@@ -441,7 +447,7 @@ async function use(run, name, force) {
   else if (r?.conflicts?.length) { r = await act('fit', { run, name }); ui.fitting = [] } // the project changed in the same place
   ui.using = null; ui.stopping = false; ui.adding = null; draw()
   if (!r || r.edited) return
-  ui.warn = null; ui.code = null; ui.open = ui.open.filter((x) => x !== `others-${run}`)
+  ui.warn = null; ui.code = null; ui.other = null; ui.open = ui.open.filter((x) => x !== `others-${run}`)
   if (state.turns.at(-1).id !== run && !ui.open.includes(run)) ui.open = [...ui.open, run]
   if (swap) say(`${NAMES[name]}’s version is in your project now.`)
   draw()
@@ -491,23 +497,39 @@ async function openFile(run, name) {
   try { await post('openfile', { run, name }) } catch (e) { ui.notes[key] = whatWent(e) }
   draw()
 }
-async function openPage(run, name) {
-  const key = `${run}/${name}`
-  if (ui.opening.includes(key)) return
-  const tab = window.open('', '_blank') // opened right away, or the browser blocks it
-  if (tab) { tab.document.title = 'Starting…'; tab.document.body.textContent = 'Starting…' }
-  ui.opening = [...ui.opening, key]; delete ui.notes[key]; draw()
-  try { // a version can take a minute to start, and nothing else has to wait for it
-    const r = await post('open', { run, name })
-    if (tab) { tab.opener = null; tab.location = r.url } else ui.notes[key] = 'Your browser blocked the new tab. Allow pop-ups for Standout, then open it again.'
-    if (r.keys) ui.notes[key] = 'Some parts may not work in the opened page, because your private keys were left out. They work once you use this version.'
-  } catch (e) { tab?.close(); ui.notes[key] = e.crash === undefined ? whatWent(e) : { crash: e.crash } }
-  ui.opening = ui.opening.filter((x) => x !== key); draw()
+// Runs a version right here, so you can click around in it before you choose.
+const tried = (run) => state.turns?.find((t) => t.id === run) ?? (state.live?.id === run ? { ...state.live, live: true } : null)
+const canTry = (t, n) => { const v = t.versions?.[n]; return !!v?.changed && !v.failed && v.page && !v.packages }
+function tryIt(run, name) {
+  if (!ui.trying && !history.state?.trying) history.pushState({ trying: true }, '', address()) // so Back closes it, and closing it yourself leaves only one step behind
+  ui.trying = { size: ui.trying?.size ?? 'desktop', is: ui.trying?.run === run ? ui.trying.is : {}, run, name }
+  draw(); startIt()
+}
+async function startIt(again) {
+  const { run, name, is } = ui.trying, crash = tried(run)?.versions[name].crash
+  if (is[name] && !again) return
+  const now = (x) => { is[name] = x; draw() }
+  if (crash !== undefined) return now({ crash }) // already known not to open
+  now({ starting: true })
+  try { // it can take a minute to start, and you can look at another one meanwhile
+    const { url, keys } = await post('open', { run, name })
+    acted++; delete state.live?.closed?.[name]; state.open.push(`${run}/${name}`)
+    now({ url, keys })
+  } catch (e) {
+    if (e.crash !== undefined) ui.notes[`${run}/${name}`] = { crash: e.crash }
+    now(e.crash === undefined ? { problem: whatWent(e) } : { crash: e.crash })
+  }
+}
+function stopTrying() {
+  if (!ui.trying) return
+  const { run, name } = ui.trying
+  ui.trying = null; draw()
+  document.getElementById(`try-${run}/${name}`)?.focus({ preventScroll: true })
 }
 // Fills the box with what went wrong. Only the agent that made this version gets it, so nothing is compared again.
 function askFix(run, name, crash) {
   const text = `This version doesn’t start. Please fix it.${crash ? `\n\nThe error was: ${crash}` : ''}`
-  ui.change = { run, name, fix: true }
+  ui.change = { run, name, fix: true }; ui.other = null
   write(draft.trim() && !draft.startsWith(text) ? `${text}\n\n${draft}` : text)
 }
 async function signIn(name) { if (await act('signin', { name })) say(`Sign in to ${NAMES[name]} in the terminal, then come back and try again.`) }
@@ -546,10 +568,16 @@ async function showMore({ from, to, at, up }) {
 
 // Everything below shows one turn, `t`: a request and what came of it.
 
-function openButton(t, name, kind = '') {
-  const key = `${t.id}/${name}`, starting = ui.opening.includes(key), { file } = t.versions[name]
-  if (file) return h(`button${kind && `.${kind}`}`, { type: 'button', id: `open-${key}`, onclick: () => openFile(t.id, name) }, file.more ? 'Show the files' : 'Open it')
-  return t.versions[name].page && !t.versions[name].packages && h(`button${kind && `.${kind}`}`, { type: 'button', id: `open-${key}`, disabled: starting, onclick: () => openPage(t.id, name) }, starting ? 'Starting…' : 'Open it')
+// Its picture opens it. Without one there's a button, and so there is for a file, which opens in its own app.
+function openButton(t, name, kind = '', pictured = !!t.versions[name].shot) {
+  const id = `open-${t.id}/${name}`, { file } = t.versions[name], as = `button${kind && `.${kind}`}`
+  if (file) return h(as, { type: 'button', id, onclick: () => openFile(t.id, name) }, file.more ? 'Show the files' : 'Open it')
+  return canTry(t, name) && !pictured && h(as, { type: 'button', id, onclick: () => tryIt(t.id, name) }, 'Open it')
+}
+function shotOf(t, name, first = '') {
+  const v = t.versions[name], img = (alt) => h('img.shot', { src: v.shot + first, alt })
+  if (!v.file && !canTry(t, name)) return img(`Screenshot of ${NAMES[name]}’s version`)
+  return h('button.try', { type: 'button', id: `try-${t.id}/${name}`, 'aria-label': `Open ${NAMES[name]}’s version`, onclick: () => (v.file ? openFile : tryIt)(t.id, name) }, img(''))
 }
 const canFix = (t) => state.turns?.at(-1)?.id === t?.id && !t?.lost && !state.live
 // It was done when you added something, and didn't manage that part.
@@ -591,21 +619,77 @@ function earlier(t, one) {
     open && h('ol', { 'aria-label': 'Your earlier changes' }, all.map(({ run, name }) => h('li', {}, link(run, what(run)), name && h('span.by', {}, face(name), NAMES[name])))))
 }
 
-function versionButtons(t, name) {
+function versionButtons(t, name, pictured) {
   const v = t.versions[name]
   if (t.live && ui.using === name) return confirmUse(name)
   const broken = v.crash !== undefined && canFix(t) // already known not to open, so fixing it comes first
   return h('.stack', {}, h('.row', {},
     broken && h('button.main', { type: 'button', id: `fix-${t.id}/${name}`, onclick: () => askFix(t.id, name, v.crash) }, 'Ask for a fix'),
     v.changed && addable(t) && addButton(t, name, !t.live && !broken && !t.outcome.broken),
-    !broken && openButton(t, name, t.live ? 'link' : ''),
+    !broken && openButton(t, name, t.live ? 'link' : '', pictured),
     v.changed && button('See what changed', () => showCode(t.id, name), 'link')), v.changed && earlier(t, true), t.closed?.[name] && h('p.small', {}, 'It was closed so another version could be checked. You can open it again.'), withoutIt(v), noteFor(`${t.id}/${name}`, t, name))
 }
 
 function picture(t, name, first = '') {
   const v = t.versions[name], mat = (x) => h('.mat', {}, x)
-  if (v.shot) return mat(h('img.shot', { src: v.shot + first, alt: `Screenshot of ${NAMES[name]}’s version` }))
+  if (v.shot) return mat(shotOf(t, name, first))
   return mat(h('p.noshot', {}, v.changed ? `${v.files} ${v.files === 1 ? 'file' : 'files'} changed` : 'No changes needed'))
+}
+
+// The large preview. What runs in it stays put while everything around it is redrawn, so you never lose what you typed there.
+const tryBox = h('dialog', { id: 'try', 'aria-label': 'Try a version' }), running = h('.running')
+document.body.append(tryBox)
+tryBox.addEventListener('cancel', (e) => { e.preventDefault(); stopTrying() })
+tryBox.addEventListener('keydown', (e) => { const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (way && ui.trying) { e.preventDefault(); tryNext(way) } })
+// Only versions run in here. The browser stops a link to anywhere else and says where it led.
+document.addEventListener('securitypolicyviolation', (e) => {
+  const it = e.effectiveDirective === 'frame-src' && ui.trying?.is[ui.trying.name]
+  if (it?.url) { it.left = URL.canParse(e.blockedURI) ? new URL(e.blockedURI).host : 'another website'; draw() }
+})
+const toTry = (t) => toChoose(t).filter((n) => canTry(t, n))
+function tryNext(way) {
+  const { run, name } = ui.trying, names = toTry(tried(run))
+  if (names.length > 1) tryIt(run, names.at((names.indexOf(name) + way) % names.length))
+}
+function drawTry() {
+  const t = ui.trying && tried(ui.trying.run)
+  if (!t || !canTry(t, ui.trying.name)) { ui.trying = null; if (tryBox.open) tryBox.close(); running.replaceChildren(); return tryBox.replaceChildren() }
+  const { run, name, size, is } = ui.trying, v = t.versions[name], o = t.outcome ?? {}, many = toTry(t).length > 1
+  for (const n in is) {
+    if (!is[n].url) continue
+    if (t.live && t.closed?.[n]) is[n] = { problem: 'It was closed so another version could be checked.' }
+    else if (!state.open.includes(`${run}/${n}`)) is[n] = { title: 'This one stopped', problem: 'It isn’t running anymore. You can start it again.' }
+  }
+  const it = is[name] ?? {}, key = `${run}/${name}`, then = (act) => () => { stopTrying(); act() }
+  for (const x of [...running.children]) if (is[x.dataset.name]?.url !== x.src) x.remove()
+  for (const n in is) {
+    if (!is[n].url || [...running.children].some((x) => x.dataset.name === n)) continue
+    const at = is[n], show = () => { if (!at.shown) { at.shown = true; draw() } }
+    running.append(h('iframe', { src: at.url, 'data-name': n, title: `${NAMES[n]}’s version`, sandbox: 'allow-scripts allow-same-origin allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox', allow: 'fullscreen; clipboard-write', onload: show }))
+    setTimeout(show, 3000) // a page may keep loading something small for a long time
+  }
+  for (const x of running.children) x.classList.toggle('away', x.dataset.name !== name)
+  const cover = (!it.shown || it.left) && h('.cover', {}, v.shot && h('img', { src: v.shot, alt: '' }), h('div', { role: 'status' }, it.left
+    ? h('.card.stack', {}, h('h2', {}, 'That link goes to another website'), h('p', {}, `It leads to ${it.left}. Links like this work when you open the app in a new tab.`), h('div', {}, h('button', { type: 'button', id: 'try-back', onclick: () => { delete it.left; draw(); history.back() } }, 'Back to the app')))
+    : it.crash !== undefined || it.problem
+    ? h('.card.stack', {}, h('h2', {}, it.title ?? (it.problem ? 'This one didn’t open' : 'This one needs a fix to open')), h('p', {}, it.problem ?? (v.shot ? `This is how it looked when ${NAMES[name]} finished.` : 'You can still see what changed.')),
+      it.problem ? h('div', {}, h('button', { type: 'button', id: 'try-again', onclick: () => startIt(true) }, it.title ? 'Start it again' : 'Try again')) : canFix(t) && h('div', {}, h('button.main', { type: 'button', id: 'try-fix', onclick: then(() => askFix(run, name, it.crash)) }, 'Ask for a fix')))
+    : h('span.starting', {}, face(name), 'Starting…')))
+  const add = name === t.used ? h('p.in', {}, svg(ICONS.tick, 16), 'In your project') : asking(t) ? h('button', { type: 'button', id: 'try-add', onclick: then(() => buildOn(run, name)) }, 'Build on this one') : addable(t) && h('button', { type: 'button', id: 'try-add', disabled: !!ui.adding, onclick: then(() => use(run, name)) }, 'Add to my project')
+  const arrow = (way, icon, label) => many && h(`button.round.${icon}`, { type: 'button', id: `try-${icon}`, 'aria-label': label, onclick: () => tryNext(way) }, svg(ICONS[icon], 22))
+  const app = tryBox.querySelector('.app') ?? h('.app', {}, running)
+  app.classList.toggle('phone', size === 'phone')
+  app.querySelector('.cover')?.remove()
+  if (cover) app.append(cover)
+  // `app` itself is never taken out, because what runs in it would start over.
+  for (const x of [...tryBox.children]) if (x !== app) x.remove()
+  if (!app.isConnected) tryBox.append(app)
+  const parts = [h('.whose', {}, face(name), h('b', {}, `${NAMES[name]}’s version`), bestTag(o, name) && !crashed(t, name) && h('span.tag', {}, bestTag(o, name))),
+    h('.size', { role: 'group', 'aria-label': 'Size' }, ['desktop', 'phone'].map((x) => h('button', { type: 'button', id: `try-${x}`, 'aria-pressed': String(size === x), onclick: () => { ui.trying.size = x; draw() } }, x === 'phone' ? 'Phone' : 'Desktop'))),
+    h(`.add-it${it.crash === undefined ? '' : '.quiet'}`, {}, add), h('button.icon', { type: 'button', id: 'try-close', 'aria-label': 'Close', onclick: stopTrying }, svg(ICONS.close, 22)), arrow(-1, 'left', 'Previous version')].filter(Boolean)
+  app.before(...parts)
+  app.after(...[arrow(1, 'right', 'Next version'), h('.foot', {}, it.keys && h('p.small', {}, 'Some parts may not work here, because your private keys were left out. They work once it’s in your project.'), it.url && h('a', { id: 'try-tab', href: it.url, target: '_blank', rel: 'noopener' }, 'Open in a new tab'))].filter(Boolean))
+  if (!tryBox.open) { tryBox.showModal(); document.getElementById('try-close').focus() }
 }
 
 function checks(t, name) {
@@ -720,22 +804,32 @@ function packageNames(names) {
 // "menu.docx and 6 more files"
 const fileName = (v) => v.file && h('p.small.soft.file', {}, `${v.file.name}${v.file.more ? ` and ${v.file.more} more ${v.file.more === 1 ? 'file' : 'files'}` : ''}`)
 
+// The ones you can choose from, starting with the one that stands out.
+const toChoose = ({ outcome: o = {}, versions: v }) => Object.keys(v).filter((n) => v[n].changed && !v[n].failed && !o.same?.[n]).toSorted((a, b) => (o.kind === 'best') * ((b === o.winner) - (a === o.winner)))
+// None of them is quite it, so you say what is, in the box you already have.
+const canAskElse = (t) => canFix(t) && !working() && !state.next && !t.outcome.packages && toChoose(t).length > 1
+function askElse(run) {
+  Object.assign(ui, { other: ui.other === run ? null : run, waiting: false, change: null }); draw()
+  if (ui.other) focusAsk()
+}
+
 // Every version side by side, each with one button that puts it in your project.
 // Without a picture of each, they are plain rows. When your message has to know which one it builds on, that's what the buttons say instead.
 function goOn(t) {
-  const { outcome: o, versions: v } = t, names = Object.keys(v).filter((n) => v[n].changed && !v[n].failed && !o.same?.[n]).toSorted((a, b) => (o.kind === 'best') * ((b === o.winner) - (a === o.winner)))
+  const { outcome: o, versions: v } = t, names = toChoose(t)
   const ask = asking(t), open = addable(t), pictures = names.every((n) => v[n].shot)
   const option = (n) => {
     const broken = v[n].crash !== undefined && canFix(t), top = o.kind === 'best' && n === o.winner && !o.broken && !crashed(t, n)
-    return h(`.option${n === (t.used ?? t.continued) ? '.on' : ''}`, {}, pictures && h('img.shot', { src: v[n].shot, alt: `Screenshot of ${NAMES[n]}’s version` }),
+    return h(`.option${n === (t.used ?? t.continued) ? '.on' : ''}`, {}, pictures && shotOf(t, n),
       h('.name', {}, face(n), `${NAMES[n]}’s`, bestTag(o, n) && !crashed(t, n) && h('span.tag', {}, bestTag(o, n))),
       h('.more', {}, matches(t, n), withoutIt(v[n]), fileName(v[n]), v[n].packages && h('p.small.soft', {}, 'Needs ', ...packageNames(v[n].packages)), !pictures && !o.advice && v[n].points.good[0] && h('p.small', {}, v[n].points.good[0]),
         broken && [h('p.small', {}, 'Needs a fix before it opens.'), !ask && h('div', {}, h('button', { type: 'button', id: `fix-${t.id}/${n}`, onclick: () => askFix(t.id, n, v[n].crash) }, 'Ask for a fix'))],
-        n !== t.used && [h('.links', {}, !broken && openButton(t, n, 'link'), button('See what changed', () => showCode(t.id, n), 'link')), noteFor(`${t.id}/${n}`, t, n)],
+        n !== t.used && [h('.links', {}, !broken && openButton(t, n, 'link', pictures), button('See what changed', () => showCode(t.id, n), 'link')), noteFor(`${t.id}/${n}`, t, n)],
         n === t.used ? h('p.in', {}, svg(ICONS.tick, 16), 'In your project') : ask ? h('button.take', { type: 'button', id: `on-${t.id}/${n}`, onclick: () => buildOn(t.id, n) }, 'Build on this one') : open && addButton(t, n, top && !o.packages)))
   }
   const legend = ask ? 'Which one should your message build on?' : open ? 'Which one do you want?' : 'The versions'
-  return names.length > 0 && h('fieldset.go', { id: `go-${t.id}` }, h(`legend${names.length > 1 ? '' : '.hidden'}`, {}, legend), !ask && !t.used && earlier(t, names.length === 1), h(`.options${pictures ? '' : '.rows'}`, {}, names.map(option)))
+  return names.length > 0 && h('fieldset.go', { id: `go-${t.id}` }, h(`legend${names.length > 1 ? '' : '.hidden'}`, {}, legend), !ask && !t.used && earlier(t, names.length === 1), h(`.options${pictures ? '' : '.rows'}`, {}, names.map(option)),
+    (ask || open) && canAskElse(t) && h('button.else', { type: 'button', id: `else-${t.id}`, 'aria-pressed': String(ui.other === t.id), onclick: () => askElse(t.id) }, svg(ICONS.pencil, 18), 'Something else…'))
 }
 
 function versionCard(t, name, text, ...content) {
@@ -748,7 +842,8 @@ function versionCard(t, name, text, ...content) {
 function readyNow(live) {
   const names = Object.keys(live.versions ?? {}).filter((n) => live.versions[n].changed), t = { ...live, live: true }
   if (!names.length) return null
-  const card = (n) => [names.every((x) => live.versions[x].shot) && picture(t, n, '?first'), h('.stack', {}, who(n, `${NAMES[n]}’s version is finished`), fileName(t.versions[n]), facts(t, n), versionButtons(t, n))]
+  const pictured = names.every((x) => live.versions[x].shot)
+  const card = (n) => [pictured && picture(t, n, '?first'), h('.stack', {}, who(n, `${NAMES[n]}’s version is finished`), fileName(t.versions[n]), facts(t, n), versionButtons(t, n, pictured))]
   if (names.length > 1) return h('.split.pair', {}, names.map((n) => h('.card.stack', {}, card(n))))
   return h(`.card${live.versions[names[0]].shot ? '.split' : '.stack'}`, {}, card(names[0]))
 }
@@ -767,7 +862,7 @@ function toggleList() {
 document.getElementById('shade').addEventListener('click', toggleList)
 wide.addEventListener('change', () => { drawn = ''; draw() })
 addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || !state) return
+  if (e.key !== 'Escape' || !state || ui.trying) return
   if (ui.renaming) { const { id } = ui.renaming; ui.renaming = null; draw(); return document.getElementById(`rename-${id}`)?.focus() }
   if (ui.search && document.activeElement?.id === 'search') return look('')
   if (ui.panel) closePanel()
@@ -943,7 +1038,7 @@ function composer(first) {
   return h('form.card.stack.composer', { onsubmit: (e) => { e.preventDefault(); send() } },
     !first && h('label.hidden', { for: 'ask' }, state.paused?.question ? state.paused.question.question : 'What’s next?'),
     attachments(attached, (p) => h('button', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => write(draft, attached.filter((x) => x !== p)) }, svg(ICONS.cross, 14))),
-    h('textarea', { id: 'ask', placeholder: first ? (state.started ? 'Describe a change, or paste an error' : hint) : !state.paused?.question ? 'What’s next?' : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (working()) document.getElementById('send').hidden = !draft.trim() && !attached.length; if (first) readAlong(); if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
+    h('textarea', { id: 'ask', placeholder: first ? (state.started ? 'Describe a change, or paste an error' : hint) : !state.paused?.question ? (ui.other && ui.other === state.turns?.at(-1)?.id && !ui.change ? 'What would you like instead?' : 'What’s next?') : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (working()) document.getElementById('send').hidden = !draft.trim() && !attached.length; if (first) readAlong(); if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
       onpaste: (e) => { const files = [...e.clipboardData.files]; const text = e.clipboardData.getData('text/plain'); if (files.length && !text) { e.preventDefault(); addFiles(files) } else if (isLong(text) && attached.length < MOST) { e.preventDefault(); addFiles([new File([text], PASTED, { type: 'text/plain' })]) } }, // copied text can bring a picture of itself along
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!e.repeat) send() } } }),
     h('.tools', {},
@@ -1325,6 +1420,8 @@ const ICONS = {
   tick: '<path d="m5 12.5 4.6 4.6L19 7.5" stroke-width="3"/>',
   cross: '<path d="M6 6l12 12M18 6 6 18" stroke-width="3"/>',
   dash: '<path d="M6 12h12" stroke-width="3"/>',
+  left: '<path d="M14 7l-5 5 5 5"/>',
+  right: '<path d="M10 7l5 5-5 5"/>',
   up: '<path d="M7 14l5-5 5 5"/>',
   both: '<path d="M8 9l4-4 4 4M8 15l4 4 4-4"/>',
   down: '<path d="m7 10 5 5 5-5"/>',
@@ -1385,6 +1482,7 @@ function draw() {
   list.scrollTop = at
   document.getElementById('shade').hidden = list.hidden || wide.matches
   main.replaceChildren(...parts.filter((p) => typeof p !== 'function'))
+  drawTry()
   parts.filter((p) => typeof p === 'function').forEach((after) => after())
   document.body.className = `on-${name}${listShown() ? ' with-list' : ''}`
   if (state.chat !== lastChat) { showAddress(); lastChat = state.chat; lastTurn = null } // another conversation: show its newest message
@@ -1425,6 +1523,6 @@ async function update() {
 }
 async function refresh() {
   try { await update() } catch { if (state) say('The app isn’t running. Start it again in the terminal.') }
-  setTimeout(refresh, state?.live || state?.building || state?.fit?.names || state?.chats.some((x) => x.building) ? 1000 : 4000)
+  setTimeout(refresh, ui.trying || state?.live || state?.building || state?.fit?.names || state?.chats.some((x) => x.building) ? 1000 : 4000)
 }
 refresh().then(checkUsage)
