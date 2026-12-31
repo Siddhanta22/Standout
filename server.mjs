@@ -443,13 +443,14 @@ function clashesOf(a, b) {
   return found
 }
 function lookAround() {
-  const all = [...lives.values()].filter(canHear)
+  if ([...meetings.values()].some((m) => m.state === 'looking')) return // one at a time, because every look costs you some usage
+  const all = [...lives.values()].filter(canHear).sort((a, b) => (b.chat === settings.chat) - (a.chat === settings.chat)) // what you're looking at comes first
   for (const [i, a] of all.entries()) for (const b of all.slice(i + 1)) {
     if (a.project !== b.project) continue // other projects never hear of each other
-    const key = `${a.id}|${b.id}`, m = meetings.get(key)
+    const key = [a.id, b.id].sort().join('|'), m = meetings.get(key)
     if (m && !(m.state === 'later' && Date.now() - m.at > 10 * LOOK)) continue
     const files = clashesOf(a, b)
-    if (files.length) draftFor(key, a, b, files, (m?.looks ?? 0) + 1)
+    if (files.length) return draftFor(key, a, b, files, (m?.looks ?? 0) + 1)
   }
 }
 setInterval(() => { try { if (lives.size > 1) lookAround(); else fine.clear() } catch (e) { console.error(e.message) } }, LOOK).unref()

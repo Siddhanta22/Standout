@@ -735,6 +735,24 @@ test('a message goes when the other is done, and the other hears it when this on
   done.go(); stopped.go()
 })
 
+test('with many conversations on the same part, the messages are written one at a time, for the one you’re looking at first', async () => {
+  const t = await beside('SLOWTELL'), start = async (request) => { await t.post('fresh', { folder: t.project }); return (await t.post('build', { request })).state.chat }
+  await t.until(() => t.asked() === 1)
+  await start('The sign LINE-5 SHOWS SLOWTELL')
+  const here = await start('The menu LINE-5 SHOWS SLOWTELL')
+  await t.until((x) => x.live.steps.claude === 'Building')
+  await new Promise((r) => setTimeout(r, 1500))
+  assert.equal(t.asked(), 1)
+  fs.writeFileSync(path.join(t.home, 'tell'), '')
+  const s = await t.until((x) => x.live.beside.length === 3)
+  assert.equal(s.chat, here)
+  assert.ok(t.asked() <= 5) // the first one, its own three, and maybe the next
+  await t.until(() => t.asked() === 6)
+  await new Promise((r) => setTimeout(r, 600))
+  assert.equal(t.asked(), 6) // every pair once, whichever one you look at
+  t.go()
+})
+
 test('both changed the same part: one agent fits them together, and only then it goes in', async () => {
   const t = await clash('FITWAITS')
   await t.post('fit', { run: t.run, name: 'claude' })

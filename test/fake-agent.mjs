@@ -34,6 +34,7 @@ if (prompt === '/usage') {
   else console.log(JSON.stringify({ structured_output: answer }))
 } else if (prompt.includes('has two conversations going')) { // both are changing the same place
   fs.appendFileSync(`${process.env.HOME}/tell-prompts`, prompt)
+  if (prompt.includes('SLOWTELL')) while (!fs.existsSync(`${process.env.HOME}/tell`)) await new Promise((r) => setTimeout(r, 50))
   const answer = { clash: !prompt.includes('NOCLASH'), what: 'the opening hours', to_first: 'The second one says 9 to 5.', to_second: 'The first one says 8 to 6.' }
   if (me === 'codex') fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer))
   else console.log(JSON.stringify({ structured_output: answer }))
