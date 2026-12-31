@@ -751,6 +751,18 @@ async function fit() {
   fs.writeFileSync(path.join(appRun, 'fitted.json'), JSON.stringify({ copy: home, by }))
 }
 
+// It went in next to other changes, so this shows them together. No agent is needed, and Standout only uses it once all of it is there.
+async function retake() {
+  const { of: runDir, name, project, version } = job, folder = workFolder(appRun), copy = path.join(folder, randomBytes(4).toString('hex')), kept = path.join(appRun, 'keeping')
+  process.on('exit', () => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 }))
+  copyProject(project, copy)
+  const own = path.join(version, 'node_modules')
+  if (fs.existsSync(own)) addMissing(own, path.join(copy, 'node_modules'))
+  copyFolder(copy, kept)
+  await pictures(copy, path.join(appRun, 'screens'), name, readJson(runDir, 'result.json').results[name].demo, name)
+  fs.renameSync(kept, path.join(appRun, 'copy'))
+}
+
 // What only goes wrong with both changes in. What already went wrong with just one of them doesn't count.
 async function worksTogether(agent, bins, copy, { runDir, project, folder, old, crash }) {
   const changed = changedFiles(path.join(appRun, 'fit.git'), copy).map((f) => f.path)
@@ -1075,4 +1087,4 @@ async function preview(finished, copies) {
   }))
 }
 
-(job?.fit ? fit : job?.draft ? draft : main)().catch((e) => { console.error(e.message); process.exitCode = 1 }).finally(() => process.exit()) // also ends checks nobody needs any more
+(job?.fit ? fit : job?.retake ? retake : job?.draft ? draft : main)().catch((e) => { console.error(e.message); process.exitCode = 1 }).finally(() => process.exit()) // also ends checks nobody needs any more

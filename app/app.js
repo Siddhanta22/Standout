@@ -55,7 +55,7 @@ setInterval(() => document.querySelectorAll('.word').forEach((x) => {
 let state = null
 let draft = ''
 let attached = [] // files waiting to go with it: { name, src, data } new ones, or { name, src, run, file } from an earlier request
-let ui = { telling: null, panel: null, watch: [], open: [], picks: {}, waiting: false, code: null, warn: null, fitting: [], listOpen: false, listClosed: false, deleting: null, renaming: null, more: [], folded: [], search: '', found: null, cancelling: false, opening: [], notes: {}, installing: null, using: null, stopping: false, busy: false, change: null } // what's open on this page
+let ui = { telling: null, panel: null, watch: [], open: [], picks: {}, waiting: false, code: null, warn: null, fitting: [], listOpen: false, listClosed: false, deleting: null, renaming: null, more: [], folded: [], search: '', found: null, cancelling: false, opening: [], adding: null, notes: {}, installing: null, using: null, stopping: false, busy: false, change: null } // what's open on this page
 
 // ---------- Small helpers ----------
 
@@ -328,26 +328,25 @@ async function sendAnswer(skip) {
   if (await act('answer', { run: state.paused.id, text: skip ? '' : text, files: skip ? [] : toSend(files) })) { pressedAt = Date.now(); reset(); write(draft) } else giveBack(chat, text, files)
 }
 // The version your next message goes on from, as the app needs it. Undefined when there is nothing to pick, and null when only you can say.
-const pickedOf = (t) => (state.choose?.names.includes(ui.picks[t.id]) ? ui.picks[t.id] : state.choose?.names.includes(t.undone) ? t.undone : ['best', 'equal'].includes(t.outcome.kind) && state.choose?.names.includes(t.outcome.winner) ? t.outcome.winner : null)
+const pickedOf = (t) => (state.choose?.names.includes(ui.picks[t.id]) ? ui.picks[t.id] : ['best', 'equal'].includes(t.outcome.kind) && state.choose?.names.includes(t.outcome.winner) ? t.outcome.winner : null)
 function goingOn() {
   if (ui.change || !state.choose) return undefined
   const name = pickedOf(state.turns.find((t) => t.id === state.choose.run))
   return name && { run: state.choose.run, name }
 }
-// Your message stays in the box, and goes out as soon as you pick.
-function askPick(waiting = true) {
+// Only you can say which version it builds on. Your message stays in the box, and goes out as soon as you do.
+const asking = (t) => state.choose?.run === t.id && !working() && (ui.waiting || !!state.next) && !goingOn()
+function askPick() {
   const { run } = state.choose
-  ui.waiting = waiting; ui.picking = run
+  ui.waiting = true
   if (state.turns.at(-1).id !== run && !ui.open.includes(run)) ui.open = [...ui.open, run]
   draw()
   document.getElementById(`go-${run}`)?.scrollIntoView({ block: 'center' })
-  document.querySelector(`#go-${CSS.escape(run)} input`)?.focus({ preventScroll: true })
+  document.querySelector(`#go-${CSS.escape(run)} .take`)?.focus({ preventScroll: true })
 }
-let arrows = false // looking through the versions with the arrow keys mustn't send anything yet
-function goOnWith(run, name) {
-  const first = goingOn() === null
+function buildOn(run, name) {
   ui.picks[run] = name
-  if (ui.waiting && !arrows) send(); else if (state.next && first && !arrows && !working()) sendNow(); else draw()
+  if (ui.waiting) send(); else sendNow()
 }
 async function again(request, who, change, files = []) { if (working()) return; if (!change && goingOn() === null) { write(request, files); return setTimeout(askPick) } askToNotify(); if (!askedInternet(() => again(request, who, change, files))) return; if (await act('build', { request, who, files: toSend(files), change: change ?? goingOn() })) { reset(); draw() } }
 async function keepGoing(run) { askToNotify(); if (await act('goon', { run })) { reset(); draw() } }
@@ -432,20 +431,24 @@ function askUse(name) {
   document.querySelector('.asking')?.scrollIntoView({ block: 'nearest' })
 }
 async function use(run, name, force) {
-  const early = state.live?.id === run
+  if (ui.adding) return
+  const early = state.live?.id === run, swap = state.turns?.find((t) => t.id === run)?.used
   if (early && !force && ui.using !== name && stillBuilding().length) return askUse(name)
   if (early) { ui.using = name; ui.stopping = true; ui.warn = null }
+  ui.adding = `${run}/${name}`; draw()
   let r = await act('use', { run, name, force })
-  if (r?.conflicts?.length) { r = await act('fit', { run, name }); ui.fitting = [] } // the project changed in the same place
-  ui.using = null; ui.stopping = false; draw()
-  if (!r) return
-  ui.warn = null; ui.code = null
-  if (ui.panel === 'changes') ui.panel = null
+  if (r?.edited) ui.warn = { files: r.conflicts, run, name }
+  else if (r?.conflicts?.length) { r = await act('fit', { run, name }); ui.fitting = [] } // the project changed in the same place
+  ui.using = null; ui.stopping = false; ui.adding = null; draw()
+  if (!r || r.edited) return
+  ui.warn = null; ui.code = null; ui.open = ui.open.filter((x) => x !== `others-${run}`)
   if (state.turns.at(-1).id !== run && !ui.open.includes(run)) ui.open = [...ui.open, run]
+  if (swap) say(`${NAMES[name]}’s version is in your project now.`)
   draw()
   document.getElementById(`t-${run}`)?.scrollIntoView({ block: 'start' })
 }
-const other = (x) => `“${x.length > 50 ? `${x.slice(0, 50).trim()}…` : x}”`
+const inShort = (x) => (x.length > 50 ? `${x.slice(0, 50).trim()}…` : x)
+const other = (x) => `“${inShort(x)}”`
 const others = (all) => (all.length ? new Intl.ListFormat('en').format(all.map(other)) : 'your own changes')
 // One question at a time. The last answer sets it going.
 async function chooseFit(which) {
@@ -474,13 +477,6 @@ function fitting(t) {
     n ? h('.lane', {}, h('span.who', {}, hopping(state.fit, n), NAMES[n]), h('p', { 'aria-live': 'polite' }, WORKS.includes(state.fit.steps[n]) ? busyWith(n) : state.fit.steps[n]), time(state.fit.started[n]),
       h('button.link', { type: 'button', id: `watch-${n}`, 'aria-expanded': String(watched), 'aria-label': `${watched ? 'Hide' : 'View'} what ${NAMES[n]} is doing`, onclick: () => { toggle('watch', n); follow() } }, watched ? 'Hide' : 'View')) : h('p', {}, 'Looking at what changed'),
     watched && feed(n), h('div', {}, h('button', { type: 'button', id: 'drop-fit', onclick: dropFit }, 'Stop')))
-}
-// Puts everything so far in your project.
-function addToProject() {
-  const { run, name } = state.notAdded.at(-1), pick = name ?? goingOn()?.name
-  if (pick) return use(run, pick)
-  askPick(false)
-  say('Pick the version you want to add first.')
 }
 async function undo(run, force) {
   const r = await act('undo', { run, force })
@@ -533,6 +529,19 @@ async function showCode(run, name, file) {
   } catch (e) { say(e.message) }
 }
 
+// Opens the unchanged lines behind a bar, next to the ones you see already. Long stretches come in steps.
+const STEP = 100
+async function showMore({ from, to, at, up }) {
+  const { run, name, file } = ui.code, first = up ? Math.max(from, to - STEP + 1) : from, last = up ? to : Math.min(to, from + STEP - 1)
+  try {
+    const more = await get(`/api/code/${run}/${name}?file=${encodeURIComponent(file)}&from=${first}&to=${last}`), { code } = ui
+    if (code?.run !== run || code.name !== name || code.file !== file || code.diff.lines.some(([, n]) => n === first)) return // moved on, or a double click
+    ui.code = { ...code, diff: { ...code.diff, lines: code.diff.lines.toSpliced(at, 0, ...more) } }
+    draw()
+    ;(document.getElementById(`gap-${up ? from : last + 1}`) ?? document.querySelector('.scroll'))?.focus({ preventScroll: true })
+  } catch (e) { say(e.message) }
+}
+
 // ---------- Parts ----------
 
 // Everything below shows one turn, `t`: a request and what came of it.
@@ -561,7 +570,25 @@ function confirmUse(name) {
   if (ui.stopping) return h('p', { role: 'status' }, 'Adding it to your project…')
   return h('.stack.asking', { role: 'group', 'aria-label': 'Add this version now?' }, h('p', {}, rest ? `${rest} ${are} still building. Add ${NAMES[name]}’s version to your project and stop ${rest}?` : `Add ${NAMES[name]}’s version to your project now?`),
     h('.row', {}, h('button.main', { type: 'button', id: 'use-now', onclick: () => use(state.live.id, name) }, rest ? `Add it and stop ${rest}` : 'Add it'),
-      button('Keep building', () => { ui.using = null; draw(); document.getElementById(`use-${name}`)?.focus() })))
+      button('Keep building', () => { ui.using = null; draw(); document.getElementById(`use-${state.live?.id}/${name}`)?.focus() })))
+}
+
+// The version that's in your project can still make room for another one of the same request.
+const swapping = (t) => t.used && t.canSwap && !working() && ui.open.includes(`others-${t.id}`)
+const addable = (t) => t.live || swapping(t) || (!state.live && !state.fit && state.notAdded?.at(-1)?.run === t.id)
+function addButton(t, name, main) {
+  const key = `${t.id}/${name}`
+  return h(`button.take${main ? '.main' : ''}`, { type: 'button', id: `use-${key}`, disabled: !!ui.adding, onclick: () => use(t.id, name) }, ui.adding === key ? 'Adding…' : 'Add to my project')
+}
+// What was built before and isn't in your project yet always comes along, because this version is built on it.
+function earlier(t, one) {
+  const all = t.live ? (state.live.added || state.live.recheck || state.live.continues ? [] : state.notAdded ?? []) : t.used ? [] : state.notAdded?.slice(0, -1) ?? []
+  if (!all.length || !addable(t)) return null
+  const key = `earlier-${t.id}`, open = ui.open.includes(key), what = (run) => state.turns.find((x) => x.id === run).request, also = `Adding ${one ? 'this' : 'one'} also adds your `
+  const link = (run, text) => h('button.link', { type: 'button', onclick: () => goTo(run) }, text)
+  if (all.length === 1) return h('p.small.earlier', {}, `${also}earlier change: `, link(all[0].run, inShort(what(all[0].run))))
+  return h('.earlier', {}, h('p.small', {}, also, h('button.link', { type: 'button', id: key, 'aria-expanded': String(open), onclick: () => toggle('open', key) }, `${all.length} earlier changes`)),
+    open && h('ol', { 'aria-label': 'Your earlier changes' }, all.map(({ run, name }) => h('li', {}, link(run, what(run)), name && h('span.by', {}, face(name), NAMES[name])))))
 }
 
 function versionButtons(t, name) {
@@ -570,9 +597,9 @@ function versionButtons(t, name) {
   const broken = v.crash !== undefined && canFix(t) // already known not to open, so fixing it comes first
   return h('.stack', {}, h('.row', {},
     broken && h('button.main', { type: 'button', id: `fix-${t.id}/${name}`, onclick: () => askFix(t.id, name, v.crash) }, 'Ask for a fix'),
-    t.live && v.changed && h('button', { type: 'button', id: `use-${name}`, onclick: () => use(t.id, name) }, 'Add to my project'),
+    v.changed && addable(t) && addButton(t, name, !t.live && !broken && !t.outcome.broken),
     !broken && openButton(t, name, t.live ? 'link' : ''),
-    v.changed && button('See what changed', () => showCode(t.id, name), 'link')), t.closed?.[name] && h('p.small', {}, 'It was closed so another version could be checked. You can open it again.'), withoutIt(v), noteFor(`${t.id}/${name}`, t, name))
+    v.changed && button('See what changed', () => showCode(t.id, name), 'link')), v.changed && earlier(t, true), t.closed?.[name] && h('p.small', {}, 'It was closed so another version could be checked. You can open it again.'), withoutIt(v), noteFor(`${t.id}/${name}`, t, name))
 }
 
 function picture(t, name, first = '') {
@@ -587,11 +614,22 @@ function checks(t, name) {
   return text
 }
 // What was tried in the browser. Opening is only worth a line when it didn't, or when nothing else was tried.
+function tries(t, name) {
+  const seen = t.versions[name].tried ?? [], all = !crashed(t, name) ? seen : [{ what: 'It opens', worked: 'no' }, ...seen.filter((x) => x.what !== 'It opens')]
+  return all.filter((x) => x.what !== 'It opens' || x.worked !== 'yes' || all.length === 1)
+}
 function checklist(t, name) {
-  const seen = t.versions[name].tried ?? [], all = !crashed(t, name) ? seen : [{ what: 'It opens', worked: 'no' }, ...seen.filter((x) => x.what !== 'It opens')], list = all.filter((x) => x.what !== 'It opens' || x.worked !== 'yes' || all.length === 1)
-  const marks = { yes: ['tick', 'Works'], no: ['cross', 'Doesn’t work'], unsure: ['dash', 'Not checked'] }
+  const list = tries(t, name), marks = { yes: ['tick', 'Works'], no: ['cross', 'Doesn’t work'], unsure: ['dash', 'Not checked'] }
   return list.length > 0 && h('ul.tried', {}, list.map((x) => h(`li.${x.worked}`, {}, h('span.mark', { role: 'img', 'aria-label': marks[x.worked][1] }, svg(ICONS[marks[x.worked][0]], 16)),
     h('span', {}, x.what === 'It opens' && x.worked === 'no' ? 'Needs a fix before it opens' : [x.what, x.worked !== 'yes' && h('span.soft', {}, ` ${marks[x.worked][1]}${x.saw ? `: ${x.saw}` : ''}`)]))))
+}
+// The same in one line, with the list behind it.
+function tested(t, name) {
+  const list = tries(t, name), many = (how) => list.filter((x) => x.worked === how).length, bad = many('no'), unsure = many('unsure'), done = list.length - unsure, more = checks(t, name)
+  if (!list.length) return more && h('p.small', {}, more)
+  const key = `tested-${t.id}/${name}`, open = ui.open.includes(key)
+  const text = [done > 0 && `${done} ${done === 1 ? 'thing' : 'things'} tested`, done > 0 && (bad ? `${bad} ${bad === 1 ? 'doesn’t' : 'don’t'} work` : done === 1 ? 'it works' : 'all work'), unsure > 0 && `${unsure} not checked`].filter(Boolean).join(', ')
+  return h('.tested', {}, h('button.link', { type: 'button', id: key, 'aria-expanded': String(open), onclick: () => toggle('open', key) }, text, svg(ICONS.down, 16)), open && h('.stack', {}, checklist(t, name), more && h('p.small', {}, more)))
 }
 // The advice as it was written. The first time a version is named, its character stands next to it. Only the few words that matter are bold.
 function advice(text) {
@@ -682,25 +720,22 @@ function packageNames(names) {
 // "menu.docx and 6 more files"
 const fileName = (v) => v.file && h('p.small.soft.file', {}, `${v.file.name}${v.file.more ? ` and ${v.file.more} more ${v.file.more === 1 ? 'file' : 'files'}` : ''}`)
 
-// Every version side by side. One of them is where your next message starts, and picking it changes nothing in your project.
-// Without a picture of each, they are plain rows.
+// Every version side by side, each with one button that puts it in your project.
+// Without a picture of each, they are plain rows. When your message has to know which one it builds on, that's what the buttons say instead.
 function goOn(t) {
   const { outcome: o, versions: v } = t, names = Object.keys(v).filter((n) => v[n].changed && !v[n].failed && !o.same?.[n]).toSorted((a, b) => (o.kind === 'best') * ((b === o.winner) - (a === o.winner)))
-  // Before they've been compared there is nothing to choose between, unless you want to go on anyway.
-  const open = state.choose?.run === t.id && !state.live && (!o.packages || ui.picking === t.id)
-  const picked = open ? pickedOf(t) : t.continued, pictures = names.every((n) => v[n].shot)
+  const ask = asking(t), open = addable(t), pictures = names.every((n) => v[n].shot)
   const option = (n) => {
-    const broken = v[n].crash !== undefined && canFix(t), id = `go-${t.id}-${n}`
-    return h(`.option${n === picked ? '.on' : ''}`, {},
-      h('label', { for: open ? id : null }, pictures && h('img.shot', { src: v[n].shot, alt: `Screenshot of ${NAMES[n]}’s version` }),
-        h('span.name', {}, open && h('input', { type: 'radio', name: `go-${t.id}`, id, checked: n === picked, onchange: () => goOnWith(t.id, n) }), face(n), `${NAMES[n]}’s`,
-          bestTag(o, n) && !crashed(t, n) && h('span.tag', {}, bestTag(o, n)))),
+    const broken = v[n].crash !== undefined && canFix(t), top = o.kind === 'best' && n === o.winner && !o.broken && !crashed(t, n)
+    return h(`.option${n === (t.used ?? t.continued) ? '.on' : ''}`, {}, pictures && h('img.shot', { src: v[n].shot, alt: `Screenshot of ${NAMES[n]}’s version` }),
+      h('.name', {}, face(n), `${NAMES[n]}’s`, bestTag(o, n) && !crashed(t, n) && h('span.tag', {}, bestTag(o, n))),
       h('.more', {}, matches(t, n), withoutIt(v[n]), fileName(v[n]), v[n].packages && h('p.small.soft', {}, 'Needs ', ...packageNames(v[n].packages)), !pictures && !o.advice && v[n].points.good[0] && h('p.small', {}, v[n].points.good[0]),
-        broken && [h('p.small', {}, 'Needs a fix before it opens.'), h('div', {}, h('button', { type: 'button', id: `fix-${t.id}/${n}`, onclick: () => askFix(t.id, n, v[n].crash) }, 'Ask for a fix'))],
-        h('.links', {}, !broken && openButton(t, n, 'link'), button('See what changed', () => showCode(t.id, n), 'link')), noteFor(`${t.id}/${n}`, t, n)))
+        broken && [h('p.small', {}, 'Needs a fix before it opens.'), !ask && h('div', {}, h('button', { type: 'button', id: `fix-${t.id}/${n}`, onclick: () => askFix(t.id, n, v[n].crash) }, 'Ask for a fix'))],
+        n !== t.used && [h('.links', {}, !broken && openButton(t, n, 'link'), button('See what changed', () => showCode(t.id, n), 'link')), noteFor(`${t.id}/${n}`, t, n)],
+        n === t.used ? h('p.in', {}, svg(ICONS.tick, 16), 'In your project') : ask ? h('button.take', { type: 'button', id: `on-${t.id}/${n}`, onclick: () => buildOn(t.id, n) }, 'Build on this one') : open && addButton(t, n, top && !o.packages)))
   }
-  return names.length > 0 && h('fieldset.go', { id: `go-${t.id}`, onpointerdown: () => { arrows = false }, onkeydown: (e) => { arrows = e.key.startsWith('Arrow'); if (e.key === 'Enter' && e.target.type === 'radio' && (ui.waiting || state.next) && goingOn() && !working()) { e.preventDefault(); ui.waiting ? send() : sendNow() } } },
-    h(`legend${names.length > 1 ? '' : '.hidden'}`, {}, open ? 'Go on with' : 'The versions'), h(`.options${pictures ? '' : '.rows'}`, {}, names.map(option)))
+  const legend = ask ? 'Which one should your message build on?' : open ? 'Which one do you want?' : 'The versions'
+  return names.length > 0 && h('fieldset.go', { id: `go-${t.id}` }, h(`legend${names.length > 1 ? '' : '.hidden'}`, {}, legend), !ask && !t.used && earlier(t, names.length === 1), h(`.options${pictures ? '' : '.rows'}`, {}, names.map(option)))
 }
 
 function versionCard(t, name, text, ...content) {
@@ -1085,15 +1120,20 @@ function reply(t, latest) {
   if (t.used) {
     // The newest notes that say how to get started, even if they came with an earlier change.
     const all = [...t.cameWith, { run: t.id, name: t.used }], start = all.map((x) => state.turns.find((y) => y.id === x.run).versions[x.name].start).findLast(Boolean)
-    return versionCard(t, t.used, all.length > 1 ? `${all.length === 2 ? 'Both' : `All ${all.length}`} changes are in your project` : 'It’s in your project',
+    const n = t.used, many = Object.keys(v).filter((x) => v[x].changed && !v[x].failed && !o.same?.[x]).length > 1, key = `others-${t.id}`
+    return h('.card.stack.added', {}, h('.top', {}, h('.stack', {},
+      h('.row', {}, who(n, `${NAMES[n]}’s version`), h('span.small.soft', {}, [modelName(v[n].model), took(v[n].minutes)].filter(Boolean).join(' · '))),
+      heading(all.length > 1 ? `${all.length === 2 ? 'Both' : `All ${all.length}`} changes are in your project` : 'It’s in your project'), matches(t, n), fileName(v[n]),
       t.fitted && h('p', {}, `It’s fitted together with ${others(t.fitted.with)}${t.fitted.asked ? ', the way you chose' : ', so you have both'}.`),
-      h('p', {}, t.canUndo ? 'Commit it yourself whenever you’re ready. Undo puts every file back the way it was.' : 'Newer changes were added after this one. To go back, undo those first.'),
+      h('p', {}, `${t.changed} ${t.changed === 1 ? 'file' : 'files'} changed in `, h('b', {}, projectName()), `. ${t.canUndo ? `Undo puts ${t.changed === 1 ? 'it back the way it was' : 'them back the way they were'}.` : 'Newer changes were added after this one. To go back, undo those first.'}`),
+      h('.row', {}, t.canUndo && button('Undo', () => undo(t.id)), openButton(t, n), button('See what changed', () => showCode(t.id, n), 'link')), noteFor(`${t.id}/${n}`, t, n)), v[n].shot && picture(t, n)),
       start && getStarted(start),
       t.skipped.length > 0 && h('p.small', {}, `Left out for safety: ${t.skipped.join(', ')}. Private settings and linked files are never copied in.`),
       (t.needs?.length > 0 || ui.installing === t.id || ui.notes[t.id]) && h('.stack.packages', {},
         h('p', {}, t.needs.length ? ['Your project needs ', h('b', {}, `${t.needs.length} new ${t.needs.length === 1 ? 'package' : 'packages'}`), `: ${t.needs.slice(0, 6).join(', ')}${t.needs.length > 6 ? ` and ${t.needs.length - 6} more` : ''}`] : 'Your packages are up to date.'),
         t.needs.length > 0 && h('div', {}, h('button', { type: 'button', id: `install-${t.id}`, disabled: !!ui.installing, onclick: () => installPackages(t.id) }, ui.installing === t.id ? 'Installing…' : t.needs.length === 1 ? 'Install it' : 'Install them')), noteFor(t.id)),
-      h('.row', {}, t.canUndo && button('Undo', () => undo(t.id)), openButton(t, t.used), button('See what changed', () => showCode(t.id, t.used), 'link')), noteFor(`${t.id}/${t.used}`, t, t.used))
+      many && t.canSwap && !working() && h('p.small.others', {}, 'Changed your mind? ', h('button.link', { type: 'button', id: key, 'aria-expanded': String(!!swapping(t)), onclick: () => { toggle('open', key); document.getElementById(`go-${t.id}`)?.scrollIntoView({ block: 'center' }) } }, swapping(t) ? 'Hide the other versions' : 'See the other versions')),
+      many && swapping(t) && goOn(t))
   }
   if (state.fit?.run === t.id) return fitting(t)
   if (o.out) return ranOut(t, latest, gone)
@@ -1126,17 +1166,17 @@ function reply(t, latest) {
     near: () => {
       const shown = Object.keys(o.for), all = (among) => shown.every(among), they = shown.length > 2 ? 'They all' : 'Both', failing = (x) => o.failing?.includes(x) || crashed(t, x)
       const text = all(failing) ? `${they} need more work` : 'A close call'
-      return results(verdict(text, ending(t, 'tired', shown[0], shown.slice(1))), o.advice ? advice(o.advice) : [h('p', {}, 'Each has something going for it. Go on with the one that suits you.'),
+      return results(verdict(text, ending(t, 'tired', shown[0], shown.slice(1))), o.advice ? advice(o.advice) : [h('p', {}, 'Each has something going for it. Add the one that suits you.'),
         shown.map((n) => h('.stack', {}, who(n, `${NAMES[n]}’s version`), reasons(o.for[n].reasons.slice(0, 2)), o.for[n].concern && h('p.small.soft', {}, `Watch out: ${o.for[n].concern}`)))])
     },
     // Nothing to choose between, so one is picked already.
     equal: () => {
       const n = o.winner, all = (some) => o.among.every((x) => some?.includes(x)), many = o.among.length > 2
       const text = crashed(t, n) ? `${NAMES[n]}’s version needs a fix` : all(o.working) ? `${many ? 'They all' : 'Both'} work equally well` : all(o.failing) ? `${many ? 'They all' : 'Both'} need more work` : `${many ? 'They are all' : 'Both are'} about the same`
-      return results(verdict(text, ending(t, 'calm', o.among[0], o.among.slice(1))), h('p', {}, o.broken || crashed(t, n) ? 'Something you asked for doesn’t work yet. Say what to fix below, and pick the version to go on with.' : 'We found no real difference, so you don’t need to compare them.'), wrong())
+      return results(verdict(text, ending(t, 'calm', o.among[0], o.among.slice(1))), h('p', {}, o.broken || crashed(t, n) ? 'Something you asked for doesn’t work yet. Say what to fix below, and it carries on from here.' : 'We found no real difference, so you don’t need to compare them.'), wrong())
     },
     unjudged: () => results(heading(o.unopened ? 'Almost there' : 'Choose the one you like'),
-      h('p', {}, o.unopened ? `${finished.length > 2 ? 'All' : 'Both'} versions are built, but each needs a fix before it opens. Pick the one you want to continue with.` : o.unread ? `We couldn’t look inside ${o.unread.length > 1 ? 'these files' : o.unread[0].split('/').at(-1)}, so we can’t say which version is better. Open ${finished.length > 2 ? 'each of them' : 'both'} and go on with the one you like.` : `${o.skipped ? '' : 'We couldn’t pick one this time. '}Have a look at each and go on with the one you like.`)),
+      h('p', {}, o.unopened ? `${finished.length > 2 ? 'All' : 'Both'} versions are built, but each needs a fix before it opens. Ask for a fix on the one you like.` : o.unread ? `We couldn’t look inside ${o.unread.length > 1 ? 'these files' : o.unread[0].split('/').at(-1)}, so we can’t say which version is better. Open ${finished.length > 2 ? 'each of them' : 'both'} and add the one you like.` : `${o.skipped ? '' : 'We couldn’t pick one this time. '}Have a look at each and add the one you like.`)),
     only: () => {
       const n = o.winner, others = names.filter((x) => x !== n)
       const who = others.map((x) => gone(x, others.length === 1 ? ', so there was nothing to compare' : ''))
@@ -1173,7 +1213,9 @@ function interrupted(p) {
 function folded(t) {
   const text = t.used ? `${NAMES[t.used]}’s version is in your project` : t.compared ? `Compared with ${NAMES[t.compared]}’s version below` : t.continued ? `Went on from ${NAMES[t.continued]}’s version` : t.undone ? 'You took this one out again' : OUTCOMES[t.outcome.kind](t.outcome)
   const n = t.used ?? t.continued ?? (t.outcome.kind === 'equal' ? null : t.outcome.winner)
-  return h('.card.row.between.folded', {}, n ? who(n, text) : h('span.small', {}, h('b', {}, text)))
+  // A question or a failed try came after it, so this is still the one to add.
+  const last = state.notAdded?.at(-1), add = last?.run === t.id && addable(t) && (last.name ?? (t.outcome.kind === 'best' ? t.outcome.winner : null))
+  return h('.card.row.between.folded', {}, n ? who(n, text) : h('span.small', {}, h('b', {}, text)), add && addButton(t, add))
 }
 
 function turn(t, latest) {
@@ -1187,21 +1229,12 @@ function turn(t, latest) {
 // What happens to your next message, when it isn't the usual.
 function startsFrom() {
   if (ui.change) return h('p.small.soft', {}, `${NAMES[ui.change.name]} will fix its own version.`)
-  if (ui.waiting) return h('p.small', { role: 'status' }, goingOn() ? 'Press Send when you’re ready.' : 'Pick the version to go on with, and your message goes out.')
+  if (ui.waiting) return h('.row.small', { role: 'status' }, goingOn() ? 'Press Send when you’re ready.' : 'Choose which version to build on, and your message goes out.', !goingOn() && button('Not now', () => { ui.waiting = false; draw(); focusAsk() }, 'link'))
   return null
 }
 
 // Whether a version is the one we recommended, or the one you went with.
 const bestTag = (o, n) => o.kind === 'best' && n === o.winner && (o.broken ? 'Closest' : o.judges === 1 ? 'Recommended' : 'Standout')
-const howPicked = (o, n) => bestTag(o, n) || (['best', 'near', 'unjudged'].includes(o.kind) ? 'Your choice' : null)
-
-// What you've made here that your project doesn't have yet. Once it's in, this goes away.
-function notAdded() {
-  const count = state.notAdded.length
-  return count > 0 && !state.live && !state.fit && h('.waiting', {}, h('span', {}, `${count} ${count === 1 ? 'change' : 'changes'} not in your project yet`),
-    count > 1 && h('button.link', { type: 'button', id: 'pick-changes', 'aria-expanded': String(ui.panel === 'changes'), onclick: () => { ui.panel = ui.panel === 'changes' ? null : 'changes'; draw() } }, ui.panel === 'changes' ? 'Hide them' : 'See them'),
-    h('button.add-all', { type: 'button', id: 'add-all', disabled: working(), onclick: addToProject }, 'Add to my project'))
-}
 function goTo(run) {
   ui.panel = null
   if (state.turns.at(-1).id !== run && !ui.open.includes(run)) ui.open = [...ui.open, run]
@@ -1228,33 +1261,47 @@ const screens = {
           h('.row', {}, button('Try again', () => again(inFull(live), undefined, live.change, sentWith(live)), 'main'), button('Edit the request', () => write(inFull(live), sentWith(live)))))),
       state.next && upNext(),
       h('.dock', {}, ui.cancelling && working() && confirmCancel(state.live), ui.panel && panels[ui.panel]?.(),
-        startsFrom(), notAdded(), composer(false)),
+        startsFrom(), composer(false)),
       ...parts.filter((p) => typeof p === 'function')]
   },
 
   warn() {
-    const { files, run } = ui.warn, one = files.length === 1
+    const { files, run, name } = ui.warn, one = files.length === 1
     return h('.card.stack.narrow', {}, title(one ? `${files[0]} has changed since` : `${files.length} of these files have changed since`),
       !one && h('ul', {}, files.slice(0, 8).map((f) => h('li', {}, f)), files.length > 8 && h('li', {}, `and ${files.length - 8} more`)),
-      h('p', {}, 'Undoing now would remove those newer changes. A copy of them is kept in the app’s runs folder.'),
-      h('.row', {}, button('Keep my changes', () => { ui.warn = null; draw() }, 'main'), button('Undo anyway', () => undo(run, true))))
+      h('p', {}, `${name ? `Putting ${NAMES[name]}’s version in its place` : 'Undoing now'} would remove those newer changes. A copy of them is kept in the app’s runs folder.`),
+      h('.row', {}, button('Keep my changes', () => { ui.warn = null; draw() }, 'main'), name ? button('Swap anyway', () => use(run, name, true)) : button('Undo anyway', () => undo(run, true))))
   },
 
   code() {
-    const { run, name, files, file, diff } = ui.code, t = state.turns.find((x) => x.id === run) ?? state.live, used = t.inProject === name, more = t.versions[name].points
+    // Where the numbers jump, there are lines nobody changed.
+    const codeLines = ({ lines, total, cut }) => {
+      const out = [], bar = (from, to, at, up, icon) => {
+        const all = to - from + 1
+        if (all > 0) out.push(h('button.more-lines', { type: 'button', id: `gap-${from}`, onclick: () => showMore({ from, to, at, up }) }, h('span', {}, svg(ICONS[icon], 16), all > STEP ? `Show ${STEP} more unchanged lines` : `Show ${all} unchanged ${all === 1 ? 'line' : 'lines'}`)))
+      }
+      let last = 0
+      lines.forEach(([sign, n, text], i) => {
+        if (sign === '@') return
+        if (n) { bar(last + 1, n - 1, i, !last, last ? 'both' : 'up'); last = n }
+        out.push(h(`div${sign === '+' ? '.add' : sign === '-' ? '.cut' : ''}`, {}, h('span.n', {}, String(n)), `${sign === '-' ? '−' : sign} ${text}`))
+      })
+      if (!cut) bar(last + 1, total, lines.length, false, 'down')
+      return out
+    }
+    const { run, name, files, file, diff } = ui.code, t = state.turns.find((x) => x.id === run) ?? state.live, used = t.inProject === name
     const sum = (k) => files.reduce((n, f) => n + (f[k] ?? 0), 0).toLocaleString('en-US')
     const count = (f) => h('span.count', {}, f.add === null ? '' : `+${f.add}`, f.cut ? h('i', {}, ` −${f.cut}`) : null)
     const versions = Object.keys(t.versions).filter((n) => t.versions[n].changed && !t.versions[n].failed)
     const at = files.find((f) => f.path === file), shown = at?.pictures > 0 && !diff?.lines.length
-    const body = shown ? h('.stack.seen', {}, Array.from({ length: at.pictures }, (_, i) => h('img', { src: `/api/made/${run}/${name}?file=${encodeURIComponent(file)}&n=${i}`, alt: `${file}${at.pictures > 1 ? `, part ${i + 1}` : ''}` }))) : h('div', {}, (diff?.lines ?? []).map(([sign, n, text], i) => (sign === '@' ? (i ? h('.gap') : null) : h(`div${sign === '+' ? '.add' : sign === '-' ? '.cut' : ''}`, {}, h('span.n', {}, String(n)), `${sign === '-' ? '−' : sign} ${text}`))))
+    const body = shown ? h('.stack.seen', {}, Array.from({ length: at.pictures }, (_, i) => h('img', { src: `/api/made/${run}/${name}?file=${encodeURIComponent(file)}&n=${i}`, alt: `${file}${at.pictures > 1 ? `, part ${i + 1}` : ''}` }))) : h('div', {}, diff && codeLines(diff))
     return [h('div', {}, button('Back', () => history.back(), 'link')),
-      h('.row.between', {}, h('div', {}, title(`What ${NAMES[name]} changed`), h('p.small.soft', {}, `${[modelName(t.versions[name].model), took(t.versions[name].minutes)].filter(Boolean).join(' · ')}. ${files.length} ${files.length === 1 ? 'file' : 'files'}${files.some((f) => f.add !== null) ? `, ${sum('add')} lines added, ${sum('cut')} removed` : ''}. ${used ? (t.used && t.cameWith?.length ? `${t.cameWith.length === 1 ? 'Both' : `All ${t.cameWith.length + 1}`} changes are in your project.` : 'This is in your project.') : 'This isn’t in your project.'}`)),
+      h('.row.between', {}, h('div', {}, title(`What ${NAMES[name]} changed`), h('p.small.soft', {}, `${[modelName(t.versions[name].model), took(t.versions[name].minutes)].filter(Boolean).join(' · ')}. ${files.length} ${files.length === 1 ? 'file' : 'files'}${files.some((f) => f.add !== null) ? `, ${sum('add')} lines added, ${sum('cut')} removed` : ''}. ${used ? (t.used && t.cameWith?.length ? `${t.cameWith.length === 1 ? 'Both' : `All ${t.cameWith.length + 1}`} changes are in your project.` : 'This is in your project.') : 'This isn’t in your project.'}`), tested(t, name)),
         versions.length === 2 && h('.switch', { role: 'group', 'aria-label': 'Whose code?' }, versions.map((n) => h('button', { type: 'button', 'aria-pressed': String(n === name), onclick: () => showCode(run, n) }, NAMES[n])))),
       t.versions[name].note && h('.card', {}, written(t.versions[name].note)),
-      (checklist(t, name) || checks(t, name) || more?.good.length > 0 || more?.watch.length > 0) && h('.card.stack', {}, h('h2', {}, 'More about this version'), more && reasons([...more.good, ...more.watch.map((x) => `Watch out: ${x}`)]), facts(t, name)),
       h('.card.code', {}, h('.files', { role: 'group', 'aria-label': 'Changed files' }, files.map((f) => h('button', { type: 'button', 'aria-pressed': String(f.path === file), onclick: () => showCode(run, name, f.path) }, f.path, count(f)))),
         h('.lines', {}, h('p.small', {}, h('b', {}, file ?? 'No files'), diff?.cut && h('span.soft', {}, ' First 3,000 lines. Open in VS Code to see the rest.')),
-          h('.scroll', { tabindex: '0', role: 'region', 'aria-label': 'Code' }, shown || diff?.lines.length ? body : h('p', {}, '   Nothing to show as text.')))),
+          h('.scroll', { tabindex: '0', role: 'region', 'aria-label': 'Code', 'data-of': `${run}/${name}/${file}` }, shown || diff?.lines.length ? body : h('p', {}, '   Nothing to show as text.')))),
       h('.row', {}, state.live?.id === run && button('Add to my project', () => use(run, name)), button('Open in VS Code', () => act('editor', { run, name })))]
   },
 }
@@ -1278,6 +1325,8 @@ const ICONS = {
   tick: '<path d="m5 12.5 4.6 4.6L19 7.5" stroke-width="3"/>',
   cross: '<path d="M6 6l12 12M18 6 6 18" stroke-width="3"/>',
   dash: '<path d="M6 12h12" stroke-width="3"/>',
+  up: '<path d="M7 14l5-5 5 5"/>',
+  both: '<path d="M8 9l4-4 4 4M8 15l4 4 4-4"/>',
   down: '<path d="m7 10 5 5 5-5"/>',
   mark: '<circle cx="12" cy="12" r="12" fill="#fff" stroke="none"/><path d="m7 12.5 3.4 3.4L17 9" stroke="#1b6b52" stroke-width="2.8"/>',
 }
@@ -1297,10 +1346,6 @@ function top() {
 
 
 const panels = {
-  changes: () => state.notAdded?.length > 1 && !state.live && h('.card.changes', {}, h('ol', { 'aria-label': 'Changes not in your project yet' }, state.notAdded.map(({ run, name }) => {
-    const t = state.turns.find((x) => x.id === run), n = name ?? goingOn()?.name, how = n && howPicked(t.outcome, n)
-    return h('li', {}, h('button.link', { type: 'button', onclick: () => goTo(run) }, t.request), n && h('span.by', {}, face(n), NAMES[n]), h(`span.how${n && bestTag(t.outcome, n) ? '.best' : ''}`, {}, n ? how : 'Not picked yet'))
-  }))),
   path: () => h('form.card.stack', { onsubmit: async (e) => { // only when the system has no folder window
     e.preventDefault()
     const r = await act('project', { folder: document.getElementById('folder').value })
@@ -1327,7 +1372,7 @@ function draw() {
   if (now === drawn) return
   drawn = now
   const main = document.getElementById('main')
-  const active = document.activeElement, scroll = document.querySelector('.files')?.scrollTop
+  const active = document.activeElement, scroll = document.querySelector('.files')?.scrollTop, box = document.querySelector('.scroll'), code = box && [box.dataset.of, box.scrollTop, box.scrollLeft]
   const feeds = [...document.querySelectorAll('.feed')].map((x) => [x.id, x.scrollTop, x.scrollHeight - x.scrollTop - x.clientHeight < 40])
   const key = active?.id || active?.textContent, cursor = active?.selectionStart, typed = document.getElementById('folder')?.value
   if (lastScreen === 'chat' && name !== 'chat') chatScroll = scrollY
@@ -1346,6 +1391,8 @@ function draw() {
   for (const [id, top, atEnd] of feeds) { const x = document.getElementById(id); if (x) { x.dataset.shown = '1'; x.scrollTop = atEnd ? x.scrollHeight : top } }
   if (typed && document.getElementById('folder')) document.getElementById('folder').value = typed
   if (scroll) document.querySelector('.files')?.scrollTo(0, scroll)
+  const codeBox = document.querySelector('.scroll')
+  if (code && codeBox?.dataset.of === code[0]) codeBox.scrollTo(code[2], code[1]) // the same file, so you stay where you were
   const newest = state.live ? 'live' : state.paused ? 'paused' : state.turns?.at(-1)?.id
   document.title = state.paused?.question ? 'One question · Standout' : working() ? `${state.live.asks ? 'Thinking' : 'Building'}… · Standout` : !state.paused && state.turns?.length && !state.turns.at(-1).used ? 'Result ready · Standout' : 'Standout'
   if (name !== lastScreen && lastScreen) {

@@ -63,15 +63,22 @@ const MAX_LINES = 3000
 export function fileDiff(gitDir, copy, file) {
   const text = diff(gitDir, copy, '-U3', 'start', '--', `:(literal)${file}`)
   const start = text.indexOf('\n@@')
-  if (start < 0) return { lines: [], cut: false }
+  if (start < 0) return { lines: [], cut: false, total: 0 }
   let n = 0
   const all = text.slice(start + 1).replace(/\n$/, '').split('\n').filter((l) => l[0] !== '\\')
   const lines = all.slice(0, MAX_LINES).map((l) => {
     if (l[0] === '@') { n = +/\+(\d+)/.exec(l)[1]; return ['@', '', ''] }
     return [l[0], l[0] === '-' ? '' : n++, l.slice(1)]
   })
-  return { lines, cut: all.length > MAX_LINES }
+  return { lines, cut: all.length > MAX_LINES, total: linesOf(copy, file).length }
 }
+// A file as the version has it, also the parts that nobody changed. Lines are split where Git splits them, so the numbers match.
+function linesOf(copy, file) {
+  const at = path.join(copy, file)
+  const text = look(at)?.isFile() ? fs.readFileSync(at, 'utf8') : ''
+  return text ? text.replace(/\n$/, '').split('\n') : []
+}
+export const unchanged = (copy, file, from, to) => linesOf(copy, file).slice(from - 1, to).map((text, i) => [' ', from + i, text])
 
 // Stops a linked folder from sending a write somewhere else on the computer.
 function inside(project, file) {
@@ -243,7 +250,7 @@ export function useVersion(project, runDir, name, copy, { force = false, check =
   try {
     swap(project, source, files, backup, () => fs.writeFileSync(point, JSON.stringify({ name: as, backup, applied, source, at: new Date().toISOString() })))
   } catch (e) { if (!e.halfway) fs.rmSync(point, { force: true }); if (source !== copy) fs.rmSync(source, { recursive: true, force: true }); throw e }
-  return { conflicts: [], skipped }
+  return { conflicts: [], skipped, combined: Object.keys(together) }
 }
 
 // Lets something else change one file of the project, such as the lock file during an install, and has Undo cover it too.
@@ -280,7 +287,9 @@ export function undo(project, runDir, { force = false } = {}) {
   const files = Object.keys(applied)
   const conflicts = files.filter((f) => hash(path.join(project, f)) !== applied[f])
   if (conflicts.length && !force) return { conflicts }
-  swap(project, backup, files, path.join(runDir, `undone-${Date.now()}`))
+  const taken = path.join(runDir, `undone-${Date.now()}`), was = fs.readFileSync(point)
+  swap(project, backup, files, taken)
   fs.rmSync(point)
-  return { conflicts: [] }
+  // Puts it in again just as it was, for when what should have come in its place can't.
+  return { conflicts: [], redo: () => { swap(project, taken, files, path.join(runDir, `redone-${Date.now()}`)); fs.writeFileSync(point, was) } }
 }

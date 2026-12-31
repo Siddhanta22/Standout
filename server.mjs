@@ -9,10 +9,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
-import { ALL, agentsOf, forPage } from './agents.mjs'
+import { NAMES, ALL, agentsOf, forPage } from './agents.mjs'
 import { base, cameWith, inFull, lostBase, notAdded, readNote, remember } from './conversation.mjs'
 import { contenders, decide, points } from './outcome.mjs'
-import { alongside, changedFiles, clashIn, fileDiff, hasKeys, hash, undo, useVersion, wentIn } from './files.mjs'
+import { alongside, changedFiles, clashIn, fileDiff, hasKeys, hash, unchanged, undo, useVersion, wentIn } from './files.mjs'
 import { SIDES } from './telling.mjs'
 import { CantOpen, PORT_TAKEN, TYPES, canStart, installer, isPage, newPackages, openCopy } from './open.mjs'
 import { awake } from './awake.mjs'
@@ -584,7 +584,7 @@ function cancel() {
   forget(chat)
   closeChat(chat)
 }
-process.on('exit', () => { for (const r of [...lives.values(), ...fits.values(), ...meetings.values()]) r.child?.kill(); for (const key of previews.keys()) closePreview(key) })
+process.on('exit', () => { for (const r of [...lives.values(), ...fits.values(), ...meetings.values()]) r.child?.kill(); for (const child of retakes.values()) child.kill(); for (const key of previews.keys()) closePreview(key) })
 for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(0))
 
 // ---------- Using and undoing ----------
@@ -602,7 +602,32 @@ function mayGoIn(id, name) {
 function isIn(t, name, skipped, fitted) {
   save({ applied: [...(settings.applied ?? []).filter((dir) => dir !== dirOf(t.id)), dirOf(t.id)] })
   fs.writeFileSync(path.join(dirOf(t.id), 'choice.json'), JSON.stringify({ used: name, recommended: t.outcome.winner ?? null, outcome: t.outcome.kind, skipped, fitted, at: new Date().toISOString() }))
-  if (fitted) fits.delete(t.chat); else dropFit(t.chat) // what was fitted together stays, to look at
+  if (fitted?.place && fits.get(t.chat)?.id === fitted.place) fits.delete(t.chat); else dropFit(t.chat) // what was fitted together stays, to look at
+}
+// Went in next to other changes without a clash. The version's own picture shows only one of them, so a new one is taken of both.
+// Nothing waits for it, and until it's there you see the version as it was made.
+const retakes = new Map()
+function wentInWith(t, name, combined) {
+  const later = applied().filter((x) => x.project === t.project && x.chat !== t.chat && readJson(path.join(dirOf(x.id), 'restore.json'), {}).at > t.at)
+  return later.length || combined.length ? { by: null, with: later.map((x) => called(t, x)), place: `fit-${Date.now()}` } : undefined
+}
+function retake(t, name, fitted) {
+  if (!fitted || t.results[name].file || !(isPage(t.copies[name]) || canStart(t.copies[name]))) return
+  const place = path.join(dirOf(t.id), fitted.place)
+  fs.mkdirSync(place)
+  fs.writeFileSync(path.join(place, 'turn.json'), JSON.stringify({ retake: true, of: dirOf(t.id), name, version: t.copies[name], project: t.project, internet: allowed(t.project) === true }))
+  const child = fork(path.join(HERE, 'both.mjs'), ['--run', place], { silent: true, env: { ...process.env, BOTH_RUNS: RUNS, STANDOUT_PORT: String(server.address().port) } })
+  retakes.set(t.id, child)
+  child.stdout.resume(); child.stderr.resume()
+  child.on('close', () => { if (retakes.get(t.id) === child) retakes.delete(t.id) })
+}
+// What was fitted together goes when the version does.
+function dropTogether(t) {
+  if (!t.fitted?.place) return
+  const place = path.join(dirOf(t.id), t.fitted.place), child = retakes.get(t.id), clean = () => fs.rmSync(place, { recursive: true, force: true, maxRetries: 3 })
+  closePreview(path.join(place, 'copy'))
+  retakes.delete(t.id); child?.once('close', clean); child?.kill()
+  clean()
 }
 
 async function use(id, name, force) {
@@ -616,11 +641,35 @@ async function use(id, name, force) {
     if (child.connected) finishNow(live) // or else it's ending already
     await over
   }
+  if (![null, name].includes(findRun(id).used)) return exchange(id, name, force)
   const { t, copy } = mayGoIn(id, name)
   const done = useVersion(t.project, dirOf(id), name, copy, { force })
   if (done.conflicts.length) return done
-  isIn(t, name, done.skipped)
-  return done
+  const fitted = force ? undefined : wentInWith(t, name, done.combined) // it went over them
+  isIn(t, name, done.skipped, fitted)
+  retake(t, name, fitted)
+  return { conflicts: [] }
+}
+
+// Only the newest one, and only while nothing was built on it.
+const canSwap = (t, turns, all) => canUndo(t, all) && !turns.some((x) => x.on.includes(t.id) && Object.values(x.results).some((v) => !v.failed && v.diff))
+// You changed your mind: this one comes in the other one's place. If it can't, the other one stays.
+function exchange(id, name, force) {
+  const { t } = finished(id, name), copy = t.copies[name]
+  idle(t.chat, t.project)
+  if (!t.results[name].diff) throw new Problem('That version changed nothing.')
+  if (!fs.existsSync(t.project)) throw new Problem('The project folder has moved or was deleted.')
+  if (!canSwap(t, turnsOf(t.chat))) throw new Problem('Something newer builds on the version in your project. Undo that first.', 409)
+  const out = undo(t.project, dirOf(id), { force })
+  if (out.conflicts.length) return { conflicts: out.conflicts, edited: true }
+  let done
+  try { done = useVersion(t.project, dirOf(id), name, copy) } catch (e) { if (!e.halfway) out.redo(); throw e }
+  if (done.conflicts.length) { out.redo(); throw new Problem(`Your project has other changes in the same place now. Undo ${NAMES[t.used]}’s version first, then add ${NAMES[name]}’s.`, 409) }
+  dropTogether(t)
+  const fitted = wentInWith(t, name, done.combined)
+  isIn(t, name, done.skipped, fitted)
+  retake(t, name, fitted)
+  return { conflicts: [] }
 }
 
 // ---------- When the project changed in the same place ----------
@@ -628,8 +677,9 @@ async function use(id, name, force) {
 // Whose changes are in these files: other requests that are in this project, by the name of their conversation.
 function changedBy(t, files) {
   const others = applied().filter((x) => x.project === t.project && x.id !== t.id).filter((x) => { const { applied: there = {} } = readJson(path.join(dirOf(x.id), 'restore.json'), {}); return files.some((f) => f in there) })
-  return others.map((x) => ({ request: x.request, name: x.chat === t.chat ? x.request : nameOf(x.chat, turnsOf(x.chat)[0].id) ?? x.request }))
+  return others.map((x) => ({ request: x.request, name: called(t, x) }))
 }
+const called = (t, x) => (x.chat === t.chat ? x.request : nameOf(x.chat, turnsOf(x.chat)[0].id) ?? x.request)
 // Fits it together in a copy, and only then puts it in the project. You're only asked about what can't both be true.
 async function fitIn(id, name, tries = 0) {
   const live = liveRun(id)
@@ -699,8 +749,8 @@ function takeBack(id, force) {
   const done = undo(t.project, dirOf(id), { force })
   if (done.conflicts.length) return done
   save({ applied: settings.applied.filter((dir) => dir !== dirOf(id)) })
-  if (t.together) { closePreview(path.join(t.together, 'copy')); fs.rmSync(t.together, { recursive: true, force: true, maxRetries: 3 }) }
-  return done
+  dropTogether(t)
+  return { conflicts: [] }
 }
 
 // ---------- What the page shows ----------
@@ -822,7 +872,7 @@ function deleteChat(id) {
   const without = (all = {}) => Object.fromEntries(Object.entries(all).filter(([chat]) => chat !== id))
   save({ names: without(settings.names), sent: without(settings.sent) }); seen(id)
   forget(id)
-  for (const run of mine) { waits.delete(run); fs.rmSync(dirOf(run), { recursive: true, force: true }); cache.delete(run) }
+  for (const run of mine) { retakes.get(run)?.kill(); waits.delete(run); fs.rmSync(dirOf(run), { recursive: true, force: true }); cache.delete(run) }
 }
 
 // One version as the page shows it.
@@ -833,7 +883,7 @@ function show(t, turns, undoable) {
   const user = turns.find((x) => cameWith(x, turns).some((y) => y.run === t.id))
   const versions = Object.fromEntries(Object.entries(t.results).map(([n, v]) => [n, { ...version(t.id, n, t.copies[n], v), ...(t.together && n === t.used && { shot: fs.existsSync(path.join(t.together, 'screens', `${n}-desktop.png`)) ? `/api/shot/${t.id}/${n}?in=${path.basename(t.together)}` : null }), points: t.points[n], ...(v.out && whenBack(t, n, v)) }]))
   return { id: t.id, at: t.at, request: t.request, files: t.files, notes: t.notes, asked: t.asked, added: t.added, waiting: waits.get(t.id) ?? null, versions, outcome: t.outcome, used: t.used, undone: t.undone, fitted: t.fitted && { by: t.fitted.by, with: t.fitted.with, asked: t.fitted.asked }, cameWith: cameWith(t, turns), inProject: t.used ?? (user ? cameWith(user, turns).find((y) => y.run === t.id).name : null), skipped: t.skipped,
-    canUndo: !!t.used && canUndo(t, undoable), needs: t.used && canUndo(t, undoable) ? needs(t) : [], continued: turns.find((x) => x.from?.run === t.id)?.from.name ?? null, compared: turns.find((x) => x.also === t.id)?.added ?? null, includes: !!t.from, lost: !t.used && lostBase(t, turns) }
+    canUndo: !!t.used && canUndo(t, undoable), canSwap: !!t.used && canSwap(t, turns, undoable), changed: t.used && Object.keys(readJson(path.join(dirOf(t.id), 'restore.json'), {}).applied ?? {}).length, needs: t.used && canUndo(t, undoable) ? needs(t) : [], continued: turns.find((x) => x.from?.run === t.id)?.from.name ?? null, compared: turns.find((x) => x.also === t.id)?.added ?? null, includes: !!t.from, lost: !t.used && lostBase(t, turns) }
 }
 
 const fitHere = () => { const f = fits.get(view().chat); return f ? { id: f.id, run: f.run, name: f.name, with: f.with, asks: f.asks, error: f.error, names: f.names, steps: f.steps, doing: f.doing, started: f.started } : null }
@@ -1104,6 +1154,11 @@ const server = http.createServer((req, res) => tab.run(undefined, async () => {
       const file = url.searchParams.get('file')
       if (file === null) return send(200, files)
       if (!files.some((f) => f.path === file)) throw new Problem('Not found.', 404)
+      const [from, to] = ['from', 'to'].map((x) => Number(url.searchParams.get(x)))
+      if (from) { // the lines between two changes
+        if (!(Number.isInteger(from) && Number.isInteger(to) && from > 0 && to >= from && to - from < 1000)) throw new Problem('Not found.', 404)
+        return send(200, unchanged(copy, file, from, to))
+      }
       return send(200, fileDiff(gitDir, copy, file))
     }
     if (url.pathname === '/agents.js') return send(200, forPage(), TYPES['.js'])

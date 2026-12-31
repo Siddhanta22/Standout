@@ -20,9 +20,9 @@ function setup() {
 
 test('Use this edits, adds and deletes, and Undo puts everything back', () => {
   const t = setup()
-  assert.deepEqual(t.use(), { conflicts: [], skipped: [] })
+  assert.deepEqual(t.use(), { conflicts: [], skipped: [], combined: [] })
   assert.deepEqual([t.read('a.txt'), t.read('src/b c.txt'), t.read('gone.txt')], ['new', 'added', null])
-  assert.deepEqual(t.undo(), { conflicts: [] })
+  assert.deepEqual(t.undo().conflicts, [])
   assert.deepEqual([t.read('a.txt'), t.read('src/b c.txt'), t.read('gone.txt')], ['old', null, 'bye'])
   assert.equal(fs.existsSync(path.join(t.project, 'src')), false)
 })
