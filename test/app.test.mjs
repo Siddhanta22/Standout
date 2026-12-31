@@ -800,9 +800,11 @@ test('both changed the same part: one agent fits them together, and only then it
   const s = await t.until((x) => !x.fit)
   assert.deepEqual([s.used, s.fitted, t.read('page.txt'), t.read('other.txt')], ['claude', { by: 'claude', with: ['LINE-5 for the footer'], asked: false }, t.page('line 5 by codex\nline 5 by claude'), 'meanwhile'])
   assert.match(t.prompts(), /The project was changed for this:[\s\S]*for the footer/)
-  assert.equal(fs.readdirSync(path.join(t.root, 'runs', t.run)).some((f) => f.startsWith('fit-')), false)
+  // What it shows is what went in, not the version from before.
+  assert.deepEqual((await t.get(`/api/code/${t.run}/claude?file=page.txt`)).lines.filter(([sign]) => '+-'.includes(sign)), [['+', 7, 'line 5 by claude']])
   await t.post('undo', { run: t.run })
   assert.equal(t.read('page.txt'), t.theirs)
+  assert.equal(fs.readdirSync(path.join(t.root, 'runs', t.run)).some((f) => f.startsWith('fit-')), false)
 })
 
 test('two answers to the same thing: you choose, and nothing changes until you do', async () => {
@@ -2214,6 +2216,18 @@ test('each tab keeps its own conversation, also after a restart', async () => {
   await t.post('delete', { id: two }, as('a'))
   assert.deepEqual([(await see('a')).chat, (await see('b')).screen], [one, 'home'])
   assert.equal((await fetch(`${t.url}/chat/${one}`)).status, 200)
+})
+
+test('See what changed lists everything that went in, not only the last message', async () => {
+  const t = await app()
+  await t.build('do it')
+  await t.build('SECOND')
+  const s = (await t.post('use', { name: 'claude' })).state
+  assert.equal(s.used, 'claude')
+  const files = async () => (await t.code('claude')).map((f) => f.path).sort(), all = await files()
+  assert.deepEqual(all, execFileSync('git', ['status', '--porcelain', '-uall'], { cwd: t.project, encoding: 'utf8' }).trim().split('\n').map((l) => l.slice(3)).sort())
+  await t.post('undo')
+  assert.ok((await files()).length < all.length)
 })
 
 test('typed text survives a reload, and quick clicks all count', { skip: !findBrowser() && 'no browser here' }, async () => {

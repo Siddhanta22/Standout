@@ -12,7 +12,7 @@ import { randomBytes } from 'node:crypto'
 import { ALL, agentsOf, forPage } from './agents.mjs'
 import { base, cameWith, inFull, lostBase, notAdded, readNote, remember } from './conversation.mjs'
 import { contenders, decide, points } from './outcome.mjs'
-import { alongside, changedFiles, clashIn, fileDiff, hasKeys, hash, undo, useVersion } from './files.mjs'
+import { alongside, changedFiles, clashIn, fileDiff, hasKeys, hash, undo, useVersion, wentIn } from './files.mjs'
 import { SIDES } from './telling.mjs'
 import { CantOpen, PORT_TAKEN, TYPES, canStart, installer, isPage, newPackages, openCopy } from './open.mjs'
 import { awake } from './awake.mjs'
@@ -81,7 +81,7 @@ function readRun(id) {
       request: r.request, project: r.project, copies: r.copies, outcome: r.outcome, points: Object.fromEntries(Object.keys(results).map((n) => [n, points(r.verdicts, n, contenders(r.results, r.before))])), results, at: startedAt(id), ended: fs.statSync(path.join(dirOf(id), 'result.json')).mtimeMs })
   }
   const used = readJson(path.join(dirOf(id), 'restore.json'))?.name ?? null, choice = readJson(path.join(dirOf(id), 'choice.json'))
-  return { ...cache.get(id), used, undone: used ? null : choice?.used ?? null, fitted: used ? choice?.fitted ?? null : null, skipped: used ? choice?.skipped ?? [] : [] }
+  return { ...cache.get(id), used, undone: used ? null : choice?.used ?? null, fitted: used ? choice?.fitted ?? null : null, together: used && choice?.fitted?.place && fs.existsSync(path.join(dirOf(id), choice.fitted.place, 'copy')) ? path.join(dirOf(id), choice.fitted.place) : null, skipped: used ? choice?.skipped ?? [] : [] }
 }
 const allRuns = () => fs.readdirSync(RUNS).filter((id) => /^\d{4}-/.test(id)).sort().map(readRun).filter(Boolean)
   .filter((t, _, all) => !all.some((x) => x.recheck === t.id && x.outcome.kind !== 'failed')) // checked again, so the new one takes its place
@@ -106,7 +106,7 @@ function finished(id, name) {
   }
   const t = findRun(id)
   if (!ALL.includes(name) || !t.results[name] || t.results[name].failed) throw new Problem('That version isn’t available.', 404)
-  return { t, copy: t.copies[name], gitDir: path.join(dirOf(id), `${name}.git`) }
+  return { t, copy: t.together && t.used === name ? path.join(t.together, 'copy') : t.copies[name], gitDir: path.join(dirOf(id), `${name}.git`) } // once it's fitted together, that's the one in your project
 }
 // Whether a build's own process is there, maybe started by a second Standout. After a restart its number can belong to something else.
 function stillRuns(id) {
@@ -602,7 +602,7 @@ function mayGoIn(id, name) {
 function isIn(t, name, skipped, fitted) {
   save({ applied: [...(settings.applied ?? []).filter((dir) => dir !== dirOf(t.id)), dirOf(t.id)] })
   fs.writeFileSync(path.join(dirOf(t.id), 'choice.json'), JSON.stringify({ used: name, recommended: t.outcome.winner ?? null, outcome: t.outcome.kind, skipped, fitted, at: new Date().toISOString() }))
-  dropFit(t.chat)
+  if (fitted) fits.delete(t.chat); else dropFit(t.chat) // what was fitted together stays, to look at
 }
 
 async function use(id, name, force) {
@@ -639,7 +639,7 @@ async function fitIn(id, name, tries = 0) {
   dropFit(t.chat)
   const theirs = changedBy(t, look.conflicts), place = path.join(dirOf(id), `fit-${Date.now()}`), full = readJson(path.join(dirOf(id), 'result.json')).results[name]
   fs.mkdirSync(place)
-  fs.writeFileSync(path.join(place, 'turn.json'), JSON.stringify({ fit: true, of: dirOf(id), name, version: copy, project: t.project, request: inFull(t), theirs: theirs.map((x) => x.request), checks: full.checks, crash: t.results[name].crash,
+  fs.writeFileSync(path.join(place, 'turn.json'), JSON.stringify({ fit: true, of: dirOf(id), name, version: copy, project: t.project, request: inFull(t), theirs: theirs.map((x) => x.request), checks: full.checks, crash: t.results[name].crash, shown: !!t.results[name].shot && !t.results[name].file,
     who: [name, ...agentsOf(t.ticked ?? t.who).filter((n) => n !== name)].filter((n, i, all) => !isOut(n) || all.every(isOut)), level: readJson(path.join(dirOf(id), 'turn.json'), {}).level ?? settings.level, internet: allowed(t.project) === true }))
   const child = fork(path.join(HERE, 'both.mjs'), ['--run', place], { silent: true, env: { ...process.env, BOTH_RUNS: RUNS, STANDOUT_PORT: String(server.address().port) } })
   const f = { child, place, id: path.basename(place), run: id, name, with: theirs.map((x) => x.name), asks: null, asked: false, error: null, names: [], steps: {}, doing: {}, started: {}, ended: {}, did: {} }
@@ -665,7 +665,7 @@ async function fitIn(id, name, tries = 0) {
       if (!done) { if (!f.cannot) console.error(problem.trim()); throw new Problem(f.cannot ?? 'Your agents couldn’t finish it this time.') }
       mayGoIn(id, name)
       const r = useVersion(t.project, place, 'fit', done.copy, { into: dirOf(id), as: name })
-      if (!r.conflicts.length) return isIn(t, name, look.skipped, { by: done.by, with: f.with, asked: f.asked })
+      if (!r.conflicts.length) return isIn(t, name, look.skipped, { by: done.by, with: f.with, asked: f.asked, place: path.basename(place) })
       if (tries > 1) throw new Problem('Your project keeps changing in the same place. Try again when the other changes are in.')
       fitIn(id, name, tries + 1).catch((e) => { f.error = e.message; fits.set(t.chat, f) }) // it changed again meanwhile
     } catch (e) { f.error = e.message; if (!(e instanceof Problem)) console.error(e) }
@@ -697,7 +697,9 @@ function takeBack(id, force) {
   if (!t.used) throw new Problem('There is nothing to undo.', 409)
   if (!canUndo(t)) throw new Problem('A newer version was added after this one. Undo that one first.', 409)
   const done = undo(t.project, dirOf(id), { force })
-  if (!done.conflicts.length) save({ applied: settings.applied.filter((dir) => dir !== dirOf(id)) })
+  if (done.conflicts.length) return done
+  save({ applied: settings.applied.filter((dir) => dir !== dirOf(id)) })
+  if (t.together) { closePreview(path.join(t.together, 'copy')); fs.rmSync(t.together, { recursive: true, force: true, maxRetries: 3 }) }
   return done
 }
 
@@ -829,8 +831,8 @@ const version = (id, n, copy, { diff, shot, note, made, file, ...v }) => ({ ...v
 const whenBack = (t, n, { back }) => ({ back: back > Date.now() ? back : null, isBack: back ? back <= Date.now() : !!usage[n] && !usage[n].out && usage[n].at > t.ended })
 function show(t, turns, undoable) {
   const user = turns.find((x) => cameWith(x, turns).some((y) => y.run === t.id))
-  const versions = Object.fromEntries(Object.entries(t.results).map(([n, v]) => [n, { ...version(t.id, n, t.copies[n], v), points: t.points[n], ...(v.out && whenBack(t, n, v)) }]))
-  return { id: t.id, at: t.at, request: t.request, files: t.files, notes: t.notes, asked: t.asked, added: t.added, waiting: waits.get(t.id) ?? null, versions, outcome: t.outcome, used: t.used, undone: t.undone, fitted: t.fitted, cameWith: cameWith(t, turns), inProject: t.used ?? (user ? cameWith(user, turns).find((y) => y.run === t.id).name : null), skipped: t.skipped,
+  const versions = Object.fromEntries(Object.entries(t.results).map(([n, v]) => [n, { ...version(t.id, n, t.copies[n], v), ...(t.together && n === t.used && { shot: fs.existsSync(path.join(t.together, 'screens', `${n}-desktop.png`)) ? `/api/shot/${t.id}/${n}?in=${path.basename(t.together)}` : null }), points: t.points[n], ...(v.out && whenBack(t, n, v)) }]))
+  return { id: t.id, at: t.at, request: t.request, files: t.files, notes: t.notes, asked: t.asked, added: t.added, waiting: waits.get(t.id) ?? null, versions, outcome: t.outcome, used: t.used, undone: t.undone, fitted: t.fitted && { by: t.fitted.by, with: t.fitted.with, asked: t.fitted.asked }, cameWith: cameWith(t, turns), inProject: t.used ?? (user ? cameWith(user, turns).find((y) => y.run === t.id).name : null), skipped: t.skipped,
     canUndo: !!t.used && canUndo(t, undoable), needs: t.used && canUndo(t, undoable) ? needs(t) : [], continued: turns.find((x) => x.from?.run === t.id)?.from.name ?? null, compared: turns.find((x) => x.also === t.id)?.added ?? null, includes: !!t.from, lost: !t.used && lostBase(t, turns) }
 }
 
@@ -1086,7 +1088,7 @@ const server = http.createServer((req, res) => tab.run(undefined, async () => {
       if (!live || !Object.hasOwn(live.did, run)) throw new Problem('Nothing to show.', 404)
       return send(200, live.did[run])
     }
-    if (api === 'api' && what === 'shot') { const { t } = finished(run, name), { file } = t.results[name]; return send(200, fs.readFileSync(file?.picture ? path.join(dirOf(run), 'made', name, file.picture) : path.join(dirOf(run), 'screens', `${name}-${url.searchParams.has('first') ? 'desktop' : t.results[name].shot}.png`)), 'image/png', 'private, max-age=86400') }
+    if (api === 'api' && what === 'shot') { const { t } = finished(run, name), { file } = t.results[name]; if (t.together && url.searchParams.has('in')) return send(200, fs.readFileSync(path.join(t.together, 'screens', `${name}-desktop.png`)), 'image/png', 'private, max-age=86400'); return send(200, fs.readFileSync(file?.picture ? path.join(dirOf(run), 'made', name, file.picture) : path.join(dirOf(run), 'screens', `${name}-${url.searchParams.has('first') ? 'desktop' : t.results[name].shot}.png`)), 'image/png', 'private, max-age=86400') }
     if (api === 'api' && what === 'made') { // one picture of a file that isn't text
       const { t } = finished(run, name), picture = t.results[name].made.find((m) => m.path === url.searchParams.get('file'))?.pictures?.[+url.searchParams.get('n')]
       if (!picture) throw new Problem('Not found.', 404)
@@ -1097,7 +1099,7 @@ const server = http.createServer((req, res) => tab.run(undefined, async () => {
       return send(200, fs.readFileSync(what === 'file' ? fileAt(run, file) : waitingFile(run, file)), type, 'private, max-age=86400')
     }
     if (api === 'api' && what === 'code') {
-      const { t, copy, gitDir } = finished(run, name), { made } = t.results[name]
+      const { t, ...its } = finished(run, name), { copy, gitDir } = t.used === name ? wentIn(t.project, dirOf(run), its.copy) : its, made = t.together && t.used === name ? [] : t.results[name].made
       const files = changedFiles(gitDir, copy).map((f) => ({ ...f, pictures: made.find((m) => m.path === f.path && !m.byMaker)?.pictures?.length ?? 0 }))
       const file = url.searchParams.get('file')
       if (file === null) return send(200, files)

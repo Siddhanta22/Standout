@@ -704,7 +704,7 @@ const FIT_LIMIT = 10 * 60_000
 const cannot = (why) => { tell({ cannot: why }); return new Error(why) } // in words for you, unlike whatever else may go wrong
 // Everything happens in a copy. Only when it's done and works does the app put it in the project.
 async function fit() {
-  const { of: runDir, name, project, theirs, version, checks: old, crash } = job
+  const { of: runDir, name, project, theirs, version, checks: old, crash, shown } = job
   const names = agentsOf(job.who), bins = helpers = Object.fromEntries(names.map((n) => [n, findAgent(n)]).filter(([, bin]) => bin))
   const folder = workFolder(appRun), copy = path.join(folder, randomBytes(4).toString('hex')), laid = path.join(folder, 'laid')
   process.on('exit', () => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 }))
@@ -747,6 +747,7 @@ async function fit() {
   if (problem) throw cannot(problem)
   const home = path.join(appRun, 'copy')
   copyFolder(copy, home)
+  if (shown) await pictures(copy, path.join(appRun, 'screens'), name, readJson(runDir, 'result.json').results[name].demo, maker) // the old one doesn't have both changes
   fs.writeFileSync(path.join(appRun, 'fitted.json'), JSON.stringify({ copy: home, by }))
 }
 

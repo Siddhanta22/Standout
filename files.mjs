@@ -241,8 +241,8 @@ export function useVersion(project, runDir, name, copy, { force = false, check =
     for (const [f, both] of Object.entries(together)) { fs.writeFileSync(path.join(source, f), both); applied[f] = sum(both) }
   }
   try {
-    swap(project, source, files, backup, () => fs.writeFileSync(point, JSON.stringify({ name: as, backup, applied, at: new Date().toISOString() })))
-  } catch (e) { if (!e.halfway) fs.rmSync(point, { force: true }); throw e } finally { if (source !== copy) fs.rmSync(source, { recursive: true, force: true }) }
+    swap(project, source, files, backup, () => fs.writeFileSync(point, JSON.stringify({ name: as, backup, applied, source, at: new Date().toISOString() })))
+  } catch (e) { if (!e.halfway) fs.rmSync(point, { force: true }); if (source !== copy) fs.rmSync(source, { recursive: true, force: true }); throw e }
   return { conflicts: [], skipped }
 }
 
@@ -254,6 +254,24 @@ export async function alongside(project, runDir, file, change) {
     const now = hash(path.join(project, file))
     if (now !== before) fs.writeFileSync(point, JSON.stringify({ ...kept, applied: { ...kept.applied, [file]: now } }))
   }
+}
+
+// Everything that went into the project with a version, also from the requests before it and what it was combined with: { gitDir, copy }, as if one agent had made it.
+export function wentIn(project, runDir, copy) {
+  const { backup, applied, source = copy } = readJson(path.join(runDir, 'restore.json'))
+  const place = path.join(runDir, `went-in-${sum(JSON.stringify([backup, applied])).slice(0, 12)}`), gitDir = path.join(place, 'git'), files = path.join(place, 'files')
+  if (fs.existsSync(path.join(place, 'done'))) return { gitDir, copy: files }
+  fs.rmSync(place, { recursive: true, force: true })
+  fs.mkdirSync(files, { recursive: true })
+  const all = Object.keys(applied)
+  for (const f of all) if (look(path.join(backup, f))) copyIn(path.join(backup, f), path.join(files, f))
+  snapshot(gitDir, files)
+  for (const f of all) {
+    const from = [source, project].find((dir) => hash(path.join(dir, f)) === applied[f])
+    if (from) { removeFile(files, f); if (applied[f]) copyIn(path.join(from, f), path.join(files, f)) }
+  }
+  fs.writeFileSync(path.join(place, 'done'), '')
+  return { gitDir, copy: files }
 }
 
 export function undo(project, runDir, { force = false } = {}) {
