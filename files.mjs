@@ -243,7 +243,7 @@ export function useVersion(project, runDir, name, copy, { force = false, check =
   try {
     swap(project, source, files, backup, () => fs.writeFileSync(point, JSON.stringify({ name: as, backup, applied, source, at: new Date().toISOString() })))
   } catch (e) { if (!e.halfway) fs.rmSync(point, { force: true }); if (source !== copy) fs.rmSync(source, { recursive: true, force: true }); throw e }
-  return { conflicts: [], skipped }
+  return { conflicts: [], skipped, combined: Object.keys(together) }
 }
 
 // Lets something else change one file of the project, such as the lock file during an install, and has Undo cover it too.
@@ -280,7 +280,9 @@ export function undo(project, runDir, { force = false } = {}) {
   const files = Object.keys(applied)
   const conflicts = files.filter((f) => hash(path.join(project, f)) !== applied[f])
   if (conflicts.length && !force) return { conflicts }
-  swap(project, backup, files, path.join(runDir, `undone-${Date.now()}`))
+  const taken = path.join(runDir, `undone-${Date.now()}`), was = fs.readFileSync(point)
+  swap(project, backup, files, taken)
   fs.rmSync(point)
-  return { conflicts: [] }
+  // Puts it in again just as it was, for when what should have come in its place can't.
+  return { conflicts: [], redo: () => { swap(project, taken, files, path.join(runDir, `redone-${Date.now()}`)); fs.writeFileSync(point, was) } }
 }

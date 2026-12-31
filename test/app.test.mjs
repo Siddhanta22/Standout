@@ -61,7 +61,7 @@ test('request, best result, code, warning, Use this, Undo', { concurrency: false
   assert.equal(t.read('readme.txt'), 'my edit')
   assert.equal((await t.post('use', { name: 'claude', force: true })).state.used, 'claude')
   assert.equal(t.read('made.txt'), '<b>by claude</b>\n')
-  assert.equal((await t.post('use', { name: 'codex' })).status, 409)
+  assert.equal((await t.post('use', { name: 'claude' })).status, 409) // it's in already
   t.child.kill(); await t.start() // the result survives a restart
   assert.equal((await t.state()).used, 'claude')
   assert.equal((await t.post('undo')).state.used, null)
@@ -129,6 +129,54 @@ test('the line above the message box counts what isn’t in your project, and ad
     await until('2 changes not in your project yet')
     assert.deepEqual([t.read('made.txt'), t.read('second.txt')], [null, null])
   } finally { await browser.close() }
+})
+
+test('another version takes the place of the one in your project, unless something builds on it', async () => {
+  const t = await app()
+  const s = await t.build('do it')
+  await t.post('use', { name: 'claude' })
+  assert.equal((await t.state()).canSwap, true)
+  let r = await t.post('use', { name: 'codex' })
+  assert.deepEqual([r.status, r.state.used, t.read('made.txt'), t.read('readme.txt')], [200, 'codex', '<b>by codex</b>\n', 'line one\nedited by codex\n'])
+  fs.writeFileSync(path.join(t.project, 'readme.txt'), 'my edit')
+  r = await t.post('use', { name: 'claude' })
+  assert.deepEqual([r.edited, r.conflicts, t.read('readme.txt'), r.state.used], [true, ['readme.txt'], 'my edit', 'codex'])
+  r = await t.post('use', { name: 'claude', force: true })
+  assert.deepEqual([r.state.used, t.read('readme.txt')], ['claude', 'line one\nedited by claude\n'])
+  await t.build('SECOND')
+  assert.equal((await t.state()).turns[0].canSwap, false)
+  assert.deepEqual([(await t.post('use', { run: s.id, name: 'codex' })).status, t.read('made.txt')], [409, '<b>by claude</b>\n'])
+})
+
+test('when another version can’t come in its place, the one in your project stays', async () => {
+  const t = await app()
+  fs.writeFileSync(path.join(t.project, 'page.txt'), Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n'))
+  const s = await t.build('LINE-5')
+  await t.post('use', { name: 'claude' })
+  const before = t.read('page.txt'), start = path.join(t.root, 'runs', s.turns[0].id, 'start.json')
+  // As if the project already had something else in that place before this one went in.
+  fs.writeFileSync(start, JSON.stringify({ ...JSON.parse(fs.readFileSync(start, 'utf8')), 'page.txt': 'something else' }))
+  const r = await t.post('use', { name: 'codex' }), now = await t.state()
+  assert.deepEqual([r.status, t.read('page.txt'), now.used], [409, before, 'claude'])
+  assert.equal((await t.post('undo')).state.used, null) // and it can still be taken out
+  assert.match(t.read('page.txt'), /line 5\n/)
+})
+
+test('next to another conversation’s change it says so, and shows both together', { skip: !findBrowser() && 'no browser here' }, async () => {
+  const t = await app()
+  fs.writeFileSync(path.join(t.project, 'index.html'), '<h1>Bakery</h1>'); fs.writeFileSync(path.join(t.project, 'page.txt'), Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n'))
+  const chat = async (request) => { await t.post('fresh', { folder: t.project }); assert.equal((await t.post('build', { request })).status, 200); return t.until((s) => !s.live && s.turns) }
+  const one = await chat('Menu LINE-5'), two = await chat('Hours LINE-30')
+  await t.post('reopen', { id: one.chat }); await t.post('use', { run: one.turns[0].id, name: 'claude' })
+  await t.post('reopen', { id: two.chat })
+  let s = (await t.post('use', { run: two.turns[0].id, name: 'claude' })).state
+  assert.deepEqual([s.fitted, s.versions.claude.shot.includes('?in=')], [{ by: null, with: ['Menu LINE-5'] }, false])
+  s = await t.until((x) => x.versions.claude.shot?.includes('?in='))
+  const copy = path.join(t.root, 'runs', two.turns[0].id, s.versions.claude.shot.split('?in=')[1], 'copy')
+  assert.match(fs.readFileSync(path.join(copy, 'page.txt'), 'utf8'), /line 5 by claude[^]*line 30 by claude/)
+  assert.equal((await fetch(t.url + s.versions.claude.shot)).status, 200)
+  await t.post('undo')
+  assert.equal(fs.existsSync(copy), false)
 })
 
 test('one judge writes the advice, without knowing whose version is whose', async () => {
