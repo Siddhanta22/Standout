@@ -934,8 +934,14 @@ function deleteChat(id) {
   for (const run of mine) { retakes.get(run)?.kill(); waits.delete(run); fs.rmSync(dirOf(run), { recursive: true, force: true }); cache.delete(run) }
 }
 
+// Whether it has a page to open. Finding out takes reading code, and the page asks for this all the time.
+const opens = new Map() // copy -> { at, page }
+function hasPage(copy) {
+  if (!(Date.now() - opens.get(copy)?.at < 5000)) opens.set(copy, { at: Date.now(), page: isPage(copy) || canStart(copy) })
+  return opens.get(copy).page
+}
 // One version as the page shows it.
-const version = (id, n, copy, { diff, shot, note, made, file, ...v }) => ({ ...v, file: file && { name: file.name, more: file.more }, note: readNote(note).said, start: v.start ?? readNote(note).start, changed: diff, shot: shot ? `/api/shot/${id}/${n}` : null, page: !v.failed && !file && (isPage(copy) || canStart(copy)) })
+const version = (id, n, copy, { diff, shot, note, made, file, ...v }) => ({ ...v, file: file && { name: file.name, more: file.more }, note: readNote(note).said, start: v.start ?? readNote(note).start, changed: diff, shot: shot ? `/api/shot/${id}/${n}` : null, page: !v.failed && !file && hasPage(copy) })
 // Whether an agent that ran out can go on by now: its time has come, or it has said so since.
 const whenBack = (t, n, { back }) => ({ back: back > Date.now() ? back : null, isBack: back ? back <= Date.now() : !!usage[n] && !usage[n].out && usage[n].at > t.ended })
 function show(t, turns, undoable) {

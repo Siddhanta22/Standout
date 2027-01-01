@@ -342,7 +342,7 @@ async function vet(copy, before, agent) {
 // Some projects insist on one port, which the other version may be using right now. So wait a while for it.
 async function openFor(agent, copy, db) {
   for (const until = Date.now() + 120_000; ;) {
-    try { return await openCopy(copy, { internet: await gateFor(agent), apart: true, db, block: Number(process.env.STANDOUT_PORT) || undefined, limit: 60_000, signal: quit[agent].signal, onInstall: installing(agent) }) } catch (e) {
+    try { return await openCopy(copy, { internet: await gateFor(agent), apart: true, db, block: Number(process.env.STANDOUT_PORT) || undefined, limit: 60_000, signal: quit[agent].signal, onInstall: installing(agent), keep: path.join(cacheDir(), `open-${agent}`) }) } catch (e) {
       if (e.message !== PORT_TAKEN || Date.now() > until || stopped.has(agent)) throw e
       tell({ portTaken: true }) // maybe by a version you opened
       await new Promise((r) => setTimeout(r, 2000))

@@ -74,7 +74,7 @@ Conversations and finished versions are saved in `runs/`, which Git ignores.
 
 ## What it can't do yet
 
-- Open or try out Python and other projects that don't start with `npm start`, `npm run dev` or a `server.js`. Plain web pages work, and tests run in any language.
+- Open or try out Python and other projects that don't start with `npm start`, `npm run dev` or a `server.js`, apart from web apps in Go and Rust. Plain web pages work, and tests run in any language.
 - Give a version an empty database other than Postgres, such as MySQL or MongoDB.
 - Fix a version that failed a check. You see what doesn't work, and can ask for the fix.
 - Run on Windows or Linux with any promise. Some groundwork is there, but it hasn't been tried on a real computer.
@@ -101,6 +101,7 @@ npm test
 | `activity.mjs` | Turns agent output into readable steps |
 | `files.mjs` | Puts a version into your project, and takes it out again |
 | `open.mjs` | Starts a finished version so you can try it |
+| `compiled.mjs` | Recognises web apps in Go and Rust, and builds them so they can be opened |
 | `browser.mjs` | The hidden browser that checks finished versions |
 | `screenshots.mjs` | Takes pictures of running versions |
 | `trying.mjs`, `tester.mjs` | Work out what to try, and try it in the hidden browser |
