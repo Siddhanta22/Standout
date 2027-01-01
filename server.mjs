@@ -818,15 +818,26 @@ function closeChat(chat, change = {}) {
 const cutOff = () => fs.readdirSync(RUNS).filter((id) => /^\d{4}-/.test(id) && !cache.has(id) && !liveRun(id)).map((id) => readJson(path.join(dirOf(id), 'turn.json'), {})).filter((t) => t.resumes && !t.cancelled && !t.replaced).map((t) => t.chat)
 
 // What a conversation is called: your own name for it, or the short one an agent gave its first request while planning the build.
-const given = new Map()
+// When another conversation in the project already has that one, it gets a longer one, and keeps it.
+const given = new Map() // first request -> { chat, project, name }, without a name while that may still come
 function nameOf(chat, first) {
-  if (settings.names?.[chat]) return settings.names[chat]
-  if (!given.has(first)) {
-    const { name } = readJson(path.join(dirOf(first), 'plan.json'), {})
-    if (!name && !cache.has(first)) return null // it may still come
-    given.set(first, name ?? null)
+  if (!given.has(first)) given.set(first, { chat, project: readJson(path.join(dirOf(first), 'turn.json'), {}).project })
+  const its = given.get(first)
+  if (its.name === undefined) {
+    const { name, longer } = readJson(path.join(dirOf(first), 'plan.json'), {}), kept = path.join(dirOf(first), 'called.json')
+    if (name) {
+      its.name = readJson(kept, null) ?? different(name, longer, [...given.values()].filter((g) => g.chat !== chat && g.project === its.project).map((g) => settings.names?.[g.chat] ?? g.name))
+      if (its.name !== name) fs.writeFileSync(kept, JSON.stringify(its.name))
+    } else if (cache.has(first)) its.name = null
   }
-  return given.get(first)
+  return settings.names?.[chat] ?? its.name ?? null
+}
+function different(name, longer, others) {
+  const taken = new Set(others.filter(Boolean).map((n) => n.toLowerCase())), free = [name, longer].find((n) => n && !taken.has(n.toLowerCase()))
+  if (free) return free
+  let i = 2
+  while (taken.has(`${name} ${i}`.toLowerCase())) i++
+  return `${name} ${i}`
 }
 function rename(id, name) {
   if (typeof id !== 'string' || !state().chats.some((c) => c.id === id)) throw new Problem('That conversation isn’t available any more.', 404)
@@ -855,6 +866,7 @@ function listChats(runs) {
     Object.assign(chat, { count: chat.count + 1, at: startedAt(live.id), building: !!live.child })
   }
   for (const [id, f] of fits) { const chat = chats.find((c) => c.id === id); if (chat) Object.assign(chat, { building: isFitting(id), question: !!f.asks }) }
+  for (const c of chats.toSorted((a, b) => (a.id < b.id ? -1 : 1))) nameOf(c.id, c.first) // the oldest one gets the short name
   const there = new Map([...new Set(chats.map((c) => c.folder))].map((f) => [f, fs.existsSync(f)]))
   return chats.map(({ first, ...c }) => ({ ...c, name: nameOf(c.id, first), project: path.basename(c.folder), gone: !there.get(c.folder), archived: !!settings.archived?.includes(c.id), unseen: !c.building && !!settings.unseen?.includes(c.id), sent: settings.sent?.[c.id] ?? c.at }))
     .sort((a, b) => (a.sent < b.sent ? 1 : -1))
@@ -917,6 +929,7 @@ function deleteChat(id) {
   closeChat(id, { project: null, who: null })
   const without = (all = {}) => Object.fromEntries(Object.entries(all).filter(([chat]) => chat !== id))
   save({ names: without(settings.names), sent: without(settings.sent) }); seen(id); putBack(id)
+  for (const [first, g] of given) if (g.chat === id) given.delete(first)
   forget(id)
   for (const run of mine) { retakes.get(run)?.kill(); waits.delete(run); fs.rmSync(dirOf(run), { recursive: true, force: true }); cache.delete(run) }
 }
@@ -1047,7 +1060,7 @@ function moveProject(from, to) {
       fs.writeFileSync(`${file}.new`, JSON.stringify({ ...was, project: to }, null, 2)); fs.renameSync(`${file}.new`, file) // never half written
     }
   }
-  for (const x of [...cache.values(), ...lives.values(), ...previews.values(), ...tabs.values()]) if (x.project === from) x.project = to
+  for (const x of [...cache.values(), ...lives.values(), ...previews.values(), ...tabs.values(), ...given.values()]) if (x.project === from) x.project = to
   const { internet, sites, quiet, fine, places, project } = settings
   keep({ internet: swap(internet), sites: swap(sites), quiet: swap(quiet), fine: swap(fine), places: swap(places), project: project === from ? to : project })
   looked.delete(from)

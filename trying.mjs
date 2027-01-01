@@ -38,8 +38,8 @@ export const needsSetting = (said) => /\b(set|missing|required?|needs?|provide|e
   && (said.match(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g) ?? []).some((name) => !/^ERR_|_ERR(OR)?$|_FOUND$/.test(name))
 
 export const planSchema = {
-  type: 'object', additionalProperties: false, required: ['name', 'asks', 'visible', 'tries', 'setup', 'test'],
-  properties: { name: { type: 'string' }, asks: { type: 'boolean' }, visible: { type: 'boolean' }, tries: { type: 'array', items: { type: 'string' } }, ...testsSchema.properties },
+  type: 'object', additionalProperties: false, required: ['name', 'longer', 'asks', 'visible', 'tries', 'setup', 'test'],
+  properties: { name: { type: 'string' }, longer: { type: 'string' }, asks: { type: 'boolean' }, visible: { type: 'boolean' }, tries: { type: 'array', items: { type: 'string' } }, ...testsSchema.properties },
 }
 export const planPrompt = (task, project) => `Someone asked for the change below. Before it is built, plan how to check the result. Don't build anything and don't use any tools.
 
@@ -49,6 +49,7 @@ ${project}
 
 Reply with:
 - name: a short name for this request, to find it again in a list. 2 to 4 plain words in the language of the request, only the first with a capital unless it's someone's name, such as "Opening hours" or "Fix the login".
+- longer: the same kind of name, but with what sets this request apart from another one about the same thing, in up to 6 words, such as "Opening hours, 8 to 6" or "Fix the login on phones".
 - asks: true if they only want something answered, so nothing has to be made or changed. false otherwise.
 - visible: true if the result can be seen or used on a web page, false if not (for example a library, a script, or a change nobody would see).
 - tries: 1 to 4 things a person would do in the browser to find out whether they got what they asked for. Empty if visible is false.
@@ -64,8 +65,8 @@ ${testsRules}`
 // Never trust the shape of an answer, even with a schema.
 export function readPlan(answer) {
   const tries = Array.isArray(answer?.tries) ? answer.tries.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 200)).slice(0, 4) : []
-  const name = typeof answer?.name === 'string' ? answer.name.replace(/\s+/g, ' ').replace(/^[\s"'“”‘’]+|[\s"'“”‘’.]+$/g, '') : ''
-  return { ...(name && name.length <= 50 && { name }), ...(typeof answer?.asks === 'boolean' && { asks: answer.asks }), visible: answer?.visible !== false, tries: answer?.visible === false ? [] : tries, ...readHow(answer) }
+  const named = (key) => { const name = typeof answer?.[key] === 'string' ? answer[key].replace(/\s+/g, ' ').replace(/^[\s"'“”‘’]+|[\s"'“”‘’.]+$/g, '') : ''; return name && name.length <= 50 && { [key]: name } }
+  return { ...named('name'), ...named('longer'), ...(typeof answer?.asks === 'boolean' && { asks: answer.asks }), visible: answer?.visible !== false, tries: answer?.visible === false ? [] : tries, ...readHow(answer) }
 }
 
 // How to sign in comes first, so a long note never cuts it off.
