@@ -1132,7 +1132,7 @@ function needs(t) {
 async function safeToInstall(project, before, go) {
   let wrong
   try {
-    const has = new Set(packagesIn(project).filter((p) => fs.existsSync(path.join(project, 'node_modules', p.name))).map(idOf)), all = (await workOut(project, go)).filter((p) => !has.has(idOf(p)))
+    const has = new Set(packagesIn(project).filter((p) => fs.existsSync(path.join(project, 'node_modules', p.name))).map(idOf)), all = (await workOut(project, go, 'npm')).filter((p) => p.system === 'npm' && !has.has(idOf(p))) // the others aren't installed here
     if (stillToCome(project).some((n) => !all.some((p) => p.name === n))) throw new Error('some couldn’t be found')
     wrong = (await problems(all, newlyListed(project, before), answers(project).fine))[0]
   } catch { throw new Problem('We couldn’t check these packages just now, so nothing was installed. Try again in a moment.') }

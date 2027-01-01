@@ -22,10 +22,28 @@ const OURS = ['user.name=both', 'user.email=both@localhost', 'commit.gpgSign=fal
 // The Git data lives outside the copy, so an agent can't tamper with it.
 export const git = (gitDir, copy, ...args) => must('git', [`--git-dir=${gitDir}`, `--work-tree=${copy}`, ...OURS, ...args], { cwd: copy })
 
+// Tools mark the folders they can make again with this file. Rust's target folder has thousands of files nobody wrote.
+const MADE_AGAIN = 'CACHEDIR.TAG'
+function* madeAgain(dir, at = '', deep = 0) {
+  let all
+  try { all = fs.readdirSync(path.join(dir, at), { withFileTypes: true }) } catch { return }
+  if (at && all.some((f) => f.name === MADE_AGAIN)) return yield at
+  for (const f of all) if (f.isDirectory() && deep < 8 && !['node_modules', '.git'].includes(f.name)) yield* madeAgain(dir, path.join(at, f.name), deep + 1)
+}
+export function withoutMadeAgain(files) {
+  const folders = files.filter((f) => f.endsWith(`/${MADE_AGAIN}`)).map((f) => f.slice(0, -MADE_AGAIN.length))
+  return folders.length ? files.filter((f) => !folders.some((d) => f.startsWith(d))) : files
+}
+// Takes note of every file as it is now. Such a folder may have come since the last time.
+export function stage(gitDir, copy) {
+  const leave = ['node_modules', '/both-screenshots/', '/both-files/', ...[...madeAgain(copy)].map((d) => `/${d.replace(/[\\*?[\]\s]/g, '\\$&')}/`)]
+  fs.writeFileSync(path.join(gitDir, 'info/exclude'), `${leave.join('\n')}\n`)
+  git(gitDir, copy, 'add', '-A')
+}
+
 export function snapshot(gitDir, copy) {
   must('git', ['init', '-q', '--bare', gitDir])
-  fs.appendFileSync(path.join(gitDir, 'info/exclude'), '\nnode_modules\n/both-screenshots/\n/both-files/\n')
-  git(gitDir, copy, 'add', '-A')
+  stage(gitDir, copy)
   git(gitDir, copy, 'commit', '-qm', 'start', '--allow-empty', '--no-verify')
   git(gitDir, copy, 'tag', 'start')
 }
@@ -47,7 +65,7 @@ export function hash(file) {
 }
 
 const diff = (gitDir, copy, ...args) => {
-  git(gitDir, copy, 'add', '-A')
+  stage(gitDir, copy)
   return git(gitDir, copy, 'diff', '--cached', '--no-renames', '--no-ext-diff', '--no-textconv', ...args)
 }
 

@@ -2,9 +2,13 @@
 import { DATABASES } from './system.mjs'
 
 // Package managers and compilers get a cache of their own, because your home folder is locked while they run.
+// Go and Rust can't do anything without theirs, so agents get these too. Go's files are read-only unless told otherwise, and then
+// nobody can clean them up. It only takes packages from its package site, and never another Go.
+export const buildCaches = (dir) => ({ GOPATH: `${dir}/go`, GOCACHE: `${dir}/go-build`, GOFLAGS: '-modcacherw', GOPROXY: 'https://proxy.golang.org', GOTOOLCHAIN: 'local', CARGO_HOME: `${dir}/cargo` })
 export const caches = (dir) => ({
+  ...buildCaches(dir),
   npm_config_cache: `${dir}/npm`, PIP_CACHE_DIR: `${dir}/pip`, UV_CACHE_DIR: `${dir}/uv`, PYTHONDONTWRITEBYTECODE: '1', PIP_DISABLE_PIP_VERSION_CHECK: '1',
-  GOPATH: `${dir}/go`, GOCACHE: `${dir}/go-build`, CARGO_HOME: `${dir}/cargo`, BUNDLE_PATH: `${dir}/bundle`, GEM_HOME: `${dir}/gems`, COMPOSER_HOME: `${dir}/composer`,
+  BUNDLE_PATH: `${dir}/bundle`, GEM_HOME: `${dir}/gems`, COMPOSER_HOME: `${dir}/composer`,
   GRADLE_USER_HOME: `${dir}/gradle`, MAVEN_ARGS: `-Dmaven.repo.local=${dir}/maven`, DOTNET_CLI_HOME: `${dir}/dotnet`, NUGET_PACKAGES: `${dir}/nuget`, DOTNET_NOLOGO: '1', XDG_CACHE_HOME: `${dir}/cache`,
 })
 

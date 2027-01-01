@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { bringUpToDate, hash, layTogether, snapshot, takeFile, undo, useVersion } from '../files.mjs'
+import { bringUpToDate, changedFiles, hash, layTogether, snapshot, takeFile, undo, useVersion, withoutMadeAgain } from '../files.mjs'
 
 // A project with two files, and a finished version that edits one, deletes one and adds one.
 function setup() {
@@ -25,6 +25,16 @@ test('Use this edits, adds and deletes, and Undo puts everything back', () => {
   assert.deepEqual(t.undo().conflicts, [])
   assert.deepEqual([t.read('a.txt'), t.read('src/b c.txt'), t.read('gone.txt')], ['old', null, 'bye'])
   assert.equal(fs.existsSync(path.join(t.project, 'src')), false)
+})
+
+test('folders a tool can make again are never part of a change', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'standout-made-')), copy = path.join(root, 'copy'), git = path.join(root, 'x.git'), put = (f, text = 'x') => { fs.mkdirSync(path.dirname(path.join(copy, f)), { recursive: true }); fs.writeFileSync(path.join(copy, f), text) }
+  put('Cargo.toml'); put('old [1]/target/CACHEDIR.TAG'); put('old [1]/target/a.o')
+  snapshot(git, copy)
+  put('src/main.rs'); put('target/CACHEDIR.TAG'); put('target/debug/shop'); put('old [1]/target/b.o'); put('docs/target/plan.md') // that one is yours
+  assert.deepEqual(changedFiles(git, copy).map((f) => f.path).toSorted(), ['docs/target/plan.md', 'src/main.rs'])
+  assert.deepEqual(withoutMadeAgain(['a', 'target/CACHEDIR.TAG', 'target/a', 'targets/b']), ['a', 'targets/b'])
+  fs.rmSync(root, { recursive: true })
 })
 
 test('files you edited meanwhile are not touched until you agree', () => {
