@@ -136,10 +136,11 @@ test('a Word page keeps its size, colour, border and cell spacing', mac, async (
   assert.deepEqual([spot(dressed, 10, 400), spot(dressed, 27, 400), spot(plain, 10, 400), spot(plain, 27, 400)], ['010', '100', '111', '111'])
 })
 
-test('slides are drawn one at a time, all in order, and a long deck says some are missing', mac, async () => {
-  const dir = folder(), out = folder(), NAMES = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"', type = 'application/vnd.openxmlformats-officedocument.presentationml'
+// A small PowerPoint file with a page and some words on every slide.
+function deckIn(dir) {
+  const NAMES = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"', type = 'application/vnd.openxmlformats-officedocument.presentationml'
   const rel = (id, kind, to) => `<Relationship Id="${id}" Type="${REL}/${kind}" Target="${to}"/>`, EMPTY = '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>'
-  const deck = (name, count) => zipped(dir, name, {
+  return (name, count) => zipped(dir, name, {
     '[Content_Types].xml': `<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="${type}.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="${type}.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="${type}.slideLayout+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${Array.from({ length: count }, (_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="${type}.slide+xml"/>`).join('')}</Types>`,
     '_rels/.rels': `<Relationships xmlns="${PACK}/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
     'ppt/presentation.xml': `<p:presentation ${NAMES}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="m"/></p:sldMasterIdLst><p:sldIdLst>${Array.from({ length: count }, (_, i) => `<p:sldId id="${256 + i}" r:id="r${i + 1}"/>`).join('')}</p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`,
@@ -151,12 +152,30 @@ test('slides are drawn one at a time, all in order, and a long deck says some ar
     'ppt/theme/theme1.xml': `<a:theme ${NAMES} name="T"><a:themeElements><a:clrScheme name="T">${['dk1', 'lt1', 'dk2', 'lt2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink'].map((c) => `<a:${c}><a:srgbClr val="${c.startsWith('lt') ? 'FFFFFF' : '000000'}"/></a:${c}>`).join('')}</a:clrScheme><a:fontScheme name="T"><a:majorFont><a:latin typeface="Arial"/></a:majorFont><a:minorFont><a:latin typeface="Arial"/></a:minorFont></a:fontScheme><a:fmtScheme name="T"/></a:themeElements></a:theme>`,
     ...Object.fromEntries(Array.from({ length: count }, (_, i) => [`ppt/slides/_rels/slide${i + 1}.xml.rels`, `<Relationships xmlns="${PACK}/relationships">${rel('l', 'slideLayout', '../slideLayouts/slideLayout1.xml')}</Relationships>`])),
     ...Object.fromEntries(Array.from({ length: count }, (_, i) => [`ppt/slides/slide${i + 1}.xml`, `<p:sld ${NAMES}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="t"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="900000" y="900000"/><a:ext cx="6000000" cy="2000000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="8E2C48"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>Cake ${i + 1}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`])) })
+}
+
+test('slides are drawn one at a time, all in order, and a long deck says some are missing', mac, async () => {
+  const dir = folder(), out = folder(), deck = deckIn(dir)
   deck('short.pptx', 3); deck('long.pptx', 14)
   const by = Object.fromEntries((await readMade(dir, binary('short.pptx', 'long.pptx'), out)).map((m) => [m.path, m]))
   const tall = (m) => m.pictures.reduce((sum, p) => sum + fs.readFileSync(path.join(out, p)).readUInt32BE(20), 0) / 2
   assert.deepEqual([by['short.pptx'].all, by['long.pptx'].all], [true, false])
   assert.deepEqual([tall(by['short.pptx']), tall(by['long.pptx'])], [3 * 550, 4 * 1600]) // nothing left out, and as much as fits
   assert.match(fs.readFileSync(path.join(out, by['long.pptx'].words), 'utf8'), /Cake 14/) // its words are all there
+})
+
+test('a drawing that gets stuck is tried again, and one that never comes doesn’t cost the others', mac, async () => {
+  const dir = folder(), deck = deckIn(dir), tool = path.join(folder(), 'draw')
+  // Gets stuck the first two times on slide 2, and on the slide named in STUCK every time.
+  fs.writeFileSync(tool, `#!/bin/sh\necho x >> "$3/tries"\nn=$(wc -l < "$3/tries")\ncase "$(basename "$3")" in $STUCK) exec sleep 60;; slide1) [ $n -lt 3 ] && exec sleep 60;; esac\nexec /usr/bin/qlmanage "$@"\n`, { mode: 0o755 })
+  deck('menu.pptx', 4)
+  const read = async (stuck, ...files) => { const out = folder(); Object.assign(process.env, { DRAW_WITH: tool, DRAW_FOR: '1500', STUCK: stuck }); try { return [await readMade(dir, binary(...files), out), out] } finally { for (const k of ['DRAW_WITH', 'DRAW_FOR', 'STUCK']) delete process.env[k] } }
+  const [[[fine], from], [[most], most_], [[none]]] = [await read('no', 'menu.pptx'), await read('slide3', 'menu.pptx'), await read('*', 'menu.pptx')]
+  const tall = (m, at) => m.pictures.reduce((sum, p) => sum + fs.readFileSync(path.join(at, p)).readUInt32BE(20), 0) / 2
+  assert.deepEqual([fine.all, fine.missing, tall(fine, from)], [true, undefined, 4 * 550])
+  assert.deepEqual([most.all, most.missing, tall(most, most_)], [false, [4], 4 * 550]) // its place is kept, so the order stays clear
+  assert.match(tellMade([most], most_, 'files'), /Slide 4 couldn’t be drawn here.*not a fault/)
+  assert.deepEqual([none.pictures, none.all, !!none.words], [[], false, true]) // nothing could be drawn, but its words are there
 })
 
 test('documents a project already had are read too', mac, async () => {

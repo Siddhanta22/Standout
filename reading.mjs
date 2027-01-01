@@ -304,28 +304,44 @@ async function slidePages(file, dir) {
   const book = await part(file, 'ppt/presentation.xml'), list = /(<p:sldIdLst>)([\s\S]*?)(<\/p:sldIdLst>)/.exec(book), slides = list?.[2].match(/<p:sldId\s[^>]*?(?:\/>|>[\s\S]*?<\/p:sldId>)/g) ?? []
   if (slides.length < 2) return null
   const [, wide, high] = /<p:sldSz\b(?=[^>]*\scx="(\d+)")(?=[^>]*\scy="(\d+)")/.exec(book) ?? [0, 16, 9], first = slides.slice(0, MOST_SLIDES), pages = []
-  for (let i = 0; i < first.length; i += 3) pages.push(...await Promise.all(first.slice(i, i + 3).map(async (slide, k) => {
-    const own = path.join(dir, `slide${i + k}`), copy = path.join(own, 'it.pptx')
-    fs.mkdirSync(path.join(own, 'ppt'), { recursive: true })
-    fs.copyFileSync(file, copy)
-    fs.writeFileSync(path.join(own, 'ppt/presentation.xml'), book.replace(list[0], () => list[1] + slide + list[3]))
-    await run('/usr/bin/zip', ['-q', copy, 'ppt/presentation.xml'], { cwd: own })
-    return (await previewPages(copy, own))[0]
-  })))
-  if (pages.some((p) => !p)) throw new Error('a slide couldn’t be drawn')
+  for (let i = 0; i < first.length; i += 3) {
+    const some = await Promise.all(first.slice(i, i + 3).map(async (slide, k) => {
+      const own = path.join(dir, `slide${i + k}`), copy = path.join(own, 'it.pptx')
+      fs.mkdirSync(path.join(own, 'ppt'), { recursive: true })
+      fs.copyFileSync(file, copy)
+      fs.writeFileSync(path.join(own, 'ppt/presentation.xml'), book.replace(list[0], () => list[1] + slide + list[3]))
+      await run('/usr/bin/zip', ['-q', copy, 'ppt/presentation.xml'], { cwd: own })
+      return (await previewPages(copy, own).catch(() => []))[0] ?? null
+    }))
+    pages.push(...some)
+    if (!pages.some(Boolean)) throw new Error('its slides couldn’t be drawn') // then the rest won't be either
+  }
+  const missing = pages.flatMap((p, i) => (p ? [] : [i + 1]))
   const page = path.join(dir, 'slides.html')
   // Each keeps its own styles. No doctype, because macOS writes sizes without units, and no embedded pages, which a hidden browser leaves blank.
-  fs.writeFileSync(page, `<meta charset="utf-8">${fonts()}<body style="margin:0;background:#aab0bb">${pages.map((p) => {
+  fs.writeFileSync(page, `<meta charset="utf-8">${fonts()}<body style="margin:0;background:#aab0bb">${pages.map((p, i) => {
+    const tall = Math.round(960 * high / wide) + 10
+    if (!p) return `<div style="width:976px;height:${tall}px;text-align:center;color:#333;font:24px/${tall}px Arial">Slide ${i + 1} isn’t shown here</div>` // in its place, so the order stays clear
     const html = fs.readFileSync(p, 'utf8'), at = `${pathToFileURL(path.dirname(p)).href}/`
-    return `<div style="position:relative;overflow:hidden;width:976px;height:${Math.round(960 * high / wide) + 10}px"><template shadowrootmode="open">${html.replace(/(<img\s[^>]*?src=")(?=Attachment)/g, (tag) => tag + at)}</template></div>`
+    return `<div style="position:relative;overflow:hidden;width:976px;height:${tall}px"><template shadowrootmode="open">${html.replace(/(<img\s[^>]*?src=")(?=Attachment)/g, (tag) => tag + at)}</template></div>`
   }).join('')}`)
-  return { pages: [page], all: slides.length <= MOST_SLIDES }
+  return { pages: [page], all: slides.length <= MOST_SLIDES && !missing.length, missing }
+}
+
+// On a busy computer, macOS sometimes never answers the tool that draws these. Drawn again, it nearly always does. The last time it
+// gets long enough for a very big file.
+async function draw(file, dir, made) {
+  const limits = process.env.DRAW_FOR ? Array(4).fill(+process.env.DRAW_FOR) : [8000, 8000, 8000, 30_000] // the other one is for the tests
+  for (const [i, timeout] of limits.entries()) {
+    try { return await run(process.env.DRAW_WITH || '/usr/bin/qlmanage', ['-p', '-o', dir, file], { timeout, killSignal: 'SIGKILL' }) } catch (e) { if (!e.killed || i === limits.length - 1) throw e }
+    fs.rmSync(made, { recursive: true, force: true }) // what it left half done
+  }
 }
 
 // The pages macOS draws for a preview, one for each sheet.
 async function previewPages(file, dir) {
-  await run('/usr/bin/qlmanage', ['-p', '-o', dir, file])
   const made = path.join(dir, `${path.basename(file)}.qlpreview`), first = path.join(made, 'Preview.html')
+  await draw(file, dir, made)
   if (!fs.existsSync(first)) return []
   if (ext(file) === 'docx') await dressWord(file, first).catch(() => {}) // then it only looks a little plainer
   for (const f of fs.readdirSync(made).filter((n) => n.endsWith('.html'))) fs.appendFileSync(path.join(made, f), fonts())
@@ -339,7 +355,7 @@ async function previewPages(file, dir) {
 
 // ---------- One file, and all of them ----------
 
-// { words, pictures, all }: its text, its pictures (saved as `to`-1.png and so on), and whether those show all of it. Null if it can't be read.
+// { words, pictures, all, missing }: its text, its pictures (saved as `to`-1.png and so on), and whether those show all of it. Null if it can't be read.
 async function readFile(file, to, room, look) {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-cache-${process.pid}-`)), kind = ext(file)
   try {
@@ -368,13 +384,13 @@ async function readFile(file, to, room, look) {
     const sheets = kind === 'xlsx' ? await readSheets(file) : null
     let words = sheets ? sheetWords(sheets) : kind === 'pptx' ? await slideWords(file) : ['docx', 'doc', 'rtf', 'odt'].includes(kind) ? await wordWords(file) : kind === 'epub' ? await bookWords(file) : ''
     const pictures = []
-    let all = true
+    let all = true, missing = []
     if (room) try {
       const start = drawn(file) && fs.statSync(file).size > 500_000 // a long table takes macOS very long, and only its start is pictured
       if (start) fs.writeFileSync(path.join(dir, path.basename(file)), fs.readFileSync(file, 'utf8').slice(0, 200_000).replace(/\n[^\n]*$/, '\n'))
       if (start) all = false
       const deck = kind === 'pptx' ? await slidePages(file, dir) : null
-      if (deck) all = deck.all
+      if (deck) ({ all, missing } = deck)
       const pages = deck?.pages ?? await previewPages(sheets ? await filledIn(file, sheets, dir) : start ? path.join(dir, path.basename(file)) : file, dir), browser = pages.length ? await look() : null
       for (const page of browser ? pages : []) {
         const left = Math.min(room, MOST_PER_FILE) - pictures.length
@@ -384,7 +400,7 @@ async function readFile(file, to, room, look) {
         if (!words && !drawn(file)) words = (await browser.send('Runtime.evaluate', { expression: 'document.body.innerText', returnByValue: true })).result.value ?? ''
       }
     } catch (e) { console.log(`  (no picture of ${path.basename(file)}: ${e.message})`) }
-    return words.trim() || pictures.length ? { words, pictures, all: all && pictures.length > 0 } : null
+    return words.trim() || pictures.length ? { words, pictures, all: all && pictures.length > 0, ...(pictures.length && missing.length && { missing }) } : null
   } catch { return null } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }) }
 }
 
@@ -406,7 +422,7 @@ export async function readMade(copy, files, out, { hasPage = false, from = 1 } =
       room -= r.pictures.length
       const words = r.words.trim()
       if (words) fs.writeFileSync(path.join(out, `${from + i}.txt`), words.slice(0, MOST_WORDS))
-      made.push({ path: file, ...(words && { words: `${from + i}.txt` }), pictures: r.pictures.map((f) => path.basename(f)), all: r.all && words.length <= MOST_WORDS })
+      made.push({ path: file, ...(words && { words: `${from + i}.txt` }), pictures: r.pictures.map((f) => path.basename(f)), all: r.all && words.length <= MOST_WORDS, ...(r.missing && { missing: r.missing }) })
     }
   } finally { await browser?.close() }
   return made
@@ -443,7 +459,7 @@ export function tellMade(made = [], from, folder) {
     if (!m.words && !m.pictures?.length) return `- ${m.path}: nobody could look inside this file. Say nothing about what is in it.`
     const text = m.words ? fs.readFileSync(path.join(from, m.words), 'utf8') : '', shown = text.slice(0, left)
     left -= shown.length
-    const seen = m.pictures?.length ? ` How it looks: ${m.pictures.map((_, i) => `${folder}/${flat(m.path)}-${i + 1}.png`).join(', ')}${m.all ? '' : ', which show only part of it'}.` : ' There is no picture of it, so say nothing about how it looks.'
+    const seen = m.pictures?.length ? ` How it looks: ${m.pictures.map((_, i) => `${folder}/${flat(m.path)}-${i + 1}.png`).join(', ')}${m.all ? '' : ', which show only part of it'}.${m.missing ? ` Slide${m.missing.length > 1 ? 's' : ''} ${m.missing.join(', ')} couldn’t be drawn here. That is not a fault of the file, so judge ${m.missing.length > 1 ? 'those' : 'that one'} by the words alone.` : ''}` : ' There is no picture of it, so say nothing about how it looks.'
     const cut = text.length >= MOST_WORDS ? ' Only the first part of its words could be kept.' : ''
     return `- ${m.path}${m.byMaker ? ' (from a readable copy its maker made)' : ''}:${seen}${cut}${text ? `\n<file name="${m.path}">\n${shown}${shown.length < text.length ? `\n… The rest is in ${folder}/${flat(m.path)}.txt. Read it.` : ''}\n</file>` : ''}`
   }).join('\n')
