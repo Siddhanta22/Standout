@@ -59,6 +59,39 @@ test('a pie has a slice for every value, and its words give the value and the sh
   assert.equal(draw(chart('pie', ser('All', [7, 0, 0]), '')).match(/<path/g).length, 1) // all of it, and still there
 })
 
+// The next ones are what PowerPoint and Word themselves do with such a chart.
+const large = (xml, more) => drawChart(readChart(xml, theme), 787, 425, more), levels = (svg) => said(svg).filter((t) => /^-?\d+%?$/.test(t))
+test('the steps of the axis are as fine as in PowerPoint', () => {
+  assert.deepEqual(levels(large(chart('bar', `<c:grouping val="stacked"/>${ser('A', [30, 20, 10])}${ser('B', [10, 20, 30])}`))), ['0', '5', '10', '15', '20', '25', '30', '35', '40', '45'])
+  assert.deepEqual(levels(large(chart('bar', ser('Change', [5, -3, 2])))), ['-4', '-3', '-2', '-1', '0', '1', '2', '3', '4', '5', '6'])
+  assert.equal(levels(large(SAMPLES.whole)).length, 11)
+})
+
+test('names stay at the zero line, or at the bottom when the file says so', () => {
+  const at = (svg, t) => +new RegExp(`y="([\\d.]+)"[^>]*>${t}<`).exec(svg)[1], low = SAMPLES.below.replace('<c:catAx><c:delete val="0"/>', '<c:catAx><c:delete val="0"/><c:tickLblPos val="low"/>')
+  assert.ok(at(large(SAMPLES.below), 'Oct') < at(large(SAMPLES.below), '-2') && at(large(low), 'Oct') > at(large(low), '-4'))
+})
+
+test('the key of a pile reads from the top, an area can reach the edges, and dots have their own colour', () => {
+  const key = (svg) => said(svg).filter((t) => t === 'A' || t === 'B')
+  assert.deepEqual(key(large(SAMPLES.stacked)), ['B', 'A'])
+  const left = (svg) => +/<path d="M([\d.]+)/.exec(svg)[1], edge = axes('<c:crossBetween val="midCat"/>')
+  assert.ok(left(large(chart('area', ser('A', [5, 9, 7]), edge))) < left(large(chart('area', ser('A', [5, 9, 7])))) - 50)
+  const line = (more) => large(chart('line', `${ser('A', [5, 9, 7], { more: `<c:spPr><a:ln w="38100"><a:solidFill><a:srgbClr val="A43D24"/></a:solidFill></a:ln></c:spPr>${more}` })}`))
+  assert.match(line('<c:marker><c:symbol val="circle"/></c:marker>'), /<circle[^>]*fill="#1B6B52"/); assert.doesNotMatch(line(''), /<circle/)
+})
+
+test('a long name at the edge of an area is not cut off', () => {
+  const svg = large(chart('area', ser('A', [5, 9, 7]).replaceAll('Nov', 'November'), axes('<c:crossBetween val="midCat"/>'))), x = +/x="([\d.]+)"[^>]*>November</.exec(svg)[1]
+  assert.ok(x + 8 * 10 * 0.54 / 2 <= 787, x)
+})
+
+test('Word puts a thin line around a chart that says nothing about it', () => {
+  const frame = /<path d="M0\.5 0\.5H/
+  assert.match(large(SAMPLES.lying, { word: true }), frame); assert.doesNotMatch(large(SAMPLES.lying), frame)
+  assert.doesNotMatch(large(SAMPLES.lying.replace('</c:chartSpace>', '<c:spPr><a:ln><a:noFill/></a:ln></c:spPr></c:chartSpace>'), { word: true }), frame)
+})
+
 test('a lighter shade of a theme colour is worked out', () => {
   const [b] = bars(draw(chart('bar', ser('A', [1], { more: fill('<a:schemeClr val="tx1"><a:lumMod val="50000"/><a:lumOff val="50000"/></a:schemeClr>') }))))
   assert.equal(b.colour, '#5991C8') // #112233 is hsl(210, 50%, 13.3%), and half of that and 50 more makes hsl(210, 50%, 56.7%)

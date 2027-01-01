@@ -196,7 +196,7 @@ async function chartsBack(file, made, page) {
   if (!charts.length || html.match(empty)?.length !== charts.length) return
   let n = 0
   fs.writeFileSync(page, html.replace(empty, (box) => {
-    const { chart, size: [w, h] } = charts[n++], svg = drawChart(chart, w, h), name = `chart${n}.svg`
+    const { chart, size: [w, h] } = charts[n++], svg = drawChart(chart, w, h, { word: true }), name = `chart${n}.svg`
     if (!svg) return box
     fs.writeFileSync(path.join(made, name), svg)
     return `<div><img src="${name}" style="max-width:100%"></div>`
