@@ -7,8 +7,11 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readPdf } from './attached.mjs'
 import { openBrowser } from './browser.mjs'
+import { BUILT_IN, attribute, dressed, escaped, plain } from './office.mjs'
+import { ABOUT, chartWords, drawChart, readChart, themeOf } from './charts.mjs'
 import { copyFolder } from './system.mjs'
 
+export { dressed }
 const MOST_PICTURES = 16, MOST_PER_FILE = 4, MOST_WORDS = 5_000_000, MOST_INLINE = 60_000, TALLEST = 1600
 export const RESULTS = 'both-results', READABLE = 'both-readable' // removed or thrown away afterwards, never part of a version
 
@@ -24,8 +27,7 @@ const support = (file) => is('ttf otf woff woff2 eot ico icns pyc wasm so dylib 
 export const canOpen = (file) => picture(file) || document(file)
 
 const run = (cmd, args, options = {}) => new Promise((ok, no) => execFile(cmd, args, { timeout: 30_000, maxBuffer: 50 << 20, ...options }, (e, out) => (e ? no(e) : ok(out))))
-const plain = (xml) => xml.replace(/<[^>]*>/g, '').replace(/&(lt|gt|quot|apos|#\d+|#x[\da-f]+);/gi, (_, c) => ({ lt: '<', gt: '>', quot: '"', apos: "'" })[c.toLowerCase()] ?? String.fromCodePoint(Math.min(/^#x/i.test(c) ? parseInt(c.slice(2), 16) : +c.slice(1), 0x10ffff))).replace(/&amp;/g, '&')
-const escaped = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
 const inOrder = (a, b) => a.localeCompare(b, 'en', { numeric: true })
 const partsOf = async (file) => (await run('/usr/bin/unzip', ['-Z1', file])).split('\n').filter(Boolean)
 const part = (file, name) => run('/usr/bin/unzip', ['-p', file, name.replace(/[[\]*?\\]/g, '\\$&')])
@@ -107,19 +109,7 @@ export function workOut(formula, valueAt, sheet) {
   } catch { return undefined }
 }
 
-// How a number looks with its format, such as £22.50 for 22.5. Undefined for formats this doesn't know.
-const BUILT_IN = { 1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%' }
-export function dressed(value, code) {
-  if (typeof value !== 'number' || !code || code === 'General') return undefined
-  const parts = code.split(';'), part = value < 0 && parts[1] ? parts[1] : value === 0 && parts[2] ? parts[2] : parts[0], own = part !== parts[0] || value >= 0
-  const text = part.replace(/\[\$([^\]-]*)[^\]]*\]/g, '"$1"').replace(/\[[^\]]*\]|_.|\*./g, ''), pieces = text.match(/"[^"]*"|\\.|[#0,.?]+|[^"\\#0,.?]+/g) ?? [], at = pieces.findIndex((p) => /^[#0,.?]+$/.test(p) && /[#0?]/.test(p))
-  if (at < 0 || pieces.some((p, i) => i !== at && !/^["\\]/.test(p) && /[a-z@/?#0]/i.test(p))) return undefined
-  const digits = pieces[at], [whole, after = ''] = digits.split('.'), least = (after.match(/0/g) ?? []).length
-  const number = (Math.abs(value) * (/%/.test(text) ? 100 : 1)).toLocaleString('en-US', { useGrouping: whole.includes(','), minimumFractionDigits: least, maximumFractionDigits: after.length })
-  return `${own ? '' : '-'}${pieces.map((p, i) => (i === at ? number : p.startsWith('"') ? p.slice(1, -1) : p.startsWith('\\') ? p[1] : p)).join('')}`.trim()
-}
 
-const attribute = (tag, name) => { const v = new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1]; return v === undefined ? v : plain(v) }
 async function readSheets(file) {
   const parts = await partsOf(file), get = async (name) => (parts.includes(name) ? part(file, name) : '')
   const bare = async (name) => { const xml = await get(name); return /<\w+:(workbook|sst|styleSheet)[\s>]/.test(xml) ? xml.replace(/<(\/?)\w+:/g, '<$1') : xml }
@@ -190,34 +180,42 @@ async function wordWords(file) {
   if (ext(file) !== 'docx') return body
   const parts = await partsOf(file), more = []
   for (const p of parts.filter((x) => /^word\/(header|footer|footnotes|comments)\d*\.xml$/.test(x)).sort(inOrder)) { const text = paragraphs(await part(file, p), 'w'); if (text) more.push(`${/(\w+?)\d*\.xml$/.exec(p)[1]}: ${text}`) }
-  return [body.trim(), ...new Set(more)].join('\n\n')
+  const charts = await chartsInWord(file, parts).then((all) => all.map((c) => chartWords(c.chart))).catch(() => [])
+  return [body.trim(), ...new Set(more), ...(charts.length ? [`Charts in it, in order:\n${charts.join('\n')}`, ABOUT] : [])].join('\n\n')
 }
-const CHARTS = 'About the charts: the pictures draw them roughly, with their own colours, number style, labels and axes. PowerPoint shows them as the lines in [brackets] say. So where a picture differs from those, that is not a fault: go by the lines, and never mention the difference.'
-// macOS draws the charts of a slide with its own colours, numbers and axes, so judges get the real ones from the file.
-function chartWords(xml, theme) {
-  const x = xml.replace(/<(\/?)\w+:/g, '<$1'), inside = (from, tag) => new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`).exec(from)?.[1] ?? '', on = (from, tag) => { const t = new RegExp(`<${tag}(\\s[^>]*)?/?>`).exec(from)?.[0]; return !!t && !/val="(0|false)"/.test(t) }
-  const kind = /<(\w+)Chart>/.exec(x)?.[1] ?? 'other', line = /line|scatter|radar/i.test(kind), title = plain(inside(x.replace(/<(cat|val)Ax>[\s\S]*?<\/\1Ax>/g, ''), 'title')).trim(), axis = inside(x, 'valAx')
-  const own = (from) => { const t = /<numFmt\s[^>]*>/.exec(from)?.[0]; return t && !/sourceLinked="(1|true)"/.test(t) ? attribute(t, 'formatCode') : undefined }
-  const points = (from) => Object.fromEntries([...from.matchAll(/<pt idx="(\d+)"[^>]*>[\s\S]*?<v>([\s\S]*?)<\/v>/g)].map(([, i, v]) => [i, plain(v)]))
-  const series = [...x.matchAll(/<ser>([\s\S]*?)<\/ser>/g)].map(([, ser]) => {
-    const names = points(inside(ser, 'cat') || inside(ser, 'xVal')), values = inside(ser, 'val') || inside(ser, 'yVal'), code = own(inside(x, 'dLbls')) ?? own(axis) ?? plain(inside(values, 'formatCode')), all = Object.entries(points(values))
-    const colours = [...ser.replace(/<(marker|dLbls)>[\s\S]*?<\/\1>/g, '').matchAll(/<spPr>([\s\S]*?)<\/spPr>/g)].map(([, p]) => /<(srgbClr|schemeClr) val="(\w+)"/.exec(line ? p : p.replace(/<ln[\s>][\s\S]*?<\/ln>/g, ''))).filter(Boolean).map(([, how, c]) => (how === 'srgbClr' ? `#${c}` : theme[c] ?? c))
-    return { colours, text: `${plain(inside(ser, 'tx').replace(/<f>[\s\S]*?<\/f>/g, '')).trim() || 'Values'}: ${all.slice(0, 12).map(([i, v]) => `${names[i] ?? +i + 1} ${dressed(+v, code) ?? v}`).join(', ')}${all.length > 12 ? ', …' : ''}` }
-  })
-  const colours = [...new Set(series.flatMap((s) => s.colours))], themed = Object.entries(theme).filter(([k]) => k.startsWith('accent')).map(([, c]) => c).slice(0, Math.max(series.length, 1))
-  return `[${kind} chart${title ? ` "${title}"` : ''}. ${series.map((s) => s.text).join('; ')}. Colours: ${colours.join(', ') || `the deck’s theme${themed.length ? `, ${themed.join(', ')}` : ''}`}. Numbers on it: ${on(x, 'showVal') ? 'yes' : 'no'}.${axis ? ` Number axis: ${on(axis, 'delete') ? 'hidden' : 'shown'}.` : ''}]`
+// The charts of a Word file in the order they come, each with its size.
+async function chartsInWord(file, parts) {
+  if (!parts.some((p) => /^word\/charts\/chart\d*\.xml$/.test(p)) || !parts.includes('word/_rels/document.xml.rels')) return []
+  const [body, links, theme] = [await part(file, 'word/document.xml'), targetsIn(await part(file, 'word/_rels/document.xml.rels'), 'word'), await themeIn(file, parts)]
+  const found = [...body.matchAll(/<w:drawing>[\s\S]*?<\/w:drawing>/g)].map(([d]) => ({ at: links[/<c:chart\s[^>]*r:id="([^"]+)"/.exec(d)?.[1]], size: /<wp:extent\s[^>]*cx="(\d+)"[^>]*cy="(\d+)"/.exec(d)?.slice(1).map((v) => Math.round(v / 12_700)) })).filter((c) => parts.includes(c.at))
+  return Promise.all(found.map(async (c) => ({ chart: readChart(await part(file, c.at), theme), size: c.size ?? [0, 0] })))
 }
+// macOS leaves only an empty box where a chart belongs. They are put back when there is one box for each.
+async function chartsBack(file, made, page) {
+  const charts = await chartsInWord(file, await partsOf(file)), empty = /<div style="border:1px solid transparent;"><span>\s*<\/span><\/div>/g, html = fs.readFileSync(page, 'utf8')
+  if (!charts.length || html.match(empty)?.length !== charts.length) return
+  let n = 0
+  fs.writeFileSync(page, html.replace(empty, (box) => {
+    const { chart, size: [w, h] } = charts[n++], svg = drawChart(chart, w, h, { word: true }), name = `chart${n}.svg`
+    if (!svg) return box
+    fs.writeFileSync(path.join(made, name), svg)
+    return `<div><img src="${name}" style="max-width:100%"></div>`
+  }))
+}
+// What each link in a file leads to.
+const targetsIn = (xml, top) => Object.fromEntries([...xml.matchAll(/<Relationship\s[^>]*>/g)].map(([t]) => [attribute(t, 'Id'), attribute(t, 'Target').replace(/^.*?(?=(slides|charts)\/)/, `${top}/`)]))
+const themeIn = async (file, parts) => { const first = parts.filter((p) => /^(ppt|word)\/theme\/theme\d+\.xml$/.test(p)).sort(inOrder)[0]; return themeOf(first ? await part(file, first) : '') }
 async function slideWords(file) {
   const parts = await partsOf(file), slides = parts.filter((p) => /^ppt\/slides\/slide\d+\.xml$/.test(p)).sort(inOrder)
   if (!slides.length) throw new Error('no slides')
-  const look = parts.filter((p) => /^ppt\/theme\/theme\d+\.xml$/.test(p)).sort(inOrder)[0], theme = Object.fromEntries([...(look ? await part(file, look) : '').matchAll(/<a:(dk\d|lt\d|accent\d)>\s*<a:\w+ [^>]*?(?:lastClr|val)="([\dA-Fa-f]{6})"/g)].map(([, k, c]) => [k, `#${c}`]))
+  const theme = await themeIn(file, parts)
   const words = await Promise.all(slides.map(async (p, i) => {
     const links = parts.includes(p.replace('slides/', 'slides/_rels/') + '.rels') ? await part(file, p.replace('slides/', 'slides/_rels/') + '.rels') : '', notes = /notesSlides\/(notesSlide\d+\.xml)/.exec(links)?.[1]
     const said = notes && parts.includes(`ppt/notesSlides/${notes}`) ? paragraphs(await part(file, `ppt/notesSlides/${notes}`), 'a') : ''
-    const charts = await Promise.all([...new Set([...links.matchAll(/charts\/(chart\d*\.xml)"/g)].map((m) => `ppt/charts/${m[1]}`))].filter((c) => parts.includes(c)).map(async (c) => chartWords(await part(file, c), theme)))
+    const charts = await Promise.all([...new Set([...links.matchAll(/charts\/(chart\d*\.xml)"/g)].map((m) => `ppt/charts/${m[1]}`))].filter((c) => parts.includes(c)).map(async (c) => chartWords(readChart(await part(file, c), theme))))
     return `Slide ${i + 1}\n${paragraphs(await part(file, p), 'a') || '(no words)'}${charts.map((c) => `\n${c}`).join('')}${said ? `\nNotes: ${said}` : ''}`
   }))
-  return [...words, ...(words.some((w) => /^\[\w+ chart/m.test(w)) ? [CHARTS] : [])].join('\n\n')
+  return [...words, ...(words.some((w) => /^\[\w+ chart/m.test(w)) ? [ABOUT] : [])].join('\n\n')
 }
 async function bookWords(file) {
   const pages = (await partsOf(file)).filter((p) => /\.x?html?$/i.test(p)).slice(0, 200)
@@ -341,7 +339,7 @@ async function slidePages(file, dir) {
     const tall = Math.round(960 * high / wide) + 10
     if (!p) return `<div style="width:976px;height:${tall}px;text-align:center;color:#333;font:24px/${tall}px Arial">Slide ${i + 1} isn’t shown here</div>` // in its place, so the order stays clear
     const html = fs.readFileSync(p, 'utf8'), at = `${pathToFileURL(path.dirname(p)).href}/`
-    return `<div style="position:relative;overflow:hidden;width:976px;height:${tall}px"><template shadowrootmode="open">${html.replace(/(<img\s[^>]*?src=")(?=Attachment)/g, (tag) => tag + at)}</template></div>`
+    return `<div style="position:relative;overflow:hidden;width:976px;height:${tall}px"><template shadowrootmode="open"><style>div.slide{background:#fff}</style>${html.replace(/(<img\s[^>]*?src=")(?=Attachment)/g, (tag) => tag + at)}</template></div>`
   }).join('')}`)
   return { pages: [page], all: slides.length <= MOST_SLIDES && !missing.length, missing }
 }
@@ -356,13 +354,43 @@ async function draw(file, dir, made) {
   }
 }
 
+// macOS draws a chart in the wrong colours, without its number style, and a pie as one dark circle. So the usual kinds are drawn here
+// from the file, in the same place on the slide.
+async function ownCharts(file, made, page) {
+  const parts = await partsOf(file), html = fs.readFileSync(page, 'utf8'), drawnByMac = /<img src="Attachment\d+\.pdf"/
+  if (!drawnByMac.test(html)) return
+  const [book, links, theme] = [await part(file, 'ppt/presentation.xml'), await part(file, 'ppt/_rels/presentation.xml.rels'), await themeIn(file, parts)]
+  const targets = (xml) => targetsIn(xml, 'ppt'), slides = targets(links)
+  const wide = +(/<p:sldSz\b[^>]*\scx="(\d+)"/.exec(book)?.[1] ?? 0), scale = 960 / wide, order = [...(/<p:sldIdLst>[\s\S]*?<\/p:sldIdLst>/.exec(book)?.[0] ?? '').matchAll(/\sr:id="([^"]+)"/g)].map((m) => slides[m[1]])
+  const [head, ...pages] = html.split(/(?=<div class="slide")/)
+  if (!wide || pages.length !== order.length) return
+  let n = 0
+  const fixed = await Promise.all(pages.map(async (own, i) => {
+    if (!drawnByMac.test(own)) return own
+    const charts = targets(await part(file, order[i].replace('slides/', 'slides/_rels/') + '.rels')), xml = await part(file, order[i])
+    const frames = [...xml.matchAll(/<p:graphicFrame[\s>][\s\S]*?<\/p:graphicFrame>/g)].map(([f]) => {
+      const [, x, y] = /<a:off x="(-?\d+)" y="(-?\d+)"/.exec(f) ?? [], [, w, h] = /<a:ext cx="(\d+)" cy="(\d+)"/.exec(f) ?? [], id = /<c:chart\s[^>]*r:id="([^"]+)"/.exec(f)?.[1]
+      return { at: [y, x, w, h].map((v) => v * scale), chart: charts[id] }
+    }).filter((f) => parts.includes(f.chart))
+    for (const [tag, style] of own.matchAll(/<img src="Attachment\d+\.pdf" style="([^"]*)"[^>]*>/g)) {
+      const at = ['top', 'left', 'width', 'height'].map((k) => parseFloat(new RegExp(`(?:^|[\\s;])${k}:\\s*(-?[\\d.]+)`).exec(style)?.[1])), frame = frames.find((f) => f.at.every((v, k) => Math.abs(v - at[k]) < 2))
+      const svg = frame && drawChart(readChart(await part(file, frame.chart), theme), Math.round(frame.at[2]), Math.round(frame.at[3]))
+      if (svg) { const name = `Attachment-chart${n++}.svg`; fs.writeFileSync(path.join(made, name), svg); own = own.replace(tag, tag.replace(/Attachment\d+\.pdf/, name)) }
+    }
+    return own
+  }))
+  fs.writeFileSync(page, head + fixed.join(''))
+}
+
 // The pages macOS draws for a preview, one for each sheet.
 async function previewPages(file, dir) {
   const made = path.join(dir, `${path.basename(file)}.qlpreview`), first = path.join(made, 'Preview.html')
   await draw(file, dir, made)
   if (!fs.existsSync(first)) return []
+  if (ext(file) === 'docx') await chartsBack(file, made, first).catch(() => {})
   if (ext(file) === 'docx') await dressWord(file, first).catch(() => {}) // then it only looks a little plainer
   for (const f of fs.readdirSync(made).filter((n) => n.endsWith('.html'))) fs.appendFileSync(path.join(made, f), fonts())
+  if (ext(file) === 'pptx') await ownCharts(file, made, first).catch(() => {}) // then they look the way macOS draws them
   for (const f of fs.readdirSync(made).filter((n) => n.endsWith('.pdf'))) { // charts, which a browser doesn't show inside a page
     await run('/usr/bin/sips', ['-s', 'format', 'png', path.join(made, f), '--out', path.join(made, `${f}.png`)]).catch(() => {})
     if (fs.existsSync(path.join(made, `${f}.png`))) for (const page of fs.readdirSync(made).filter((n) => n.endsWith('.html'))) fs.writeFileSync(path.join(made, page), fs.readFileSync(path.join(made, page), 'utf8').replaceAll(`"${f}"`, `"${f}.png"`))
@@ -445,7 +473,11 @@ export async function readMade(copy, files, out, { hasPage = false, from = 1, op
         browser ??= await open()
         if (!browser) throw new Error('no browser')
         return await use(browser)
-      } catch (e) { await close(); if (again || mayOpen <= 0) throw e }
+      } catch (e) {
+        await close()
+        fs.appendFileSync(path.join(out, 'browser.txt'), `${new Date().toISOString()} ${e.message}, ${Math.round(os.freemem() / 2 ** 20)} MB free, load ${os.loadavg()[0].toFixed(1)}\n`) // to find out why, if it ever happens again
+        if (again || mayOpen <= 0) throw e
+      }
     }
   }
   try {

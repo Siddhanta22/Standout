@@ -142,7 +142,7 @@ function deckIn(dir) {
   const NAMES = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"', type = 'application/vnd.openxmlformats-officedocument.presentationml'
   const rel = (id, kind, to) => `<Relationship Id="${id}" Type="${REL}/${kind}" Target="${to}"/>`, EMPTY = '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>'
   return (name, count, more = {}) => zipped(dir, name, {
-    '[Content_Types].xml': `<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="${type}.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="${type}.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="${type}.slideLayout+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${Array.from({ length: count }, (_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="${type}.slide+xml"/>`).join('')}</Types>`,
+    '[Content_Types].xml': `<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/><Override PartName="/ppt/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/><Override PartName="/ppt/presentation.xml" ContentType="${type}.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="${type}.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="${type}.slideLayout+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${Array.from({ length: count }, (_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="${type}.slide+xml"/>`).join('')}</Types>`,
     '_rels/.rels': `<Relationships xmlns="${PACK}/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
     'ppt/presentation.xml': `<p:presentation ${NAMES}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="m"/></p:sldMasterIdLst><p:sldIdLst>${Array.from({ length: count }, (_, i) => `<p:sldId id="${256 + i}" r:id="r${i + 1}"/>`).join('')}</p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`,
     'ppt/_rels/presentation.xml.rels': `<Relationships xmlns="${PACK}/relationships">${Array.from({ length: count }, (_, i) => `<Relationship Id="r${i + 1}" Type="${REL}/slide" Target="slides/slide${i + 1}.xml"/>`).join('')}${rel('m', 'slideMaster', 'slideMasters/slideMaster1.xml')}</Relationships>`,
@@ -177,6 +177,47 @@ test('a chart on a slide comes with its real colours and number style', mac, asy
   assert.doesNotMatch(tellMade([plain], out, 'files'), /chart/i)
 })
 
+// A pie that is half red and half green, and the picture it should give.
+const C = 'http://schemas.openxmlformats.org/drawingml/2006/chart', A = 'http://schemas.openxmlformats.org/drawingml/2006/main', rels = (all) => `<Relationships xmlns="${PACK}/relationships">${all.map(([id, kind, to]) => `<Relationship Id="${id}" Type="${REL}/${kind}" Target="${to}"/>`).join('')}</Relationships>`
+const points = (all) => all.map((v, i) => `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`).join('')
+const slice = (i, c) => `<c:dPt><c:idx val="${i}"/><c:spPr><a:solidFill><a:srgbClr val="${c}"/></a:solidFill></c:spPr></c:dPt>`
+const PIE = `<c:chartSpace xmlns:c="${C}" xmlns:a="${A}" xmlns:r="${REL}"><c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:layout/><c:pieChart><c:varyColors val="1"/><c:ser><c:idx val="0"/><c:order val="0"/>${slice(0, 'E00000')}${slice(1, '00A000')}<c:cat><c:strRef><c:f>S!$A$1:$A$2</c:f><c:strCache><c:ptCount val="2"/>${points(['Bread', 'Cake'])}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>S!$B$1:$B$2</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="2"/>${points([1, 1])}</c:numCache></c:numRef></c:val></c:ser></c:pieChart></c:plotArea></c:chart><c:externalData r:id="rId1"/></c:chartSpace>`
+function halfRed(picture) {
+  const bmp = `${picture}.bmp`
+  execFileSync('/usr/bin/sips', ['-s', 'format', 'bmp', picture, '--out', bmp])
+  const b = fs.readFileSync(bmp), start = b.readUInt32LE(10), size = b.readUInt16LE(28) / 8
+  let red = 0, green = 0
+  for (let i = start; i + 2 < b.length; i += size) { const [blue, g, r] = [b[i], b[i + 1], b[i + 2]]; if (r > 190 && g < 60 && blue < 60) red++; if (g > 130 && r < 90 && blue < 90) green++ }
+  assert.ok(red > 5000 && Math.abs(red / green - 1) < 0.1, `${red} red and ${green} green`)
+}
+
+test('the picture of a slide shows its chart in the colours of the file', mac, async () => {
+  const dir = folder(), out = folder()
+  workbook(dir, 'book.xlsx')
+  deckIn(dir)('pie.pptx', 1, {
+    'ppt/slides/_rels/slide1.xml.rels': rels([['l', 'slideLayout', '../slideLayouts/slideLayout1.xml'], ['rId7', 'chart', '../charts/chart1.xml']]),
+    'ppt/slides/slide1.xml': `<p:sld xmlns:a="${A}" xmlns:r="${REL}" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="Chart"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="900000" y="900000"/><a:ext cx="10000000" cy="5000000"/></p:xfrm><a:graphic><a:graphicData uri="${C}"><c:chart xmlns:c="${C}" r:id="rId7"/></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>`,
+    'ppt/charts/_rels/chart1.xml.rels': rels([['rId1', 'package', '../embeddings/book.xlsx']]), 'ppt/embeddings/book.xlsx': fs.readFileSync(path.join(dir, 'book.xlsx')),
+    'ppt/charts/chart1.xml': PIE,
+  })
+  const [m] = await readMade(dir, binary('pie.pptx'), out)
+  halfRed(path.join(out, m.pictures[0]))
+})
+
+test('a chart in a Word file is in its picture, and in its words', mac, async () => {
+  const dir = folder(), out = folder(), type = 'application/vnd.openxmlformats-officedocument', W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main', say = (t) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`
+  workbook(dir, 'book.xlsx')
+  zipped(dir, 'report.docx', {
+    '[Content_Types].xml': `<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="xlsx" ContentType="${type}.spreadsheetml.sheet"/><Override PartName="/word/document.xml" ContentType="${type}.wordprocessingml.document.main+xml"/><Override PartName="/word/charts/chart1.xml" ContentType="${type}.drawingml.chart+xml"/></Types>`,
+    '_rels/.rels': rels([['r1', 'officeDocument', 'word/document.xml']]), 'word/_rels/document.xml.rels': rels([['rId5', 'chart', 'charts/chart1.xml']]),
+    'word/charts/chart1.xml': PIE, 'word/charts/_rels/chart1.xml.rels': rels([['rId1', 'package', '../embeddings/book.xlsx']]), 'word/embeddings/book.xlsx': fs.readFileSync(path.join(dir, 'book.xlsx')),
+    'word/document.xml': `<w:document xmlns:w="${W}" xmlns:r="${REL}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="${A}"><w:body>${say('Before')}<w:p><w:r><w:drawing><wp:inline><wp:extent cx="5000000" cy="2800000"/><wp:docPr id="1" name="Chart 1"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="${C}"><c:chart xmlns:c="${C}" r:id="rId5"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>${say('After')}</w:body></w:document>`,
+  })
+  const [m] = await readMade(dir, binary('report.docx'), out)
+  halfRed(path.join(out, m.pictures[0]))
+  assert.match(fs.readFileSync(path.join(out, m.words), 'utf8'), /pie chart.*Bread 1, Cake 1.*#E00000, #00A000[\s\S]*not a fault/)
+})
+
 test('slides are drawn one at a time, all in order, and a long deck says some are missing', mac, async () => {
   const dir = folder(), out = folder(), deck = deckIn(dir)
   deck('short.pptx', 3); deck('long.pptx', 14)
@@ -205,13 +246,15 @@ test('a hidden browser that gets stuck is replaced once, and a dead one doesn’
   const dir = folder(), tool = path.join(folder(), 'browser')
   fs.writeFileSync(tool, `#!/bin/sh\necho x >> "$0.starts"\n[ $(wc -l < "$0.starts") -le $(cat "$0.stuck") ] && exec sleep 60\nexec "${findBrowser()}" "$@"\n`, { mode: 0o755 })
   word(dir, 'a.docx', '<p>Hello</p>'); word(dir, 'b.docx', '<p>There</p>')
+  let out
   const read = async (stuck) => {
     fs.writeFileSync(`${tool}.stuck`, String(stuck)); fs.rmSync(`${tool}.starts`, { force: true })
-    const made = await readMade(dir, binary('a.docx', 'b.docx'), folder(), { open: () => openBrowser({ program: tool, step: 4000 }) })
+    const made = await readMade(dir, binary('a.docx', 'b.docx'), out = folder(), { open: () => openBrowser({ program: tool, step: 4000 }) })
     return [made.map((m) => m.pictures.length), fs.readFileSync(`${tool}.starts`, 'utf8').length / 2]
   }
   assert.deepEqual(await read(0), [[1, 1], 1]) // one browser for everything
   assert.deepEqual(await read(1), [[1, 1], 2])
+  assert.match(fs.readFileSync(path.join(out, 'browser.txt'), 'utf8'), /no answer to \S+ after 4 s/) // what happened is kept
   assert.deepEqual(await read(2), [[0, 1], 3]) // the first file does without, the next one gets a new browser
   assert.deepEqual(await read(99), [[0, 0], 4]) // and it doesn't go on for ever
 })
