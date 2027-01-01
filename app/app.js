@@ -55,7 +55,7 @@ setInterval(() => document.querySelectorAll('.word').forEach((x) => {
 let state = null
 let draft = ''
 let attached = [] // files waiting to go with it: { name, src, data } new ones, or { name, src, run, file } from an earlier request
-let ui = { telling: null, panel: null, watch: [], open: [], picks: {}, waiting: false, code: null, warn: null, fitting: [], listOpen: false, listClosed: false, deleting: null, renaming: null, more: [], folded: [], search: '', found: null, cancelling: false, trying: null, other: null, adding: null, notes: {}, installing: null, using: null, stopping: false, busy: false, change: null } // what's open on this page
+let ui = { telling: null, panel: null, watch: [], open: [], picks: {}, waiting: false, code: null, warn: null, fitting: [], listOpen: false, listClosed: false, deleting: null, renaming: null, more: [], folded: [], archive: false, search: '', found: null, cancelling: false, trying: null, other: null, adding: null, notes: {}, installing: null, using: null, stopping: false, busy: false, change: null } // what's open on this page
 
 // ---------- Small helpers ----------
 
@@ -149,6 +149,23 @@ addEventListener('popstate', () => {
 })
 
 // Opens the system's own folder window, where you can also make a new folder.
+// A project whose folder is gone, and not just moved. You show where it is.
+const goneHere = () => state.chats.find((x) => x.id === state.chat && x.gone)
+async function findFolder(folder, to) {
+  let r
+  try { r = await post('find', { folder, to }) } catch (e) { return say(whatWent(e)) } // it can stay open for minutes, and nothing else has to wait for it
+  acted++; state = r.state
+  ui.different = r.different ? { folder, to: r.different, name: r.name } : null
+  draw()
+  if (r.found) say(`Found it. This project is now in ${r.found}.`)
+  if (r.different) document.getElementById('use-folder')?.focus()
+}
+const isItThis = () => { const { folder, to, name } = ui.different; return [h('p', {}, h('b', {}, `${name} looks like another project`)), h('p.small', {}, `It doesn’t have the files ${folder.split('/').pop()} had. Use it for these chats anyway?`),
+  h('.row', {}, h('button.main', { type: 'button', id: 'use-folder', onclick: () => findFolder(folder, to) }, 'Use it'), button('Choose another', () => { ui.different = null; findFolder(folder) }))] }
+function missingFolder({ folder, project }) {
+  if (ui.different?.folder === folder) return h('.card.stack', { id: 'gone' }, isItThis())
+  return h('.card.stack', { id: 'gone' }, heading(`We can’t find the ${project} folder`), h('p', {}, 'It may have been deleted, or it’s on a disk that isn’t connected. Your chats and versions are still here.'), h('.row', {}, h('button.main', { type: 'button', id: 'find-here', onclick: () => findFolder(folder) }, 'Find it')))
+}
 async function chooseProject() {
   const chat = state.chat
   let r
@@ -261,6 +278,8 @@ async function send() {
   if (state.paused?.question) return sendAnswer()
   const { chat } = state, text = draft, files = attached
   if (!text.trim()) { say('Type what you want first.'); return focusAsk() }
+  if (sayingFit()) return sayFit()
+  if (goneHere() && !working()) { say('Find the folder first, and then send it.'); document.getElementById('gone')?.scrollIntoView({ block: 'center' }); return document.getElementById('find-here')?.focus() }
   if (working() || (state.next && goingOn() === null)) return sendLater()
   if (goingOn() === null) return askPick()
   askToNotify()
@@ -403,6 +422,14 @@ async function go(what, data = {}) {
 }
 async function fresh(folder) { await go('fresh', { folder }); focusAsk() }
 const reopen = (id) => go('reopen', { id })
+// Nothing is lost, so it isn't asked first.
+async function archive(id, away) {
+  const here = away && id === state.chat
+  if (!await act(away ? 'archive' : 'putback', { id })) return
+  if (here) { reset(); if (draft) drafts[id] = draft; draft = drafts.new ?? ''; delete drafts.new; drawn = ''; draw() }
+  say(away ? 'Archived. You’ll find it at the bottom of the list.' : 'It’s back in the list.')
+  ;(document.getElementById(away ? 'archived' : `chat-${id}`) ?? document.querySelector('#side .chat'))?.focus()
+}
 async function remove(id) {
   const here = id === state.chat
   if (!await act('delete', { id })) return
@@ -452,16 +479,28 @@ async function chooseFit(which) {
   ui.fitting = []; draw()
   if (r) document.getElementById('drop-fit')?.focus({ preventScroll: true })
 }
+// Your own answer, typed in the box below. It's about the question you're looking at, so the next one starts fresh.
+const fitKey = () => state.fit && (state.fit.asks || state.fit.error) && `${state.fit.id}/${ui.fitting.length}`
+const sayingFit = () => !!ui.fitElse && ui.fitElse === fitKey()
+const elseFit = () => h('button.else', { type: 'button', id: 'else-fit', 'aria-pressed': String(sayingFit()), onclick: () => { ui.fitElse = sayingFit() ? null : fitKey(); draw(); if (ui.fitElse) focusAsk() } }, svg(ICONS.pencil, 18), 'Something else…')
+async function sayFit() {
+  if (ui.busy) return
+  const text = draft, { chat, fit: { run, name, asks } } = state
+  if (attached.length) return say('Files can’t be added to this answer. Say it in words, or remove them first.')
+  draft = ''; pressedAt = Date.now(); ui.fitElse = null
+  if (asks) { await chooseFit({ text }); if (state.fit?.asks && !ui.fitting.length) giveBack(chat, text, []); return }
+  if (!await act('fit', { run, name, say: text })) giveBack(chat, text, [])
+}
 async function dropFit() { ui.fitting = []; if (await act('dropfit')) focusAsk() }
 // The version and the project changed the same thing. This takes the place of its card until it's settled.
 function fitting(t) {
   const { name, with: them, asks, error, names } = state.fit, mine = h('b.named', {}, face(name, 16), `${NAMES[name]}’s version`)
   if (error) return h('.card.stack', {}, heading('These don’t fit together yet'), h('p', {}, error), h('p', {}, 'Your project is just as it was. You can keep it that way, or put ', mine, ' over the newer changes. Undo would bring those back.'),
-    h('.row', {}, button('Keep my changes', dropFit, 'main'), button('Try again', async () => { ui.fitting = []; await act('fit', { run: t.id, name }) }), button('Replace them', () => use(t.id, name, true), 'link')))
+    h('.row', {}, button('Keep my changes', dropFit, 'main'), button('Try again', async () => { ui.fitting = []; await act('fit', { run: t.id, name }) }), button('Replace them', () => use(t.id, name, true), 'link')), elseFit())
   if (asks) {
     const at = asks[ui.fitting.length] ?? asks.at(-1), pick = (which, text) => h('button', { type: 'button', id: `pick-${which}`, onclick: () => chooseFit(which) }, h('b', {}, at[which]), h('span.small.soft', {}, text))
     return h('.card.stack', {}, asks.length > 1 && h('p.small.soft', {}, `${ui.fitting.length + 1} of ${asks.length}`), heading(at.question), h('p', {}, 'Your project says one thing and ', mine, ' says another.'),
-      h('.either', { role: 'group', 'aria-label': at.question }, pick('project', `In your project now, from ${others(them)}`), pick('version', 'From this chat')),
+      h('.either', { role: 'group', 'aria-label': at.question }, pick('project', `In your project now, from ${others(them)}`), pick('version', 'From this chat')), elseFit(),
       h('div', {}, button('Not now', dropFit, 'link')))
   }
   const [n] = names, watched = n && ui.watch.includes(n)
@@ -883,7 +922,7 @@ function sign(x) {
   return x.unseen && h('span.sign.new', {}, h('span.hidden', {}, 'Not opened yet'))
 }
 // Search is only there when they don't all fit, counting the ones folded away.
-const crowded = () => 130 + 52 * new Set(chatList().map((x) => x.folder)).size + 40 * chatList().length > innerHeight
+const crowded = () => { const all = chatList().filter((x) => !x.archived); return 130 + 52 * new Set(all.map((x) => x.folder)).size + 40 * all.length > innerHeight || all.length < chatList().length }
 let looking = 0
 async function look(text) {
   const mine = ++looking
@@ -905,6 +944,7 @@ async function saveName() {
 const flip = (what, folder) => { ui[what] = ui[what].includes(folder) ? ui[what].filter((f) => f !== folder) : [...ui[what], folder]; draw() }
 
 function chatLine(x) {
+  const act1 = (what, label, icon, onclick) => h('button', { type: 'button', id: `${what}-${x.id}`, title: label, 'aria-label': `${label} “${called(x).slice(0, 60)}”`, onclick }, svg(icon, 16))
   const when = new Date(x.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), name = called(x), back = (what) => document.getElementById(`${what}-${x.id}`)?.focus()
   if (ui.deleting === x.id) return h('.confirm', { role: 'group', 'aria-label': 'Delete this conversation?' }, h('p', {}, h('b', {}, 'Delete this conversation?')),
     h('p.small', {}, x.used ? 'Its saved versions go for good, and you can’t undo the one in your project any more. Your project’s files stay as they are.' : 'Its saved versions go for good. Your project’s files stay as they are.'),
@@ -912,12 +952,13 @@ function chatLine(x) {
   if (ui.renaming?.id === x.id) return h('form.rename', { onsubmit: async (e) => { e.preventDefault(); await saveName(); back('rename') } },
     h('input', { id: 'new-name', 'aria-label': 'Name', value: ui.renaming.text, maxlength: '60', autocomplete: 'off', oninput: (e) => { ui.renaming.text = e.target.value } }))
   return [h('button.chat', { type: 'button', id: `chat-${x.id}`, title: [x.name && x.request.slice(0, 200), `${when} · ${about(x)}`].filter(Boolean).join('\n'), 'aria-current': x.id === state.chat ? 'true' : null, onclick: () => reopen(x.id) },
-      h('span.ask', {}, name), ui.found?.[x.id] && h('span.small.soft.ask', {}, ui.found[x.id])), sign(x),
-    state.chats && h('.acts', {}, h('button', { type: 'button', id: `rename-${x.id}`, title: 'Rename', 'aria-label': `Rename “${name.slice(0, 60)}”`, onclick: () => { const was = called(x).slice(0, 60); ui.renaming = { id: x.id, text: was, was }; ui.deleting = null; draw(); document.getElementById('new-name')?.select() } }, svg(ICONS.pencil, 16)),
+      h('span.ask', {}, name), ui.found && (ui.found[x.id] || x.archived) && h('span.small.soft.ask', {}, [x.archived && 'Archived', ui.found[x.id]].filter(Boolean).join(' · '))), sign(x),
+    state.chats && h('.acts', {}, x.archived ? act1('putback', 'Put back', ICONS.back, () => archive(x.id, false)) : h('button', { type: 'button', id: `rename-${x.id}`, title: 'Rename', 'aria-label': `Rename “${name.slice(0, 60)}”`, onclick: () => { const was = called(x).slice(0, 60); ui.renaming = { id: x.id, text: was, was }; ui.deleting = null; draw(); document.getElementById('new-name')?.select() } }, svg(ICONS.pencil, 16)),
+      !x.building && !x.archived && act1('archive', 'Archive', ICONS.box, () => archive(x.id, true)),
       !x.building && h('button.bin', { type: 'button', id: `delete-${x.id}`, title: 'Delete', 'aria-label': `Delete “${name.slice(0, 60)}”`, onclick: () => { ui.deleting = x.id; ui.renaming = null; draw(); document.getElementById('confirm-delete')?.focus() } }, svg(ICONS.bin, 16)))]
 }
 function side() {
-  const all = chatList().filter((x) => !ui.found || Object.hasOwn(ui.found, x.id)), groups = Object.entries(Object.groupBy(all, (x) => x.folder))
+  const list = chatList().filter((x) => !ui.found || Object.hasOwn(ui.found, x.id)), all = list.filter((x) => ui.found || !x.archived), away = ui.found ? [] : list.filter((x) => x.archived), groups = Object.entries(Object.groupBy(all, (x) => x.folder))
   const twice = (name) => groups.filter(([, [x]]) => x.project === name).length > 1
   return [h('.tops', {}, h('button.new-one', { type: 'button', id: 'new-request', 'aria-current': state.screen === 'home' ? 'true' : null, onclick: () => fresh() }, svg(ICONS.plus), 'New request'), h('button.link.narrow-only', { type: 'button', id: 'close-list', onclick: toggleList }, 'Close')),
     (crowded() || ui.search) && h('label.find', {}, svg(ICONS.search), h('input', { id: 'search', type: 'search', placeholder: 'Search', 'aria-label': 'Search your conversations', autocomplete: 'off', value: ui.search, oninput: (e) => look(e.target.value) })),
@@ -925,10 +966,13 @@ function side() {
     groups.map(([folder, chats], i) => {
       const { project, gone } = chats[0], shown = inSight(chats, folder), hidden = chats.length - shown.length, folded = ui.folded.includes(folder) && !ui.found, more = ui.more.includes(folder)
       return h('.group', {}, h('h2', {}, h('button.fold', { type: 'button', id: `fold-${i}`, title: folder, 'aria-expanded': String(!folded), onclick: () => { ui.more = ui.more.filter((f) => f !== folder); flip('folded', folder) } }, svg(ICONS.folder), h('span', {}, project), twice(project) && h('span.soft', {}, folder.split('/').at(-2))),
-        gone ? h('span.gone.soft', {}, 'Folder not found') : h('button.add-one', { type: 'button', id: `add-${i}`, title: `New request in ${project}`, 'aria-label': `New request in ${project}`, onclick: () => fresh(folder) }, svg(ICONS.plus))),
+        gone ? h('button.link.gone', { type: 'button', id: `find-${i}`, title: 'We can’t find this folder', 'aria-label': `Find the folder ${project}`, onclick: () => findFolder(folder) }, 'Find it') : h('button.add-one', { type: 'button', id: `add-${i}`, title: `New request in ${project}`, 'aria-label': `New request in ${project}`, onclick: () => fresh(folder) }, svg(ICONS.plus))),
+        ui.different?.folder === folder && !chats.some((x) => x.id === state.chat) && h('.confirm', {}, isItThis()),
         h('ul.chats', {}, shown.map((x) => h(`li${x.id === state.chat ? '.current' : ''}`, {}, chatLine(x)))),
         !ui.found && !folded && (hidden > 0 || (more && chats.length > FEW)) && h('button.more', { type: 'button', id: `more-${i}`, onclick: () => flip('more', folder) }, more ? 'Show less' : `Show ${hidden} more`))
-    })]
+    }),
+    away.length > 0 && h('.group.away', {}, h('h2', {}, h('button.fold', { type: 'button', id: 'archived', 'aria-expanded': String(ui.archive), onclick: () => { ui.archive = !ui.archive; draw(); if (ui.archive) document.getElementById('archived')?.scrollIntoView({ block: 'start' }) } }, svg(ICONS.box), h('span', {}, 'Archived'), h('span.soft', {}, String(away.length)), svg(ICONS.down, 16))),
+      h('ul.chats', {}, away.filter((x) => ui.archive || x.id === state.chat).map((x) => h(`li${x.id === state.chat ? '.current' : ''}`, {}, chatLine(x)))))]
 }
 addEventListener('resize', () => draw())
 
@@ -1028,7 +1072,7 @@ function composer(first) {
   return h('form.card.stack.composer', { onsubmit: (e) => { e.preventDefault(); send() } },
     !first && h('label.hidden', { for: 'ask' }, state.paused?.question ? state.paused.question.question : 'What’s next?'),
     attachments(attached, (p) => h('button', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => write(draft, attached.filter((x) => x !== p)) }, svg(ICONS.cross, 14))),
-    h('textarea', { id: 'ask', placeholder: first ? (state.started ? 'Describe a change, or paste an error' : hint) : !state.paused?.question ? (ui.other && ui.other === state.turns?.at(-1)?.id && !ui.change ? 'What would you like instead?' : 'What’s next?') : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (working()) document.getElementById('send').hidden = !draft.trim() && !attached.length; if (first) readAlong(); if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
+    h('textarea', { id: 'ask', placeholder: first ? (state.started ? 'Describe a change, or paste an error' : hint) : !state.paused?.question ? (sayingFit() || (ui.other && ui.other === state.turns?.at(-1)?.id && !ui.change) ? 'What would you like instead?' : 'What’s next?') : state.paused.question.example ? `Such as: ${state.paused.question.example}` : 'Type your answer', value: draft, oninput: (e) => { draft = e.target.value; if (working()) document.getElementById('send').hidden = !draft.trim() && !attached.length; if (first) readAlong(); if (ui.change && !draft.trim()) { ui.change = null; draw() } if (ui.waiting && !draft.trim()) { ui.waiting = false; draw() } },
       onpaste: (e) => { const files = [...e.clipboardData.files]; const text = e.clipboardData.getData('text/plain'); if (files.length && !text) { e.preventDefault(); addFiles(files) } else if (isLong(text) && attached.length < MOST) { e.preventDefault(); addFiles([new File([text], PASTED, { type: 'text/plain' })]) } }, // copied text can bring a picture of itself along
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!e.repeat) send() } } }),
     h('.tools', {},
@@ -1359,7 +1403,7 @@ const screens = {
       live && h('section.turn', { id: 't-live' }, asked(live), parts.filter((p) => typeof p !== 'function'),
         live.error && h('.card.stack', {}, heading('It couldn’t start'), h('p', {}, live.error),
           h('.row', {}, button('Try again', () => again(inFull(live), undefined, live.change, sentWith(live)), 'main'), button('Edit the request', () => write(inFull(live), sentWith(live)))))),
-      state.next && upNext(),
+      state.next && upNext(), !live && goneHere() && missingFolder(goneHere()),
       h('.dock', {}, ui.cancelling && working() && confirmCancel(state.live), ui.panel && panels[ui.panel]?.(),
         startsFrom(), composer(false)),
       ...parts.filter((p) => typeof p === 'function')]
@@ -1409,6 +1453,8 @@ const screens = {
 const svg = (body, size = 18) => new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`, 'image/svg+xml').documentElement
 const ICONS = {
   stop: '<rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor"/>',
+  box: '<path d="M3 5h18v4H3zM5 9v10h14V9M10 13h4"/>',
+  back: '<path d="M3 5h18v4H3zM5 9v10h14V9M12 17v-5M9.500 14 12 11.500l2.500 2.500"/>',
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4"/><path d="m13 7 4 4"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',

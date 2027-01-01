@@ -52,8 +52,9 @@ if (prompt === '/usage') {
   fs.appendFileSync(`${process.env.HOME}/fit-prompts`, prompt)
   if (says(`UNFIT-${me}`)) process.exit(1)
   if (says('FITWAITS')) while (!fs.existsSync(`${process.env.HOME}/go`)) await new Promise((r) => setTimeout(r, 100))
-  const text = fs.readFileSync('page.txt', 'utf8'), took = /\(what the (project|version) has\)/.exec(prompt)?.[1]
-  fs.writeFileSync('page.txt', says('LEFTOPEN') ? text : text.replace(/<<<<<<< .*\n([\s\S]*?)\|\|\|\|\|\|\| [\s\S]*?=======\n([\s\S]*?)>>>>>>> .*(\n|$)/g, (_, a, b, end) => (took ? { project: a, version: b }[took] : a + b).replace(/\n$/, end)))
+  const text = fs.readFileSync('page.txt', 'utf8'), took = /\(what the (project|version) has\)/.exec(prompt)?.[1], own = /should it be\? (.*) \(in their own words\)/.exec(prompt)?.[1] ?? /<their_words>\n(.*)\n/.exec(prompt)?.[1]
+  if (own && fs.existsSync('from-this-version')) fs.writeFileSync('logo.bin', Buffer.concat([fs.readFileSync('logo.bin'), fs.readFileSync('from-this-version/logo.bin')]))
+  fs.writeFileSync('page.txt', says('LEFTOPEN') ? text : text.replace(/<<<<<<< .*\n([\s\S]*?)\|\|\|\|\|\|\| [\s\S]*?=======\n([\s\S]*?)>>>>>>> .*(\n|$)/g, (_, a, b, end) => own ? `${own}\n` : (took ? { project: a, version: b }[took] : a + b).replace(/\n$/, end)))
   if (says('FITBREAKS')) fs.writeFileSync('package.json', JSON.stringify({ scripts: { test: 'false' } }))
 } else if (prompt.includes('too vague to build')) {
   if (says('ASKSTUCK')) process.exit(1)
@@ -187,6 +188,7 @@ if (prompt === '/usage') {
     fs.writeFileSync('package.json', JSON.stringify({ name: 'x', version: '1.0.0', dependencies: { evil: '1.0.0' } }))
     fs.writeFileSync('package-lock.json', JSON.stringify({ name: 'x', version: '1.0.0', lockfileVersion: 3, packages: { '': { name: 'x', version: '1.0.0', dependencies: { evil: '1.0.0' } }, 'node_modules/evil': { version: '1.0.0', resolved: 'https://registry.npmjs.org/evil/-/evil-1.0.0.tgz' } } }))
   }
+  if (says('LOGO')) fs.writeFileSync('logo.bin', Buffer.from([0, 1, me.length]))
   if (says('PAGE')) fs.writeFileSync('index.html', `<h1>by ${me}</h1>${says('WEATHER') ? '<script>fetch("https://api.weather.example/today").catch(() => {})</script>' : ''}`)
   const adds = new RegExp(`ADDS-(?:${me}|all)-(\\w+)`).exec(request)?.[1] // a package it installed itself
   if (adds) { fs.writeFileSync('package.json', JSON.stringify({ dependencies: { [adds]: '1.0.0' } })); fs.mkdirSync(`node_modules/${adds}`, { recursive: true }); fs.writeFileSync(`node_modules/${adds}/package.json`, JSON.stringify({ name: adds, version: '1.0.0' })) }

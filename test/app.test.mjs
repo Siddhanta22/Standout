@@ -1018,6 +1018,36 @@ test('two answers to the same thing: you choose, and nothing changes until you d
   }
 })
 
+test('a clash can be settled in your own words, also after it didn’t fit', async () => {
+  let t = await clash('EITHER')
+  await t.post('fit', { run: t.run, name: 'claude' })
+  await t.until((x) => x.fit?.asks)
+  for (const answers of [[{ text: '  ' }], [{}], [{ text: 5 }], [null]]) assert.equal((await t.post('choosefit', { run: t.run, answers })).status, 400)
+  assert.equal((await t.post('choosefit', { run: t.run, answers: [{ text: '8 to 5, closed on Sundays' }] })).status, 200)
+  assert.equal((await t.until((x) => !x.fit)).used, 'claude')
+  assert.equal(t.read('page.txt'), t.page('8 to 5, closed on Sundays'))
+  // A file that can't be combined by hand: the agent gets both, and nothing of that is left behind.
+  t = await clash('LOGO')
+  fs.writeFileSync(path.join(t.project, 'logo.bin'), Buffer.from([0, 9]))
+  await t.post('fit', { run: t.run, name: 'claude' })
+  assert.equal((await t.until((x) => x.fit?.asks)).fit.asks[0].question, 'Which logo.bin should it be?')
+  await t.post('choosefit', { run: t.run, answers: [{ text: 'mine with a border' }] })
+  assert.equal((await t.until((x) => !x.fit)).used, 'claude')
+  assert.deepEqual([...fs.readFileSync(path.join(t.project, 'logo.bin'))], [0, 9, 0, 1, 6])
+  assert.equal(fs.existsSync(path.join(t.project, 'from-this-version')), false)
+  // It couldn't be finished, and then you say how.
+  t = await clash('LEFTOPEN EITHER')
+  await t.post('fit', { run: t.run, name: 'claude' })
+  await t.until((x) => x.fit?.asks)
+  await t.post('choosefit', { run: t.run, answers: ['project'] })
+  await t.until((x) => x.fit?.error)
+  assert.equal((await t.post('fit', { run: t.run, name: 'claude', say: ' ' })).status, 400)
+  assert.equal((await t.post('fit', { run: t.run, name: 'claude', say: 'use both, one below the other' })).status, 200)
+  const s = await t.until((x) => !x.fit || x.fit.asks || x.fit.error)
+  assert.match(t.prompts(), /<their_words>\nuse both, one below the other/)
+  assert.ok(s.fit?.error && !s.fit.asks) // this one never finishes, and doesn't ask the same again
+})
+
 test('what doesn’t fit, or breaks something, never reaches the project', async () => {
   for (const [word, why] of [['UNFIT-claude UNFIT-codex', /couldn’t finish it this time/], ['LEFTOPEN', /still open/], ['FITBREAKS', /tests fail/]]) {
     const t = await clash(word)
@@ -1138,13 +1168,91 @@ test('a new request in a project from the list, and one whose folder is gone', a
   assert.deepEqual([s.screen, s.project], ['home', t.project])
   assert.equal((await t.post('fresh')).state.project, null)
   await t.post('reopen', { id })
-  fs.renameSync(t.project, `${t.project}-moved`)
+  fs.mkdirSync(path.join(t.root, '.Trash')); fs.renameSync(t.project, path.join(t.root, '.Trash', 'project')) // thrown away
   const r = await t.post('fresh', { folder: t.project })
   assert.deepEqual([r.status, (await t.state()).chat], [409, id]) // you stay where you are
   assert.equal((await t.state()).chats[0].gone, true)
   const b = await t.post('build', { request: 'more', change: { run: (await t.state()).turns[0].id, name: 'claude' } })
   assert.deepEqual([b.status, b.error], [409, 'The folder project can’t be found. Put it back to carry on here, or start a new request.'])
   assert.equal(fs.existsSync(t.project), false)
+})
+
+test('a project that was renamed or moved is followed, with its answers, its versions and Undo', { skip: process.platform !== 'darwin' && 'only on a Mac' }, async () => {
+  const t = await app()
+  await t.post('internet', { allow: false })
+  await t.build('do it')
+  const to = path.join(t.root, 'deeper', 'shop'), there = (f) => { try { return fs.readFileSync(path.join(to, f), 'utf8') } catch { return null } }
+  fs.mkdirSync(path.dirname(to)); fs.renameSync(t.project, to)
+  let s = (await t.post('use', { name: 'claude' })).state // also when that's the very next thing you do
+  assert.deepEqual([s.project, s.internet, s.chats[0].folder, s.chats[0].project, s.chats[0].gone, s.used], [to, false, to, 'shop', false, 'claude'])
+  fs.mkdirSync(t.project) // something new with the old name is not this project
+  t.child.kill(); await t.start()
+  assert.equal((await t.state()).project, to)
+  assert.deepEqual((await t.post('undo')).conflicts, [])
+  assert.deepEqual([there('made.txt'), there('readme.txt')], [null, 'line one\nmine\n'])
+  // While something is being built it stays put, and is followed right after.
+  await t.post('build', { request: 'LATE-claude LATE-codex', change: { run: s.turns[0].id, name: 'claude' } })
+  await t.until((x) => x.live?.steps.claude === 'Building')
+  const again = path.join(t.root, 'shop-2'); fs.renameSync(to, again)
+  assert.equal((await t.state()).project, to)
+  fs.writeFileSync(path.join(t.home, 'go'), '')
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([s.project, s.chats[0].gone, s.outcome.kind], [again, false, 'best'])
+  assert.deepEqual((await t.post('use', { name: 'claude' })).conflicts, [])
+  assert.match(fs.readFileSync(path.join(again, 'made.txt'), 'utf8'), /by claude/)
+})
+
+test('you can show where a project went, and one that looks different is only used if you say so', async () => {
+  const t = await app(), picks = (line) => fs.writeFileSync(t.window, `#!/bin/sh\n${line}\n`, { mode: 0o755 })
+  await t.build('do it')
+  const copy = path.join(t.root, 'restored'), wrong = path.join(t.root, 'recipes')
+  fs.cpSync(t.project, copy, { recursive: true }); fs.mkdirSync(wrong); fs.writeFileSync(path.join(wrong, 'soup.txt'), 'soup')
+  assert.equal((await t.post('find', { folder: t.project })).found, undefined) // it's still there
+  fs.rmSync(t.project, { recursive: true })
+  assert.equal((await t.state()).chats[0].gone, true)
+  assert.equal((await t.post('find', { folder: '/nowhere' })).status, 404)
+  picks('echo "execution error: User canceled. (-128)" >&2; exit 1')
+  let r = await t.post('find', { folder: t.project })
+  assert.deepEqual([r.status, r.found, r.state.chats[0].gone], [200, undefined, true])
+  picks(`echo "${wrong}/"`)
+  r = await t.post('find', { folder: t.project })
+  assert.deepEqual([r.different, r.name, r.state.chats[0].gone, fs.existsSync(path.join(wrong, '.git'))], [wrong, 'recipes', true, false]) // nothing is touched before you say so
+  picks(`echo "${copy}/"`)
+  r = await t.post('find', { folder: t.project })
+  assert.deepEqual([r.found, r.state.project, r.state.chats[0].gone], ['restored', copy, false])
+  fs.rmSync(copy, { recursive: true })
+  r = await t.post('find', { folder: copy, to: wrong })
+  assert.deepEqual([r.found, r.state.project], ['recipes', wrong])
+})
+
+test('an archived chat is out of the way with everything kept, and a new message brings it back', async () => {
+  const t = await app()
+  let s = await t.build('Opening hours')
+  const one = s.chat
+  await t.post('use', { name: 'claude' })
+  await t.post('fresh', { folder: t.project })
+  await t.post('build', { request: 'LATE-claude LATE-codex' })
+  const two = (await t.state()).chat, away = (x) => x.chats.filter((c) => c.archived).map((c) => c.id)
+  assert.equal((await t.post('archive', { id: two })).status, 409)
+  for (const id of ['2026-nothing', '', null, [one]]) assert.equal((await t.post('archive', { id })).status, 404)
+  s = (await t.post('archive', { id: one })).state
+  assert.deepEqual([away(s), s.chat], [[one], two]) // you stay where you are
+  await t.post('archive', { id: one })
+  fs.writeFileSync(path.join(t.home, 'go'), ''); await t.until((x) => !x.live)
+  s = (await t.post('archive', { id: two })).state
+  assert.deepEqual([away(s).length, s.screen, s.project], [2, 'home', null]) // the one you were in makes room for something new
+  t.child.kill(); await t.start()
+  assert.deepEqual(Object.keys((await t.post('search', { text: 'opening' })).found), [one])
+  s = (await t.post('reopen', { id: one })).state
+  assert.deepEqual([away(s).length, s.turns[0].used], [2, 'claude']) // looking isn't enough to bring it back
+  assert.deepEqual((await t.post('undo', { run: s.turns[0].id })).conflicts, [])
+  assert.equal(away(await t.state()).length, 2)
+  await t.post('build', { request: 'more', change: { run: s.turns[0].id, name: 'claude' } })
+  s = await t.until((x) => !x.live)
+  assert.deepEqual([away(s), s.chats[0].id], [[two], one])
+  assert.deepEqual(away((await t.post('putback', { id: two })).state), [])
+  await t.post('archive', { id: two }); await t.post('delete', { id: two })
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(t.root, 'runs', 'settings.json'))).archived, [])
 })
 
 test('searching looks at names and at what you wrote', async () => {
@@ -2018,7 +2126,7 @@ test('the project name opens your real project in Finder or VS Code', { skip: !f
       assert.equal(await on(`return document.querySelector('.where .menu')`), null)
     }
     assert.equal((await t.post('show', { how: 'other' })).status, 404)
-    fs.renameSync(t.project, `${t.project}-moved`)
+    fs.rmSync(t.project, { recursive: true })
     assert.match((await t.post('show', { how: 'finder' })).error, /moved or was deleted/)
   } finally { await browser.close() }
 })

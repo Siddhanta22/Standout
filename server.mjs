@@ -23,7 +23,7 @@ import { BODY_LIMIT, readFiles, saveFiles } from './attached.mjs'
 import { mightBeVague, soundsAsked } from './asking.mjs'
 import { isPicture } from './app/kinds.js'
 import { canOpen, spareCopy } from './reading.mjs'
-import { cleanEnv, editor, findAgent, folderWindows, fromWindow, holdsHome, missing, sandboxed, signInScript, tooWide } from './system.mjs'
+import { cleanEnv, editor, findAgent, folderWindows, fromWindow, holdsHome, markOf, missing, movedTo, sandboxed, signInScript, tooWide } from './system.mjs'
 import { newlyListed, idOf, packagesIn, problems, stillToCome, workOut } from './guard.mjs'
 import { caches } from './testing.mjs'
 
@@ -352,7 +352,7 @@ function answer(id, text, files = []) {
 
 function start({ from, also: other, done, files = [], chat = view().chat, ...job }) {
   const { project } = view(), behind = chat !== view().chat
-  setProject(job.project)
+  setProject(job.project); putBack(chat)
   if (behind) save({ project })
   const needs = missing()
   if (needs) throw new Problem(needs)
@@ -713,7 +713,8 @@ function changedBy(t, files) {
 }
 const called = (t, x) => (x.chat === t.chat ? x.request : nameOf(x.chat, turnsOf(x.chat)[0].id) ?? x.request)
 // Fits it together in a copy, and only then puts it in the project. You're only asked about what can't both be true.
-async function fitIn(id, name, tries = 0) {
+async function fitIn(id, name, say, tries = 0) {
+  if (say !== undefined) say = ownWords(say)
   const live = liveRun(id)
   if (live?.child) { if (live.child.connected) finishNow(live); await live.over }
   const { t, copy } = mayGoIn(id, name), look = useVersion(t.project, dirOf(id), name, copy, { check: true })
@@ -721,7 +722,7 @@ async function fitIn(id, name, tries = 0) {
   dropFit(t.chat)
   const theirs = changedBy(t, look.conflicts), place = path.join(dirOf(id), `fit-${Date.now()}`), full = readJson(path.join(dirOf(id), 'result.json')).results[name]
   fs.mkdirSync(place)
-  fs.writeFileSync(path.join(place, 'turn.json'), JSON.stringify({ fit: true, of: dirOf(id), name, version: copy, project: t.project, request: inFull(t), theirs: theirs.map((x) => x.request), checks: full.checks, crash: t.results[name].crash, shown: !!t.results[name].shot && !t.results[name].file,
+  fs.writeFileSync(path.join(place, 'turn.json'), JSON.stringify({ fit: true, of: dirOf(id), name, version: copy, project: t.project, say, request: inFull(t), theirs: theirs.map((x) => x.request), checks: full.checks, crash: t.results[name].crash, shown: !!t.results[name].shot && !t.results[name].file,
     who: [name, ...agentsOf(t.ticked ?? t.who).filter((n) => n !== name)].filter((n, i, all) => !isOut(n) || all.every(isOut)), level: readJson(path.join(dirOf(id), 'turn.json'), {}).level ?? settings.level, ...answers(t.project) }))
   const child = fork(path.join(HERE, 'both.mjs'), ['--run', place], { silent: true, env: { ...process.env, BOTH_RUNS: RUNS, STANDOUT_PORT: String(server.address().port) } })
   const f = { child, place, id: path.basename(place), run: id, name, with: theirs.map((x) => x.name), asks: null, asked: false, error: null, names: [], steps: {}, doing: {}, started: {}, ended: {}, did: {} }
@@ -749,16 +750,17 @@ async function fitIn(id, name, tries = 0) {
       const r = useVersion(t.project, place, 'fit', done.copy, { into: dirOf(id), as: name })
       if (!r.conflicts.length) return isIn(t, name, look.skipped, { by: done.by, with: f.with, asked: f.asked, place: path.basename(place) })
       if (tries > 1) throw new Problem('Your project keeps changing in the same place. Try again when the other changes are in.')
-      fitIn(id, name, tries + 1).catch((e) => { f.error = e.message; fits.set(t.chat, f) }) // it changed again meanwhile
+      fitIn(id, name, say, tries + 1).catch((e) => { f.error = e.message; fits.set(t.chat, f) }) // it changed again meanwhile
     } catch (e) { f.error = e.message; if (!(e instanceof Problem)) console.error(e) }
     finishedUnseen(t.chat)
   })
 }
+const ownWords = (text) => { if (typeof text !== 'string' || !text.trim()) throw new Problem('Type what you’d like instead.'); return text.trim().slice(0, 4000) }
 function chooseFit(run, answers) {
   const f = fits.get(view().chat)
   if (!f?.asks || f.run !== run) throw new Problem('That question isn’t waiting for an answer any more.', 409)
-  if (!Array.isArray(answers) || answers.length !== f.asks.length || !answers.every((a) => ['project', 'version'].includes(a))) throw new Problem('Choose one of the two.')
-  f.child.send({ answers }); f.asks = null; f.asked = true
+  if (!Array.isArray(answers) || answers.length !== f.asks.length || !answers.every((a) => ['project', 'version'].includes(a) || a?.text)) throw new Problem('Choose one, or type what you’d like instead.')
+  f.child.send({ answers: answers.map((a) => (a.text ? { text: ownWords(a.text) } : a)) }); f.asks = null; f.asked = true
 }
 // Nothing of it is in the project yet, so there's nothing to undo.
 function dropFit(chat) {
@@ -854,7 +856,7 @@ function listChats(runs) {
   }
   for (const [id, f] of fits) { const chat = chats.find((c) => c.id === id); if (chat) Object.assign(chat, { building: isFitting(id), question: !!f.asks }) }
   const there = new Map([...new Set(chats.map((c) => c.folder))].map((f) => [f, fs.existsSync(f)]))
-  return chats.map(({ first, ...c }) => ({ ...c, name: nameOf(c.id, first), project: path.basename(c.folder), gone: !there.get(c.folder), unseen: !c.building && !!settings.unseen?.includes(c.id), sent: settings.sent?.[c.id] ?? c.at }))
+  return chats.map(({ first, ...c }) => ({ ...c, name: nameOf(c.id, first), project: path.basename(c.folder), gone: !there.get(c.folder), archived: !!settings.archived?.includes(c.id), unseen: !c.building && !!settings.unseen?.includes(c.id), sent: settings.sent?.[c.id] ?? c.at }))
     .sort((a, b) => (a.sent < b.sent ? 1 : -1))
 }
 
@@ -888,6 +890,18 @@ function search(text) {
   return { found }
 }
 
+// Out of the way, with everything kept. Whatever is built in it next brings it back.
+function archive(id, away = true) {
+  const chat = typeof id === 'string' && state().chats.find((c) => c.id === id)
+  if (!chat) throw new Problem('That conversation isn’t available any more.', 404)
+  if (away && chat.building) throw new Problem('This conversation is still building. Stop it first.', 409)
+  putBack(id)
+  if (!away) return
+  save({ archived: [...settings.archived ?? [], id] }); seen(id)
+  if (view().chat === id) { leave(null); save({ project: null, startNew: null }) }
+}
+const putBack = (id) => { if (settings.archived?.includes(id)) save({ archived: settings.archived.filter((c) => c !== id) }) }
+
 // Removes a conversation's saved versions for good. Your project isn't touched.
 function deleteChat(id) {
   if (typeof id !== 'string' || !/^\d{4}-[\w-]+$/.test(id)) throw new Problem('That conversation isn’t available any more.', 404)
@@ -902,7 +916,7 @@ function deleteChat(id) {
   if (view().chat === id) save(unpick())
   closeChat(id, { project: null, who: null })
   const without = (all = {}) => Object.fromEntries(Object.entries(all).filter(([chat]) => chat !== id))
-  save({ names: without(settings.names), sent: without(settings.sent) }); seen(id)
+  save({ names: without(settings.names), sent: without(settings.sent) }); seen(id); putBack(id)
   forget(id)
   for (const run of mine) { retakes.get(run)?.kill(); waits.delete(run); fs.rmSync(dirOf(run), { recursive: true, force: true }); cache.delete(run) }
 }
@@ -920,7 +934,9 @@ function show(t, turns, undoable) {
 
 const fitHere = () => { const f = fits.get(view().chat); return f ? { id: f.id, run: f.run, name: f.name, with: f.with, asks: f.asks, error: f.error, names: f.names, steps: f.steps, doing: f.doing, started: f.started } : null }
 function state() {
-  const runs = allRuns(), here = liveHere(), turns = runs.filter((t) => t.chat === view().chat && t.id !== here?.recheck && t.id !== here?.continues)
+  let runs = allRuns()
+  if (follow(runs)) runs = allRuns()
+  const here = liveHere(), turns = runs.filter((t) => t.chat === view().chat && t.id !== here?.recheck && t.id !== here?.continues)
   const paused = here ? null : pausedIn(view().chat, turns)
   const project = turns.at(-1)?.project ?? here?.project ?? paused?.job.project ?? view().project
   const startNew = !project && !!view().startNew
@@ -947,8 +963,8 @@ const repoOf = (folder) => { const r = spawnSync('git', ['rev-parse', '--show-to
 
 let choosing = null // one folder window at a time, even with two tabs open
 const ask = (command, args) => new Promise((resolve) => execFile(command, args, { timeout: 300_000 }, (error, out, err) => resolve({ error, err, answer: out.trim().replace(/(.)\/$/, '$1') })))
-async function openWindow() {
-  const near = view().project ?? recent(allRuns())[0]?.folder, start = near && fs.existsSync(path.dirname(near)) ? path.dirname(near) : os.homedir()
+async function openWindow(near = view().project ?? recent(allRuns())[0]?.folder) {
+  const start = near && fs.existsSync(path.dirname(near)) ? path.dirname(near) : os.homedir()
   for (const [command, args] of folderWindows(start)) {
     const { error, err, answer } = await ask(process.env.FOLDER_WINDOW || command, args)
     if (!error) return answer ? { folder: fromWindow(answer) } : {}
@@ -956,7 +972,7 @@ async function openWindow() {
   }
   return { typePath: true } // no folder window on this system, so the page asks for the path
 }
-const chooseFolder = () => (choosing ??= openWindow().finally(() => { choosing = null }))
+const chooseFolder = (near) => (choosing ??= openWindow(near).finally(() => { choosing = null }))
 
 // Something new gets a folder of its own, named after what you asked for. Nothing is made until you press Build it.
 const PLAIN = new Set('a an the and or of for to in on at with about from by as my me i we our us you your it its is are be that this which who can could will would should want need like please make build create design write add use using some new simple small'.split(' '))
@@ -979,19 +995,85 @@ function newFolder(request) {
 
 // Any folder will do: if it has no Git history of its own, it gets one. Files in it aren't touched.
 function setProject(chosen) {
+  const { folder, name, setUp } = checked(chosen)
+  save({ project: folder, startNew: null })
+  return { chosen: name, setUp }
+}
+function checked(chosen, ok = () => {}) {
   const full = path.resolve(chosen.trim().replace(/^~(?=\/|$)/, os.homedir()))
   if (!fs.existsSync(full)) throw new Problem('That folder doesn’t exist any more. Choose another one.')
   const folder = fs.realpathSync(full), name = path.basename(folder)
   if (tooWide(folder) === 'home') throw new Problem('That folder holds your whole home folder, so the agents would see all your files. Choose one project inside it.')
   if (tooWide(folder)) throw new Problem(`${name} holds more than one project, so the agents would see all of it. Choose or make a folder inside it.`)
+  ok(folder)
   const repo = repoOf(folder)
   const setUp = !repo || holdsHome(repo) // a home folder kept in Git doesn't count as this project's own
   if (setUp) {
     spawnSync('git', ['init', '-q'], { cwd: folder })
     if (repoOf(folder) !== folder) throw new Problem(`Git couldn’t be set up in ${name}. Check that Git is installed and that you can change files in that folder.`)
   }
-  save({ project: folder, startNew: null })
-  return { chosen: name, setUp }
+  return { folder, name, setUp }
+}
+
+// ---------- Projects that moved ----------
+// You may rename or move a project's folder. Its conversations, saved versions and Undo go with it.
+
+const looked = new Map() // a folder that isn't there -> when it was last looked for
+const inUse = (folder) => installing.has(folder) || [...lives.values()].some((r) => r.child && r.project === folder) || [...fits.values()].some((f) => f.child && cache.get(f.run)?.project === folder) || [...retakes.keys()].some((id) => cache.get(id)?.project === folder)
+function follow(runs) {
+  const used = new Set(runs.map((t) => t.project)), places = { ...settings.places }, open = [settings, ...tabs.values()].map((t) => t.project)
+  let followed = false, noted = false
+  for (const folder of new Set([...used, ...Object.keys(places)])) {
+    const mark = markOf(folder)
+    if (mark) {
+      looked.delete(folder)
+      if (Object.keys(mark).some((k) => mark[k] !== places[folder]?.[k])) { places[folder] = mark; noted = true }
+    } else if (!inUse(folder) && Date.now() - (looked.get(folder) ?? 0) > 30_000) {
+      looked.set(folder, Date.now())
+      const to = movedTo(folder, places[folder])
+      if (to) { if (noted) keep({ places }); moveProject(folder, to); followed = true; Object.assign(places, settings.places); delete places[folder] }
+    }
+  }
+  if (noted) keep({ places })
+  return followed
+}
+// Everything that knows the project by its folder gets the new one.
+function moveProject(from, to) {
+  const swap = (all) => { if (!all || !(from in all)) return all; const { [from]: its, ...rest } = all; return { ...rest, [to]: rest[to] ?? its } }
+  for (const id of fs.readdirSync(RUNS).filter((x) => /^\d{4}-/.test(x))) {
+    for (const f of ['turn.json', 'result.json']) {
+      const file = path.join(dirOf(id), f), was = readJson(file)
+      if (was?.project !== from) continue
+      fs.writeFileSync(`${file}.new`, JSON.stringify({ ...was, project: to }, null, 2)); fs.renameSync(`${file}.new`, file) // never half written
+    }
+  }
+  for (const x of [...cache.values(), ...lives.values(), ...previews.values(), ...tabs.values()]) if (x.project === from) x.project = to
+  const { internet, sites, quiet, fine, places, project } = settings
+  keep({ internet: swap(internet), sites: swap(sites), quiet: swap(quiet), fine: swap(fine), places: swap(places), project: project === from ? to : project })
+  looked.delete(from)
+}
+// Whether a folder has what the project had when it was last built on or added to. Nothing known means it may well be.
+function alike(project, folder) {
+  const t = allRuns().findLast((x) => x.project === project), files = t ? [...new Set([...Object.keys(readJson(path.join(dirOf(t.id), 'start.json'), {})), ...Object.keys(readJson(path.join(dirOf(t.id), 'restore.json'), {}).applied ?? {})])] : []
+  return !files.length || files.filter((f) => fs.existsSync(path.join(folder, f))).length * 3 >= files.length
+}
+// You show where it went. One that looks like something else is only used if you say so.
+async function findProject(from, to) {
+  if (typeof from !== 'string' || !allRuns().some((t) => t.project === from) && !settings.places?.[from]) throw new Problem('That project isn’t available any more.', 404)
+  if (fs.existsSync(from)) return {}
+  let picked = to
+  if (!to) {
+    let near = path.dirname(from)
+    while (!fs.existsSync(near)) near = path.dirname(near)
+    const r = await chooseFolder(path.join(near, path.basename(from)))
+    if (r.typePath) throw new Problem('This computer has no folder window. Put the folder back where it was to carry on here.')
+    if (!r.folder) return {}
+    picked = r.folder
+  }
+  if (inUse(from)) throw new Problem('Something in this project is still being built. Try again when it’s done.', 409)
+  let different = null
+  try { const { folder, name } = checked(picked, (at) => { if (!to && !alike(from, at)) { different = at; throw null } }); moveProject(from, folder); return { found: name } } catch (e) { if (!different) throw e }
+  return { different, name: path.basename(different) }
 }
 
 // ---------- Opening a finished page ----------
@@ -1134,11 +1216,14 @@ const actions = {
     leave(null); save({ project: null, startNew: null })
     if (folder) setProject(folder)
   },
+  find: ({ folder, to }) => findProject(folder, to),
   rename: ({ id, name }) => rename(id, name),
   search: ({ text }) => search(text),
   reopen: ({ id }) => reopen(id),
+  archive: ({ id }) => archive(id),
+  putback: ({ id }) => archive(id, false),
   delete: ({ id }) => deleteChat(id),
-  fit: ({ run, name }) => fitIn(run, name),
+  fit: ({ run, name, say }) => fitIn(run, name, say),
   choosefit: ({ run, answers }) => chooseFit(run, answers),
   tell: ({ run, text }) => tellOther(run, text),
   donttell: ({ run }) => { const here = liveHere(), m = here && between(here.id, run); if (m) m.state = 'over' },
@@ -1154,7 +1239,7 @@ const actions = {
 }
 
 // Only what you do yourself moves a conversation up in the list.
-const SENDS = ['build', 'wait', 'sendnow', 'resume', 'goon', 'also', 'compare', 'answer']
+const SENDS = ['build', 'wait', 'sendnow', 'resume', 'goon', 'also', 'compare', 'decide', 'answer']
 
 async function readBody(req, limit) {
   let text = ''
@@ -1176,6 +1261,7 @@ const server = http.createServer((req, res) => tab.run(undefined, async () => {
     if (req.method === 'POST') {
       if (req.headers.origin !== url.origin || !req.headers['content-type']?.startsWith('application/json')) throw new Problem('Not allowed.', 403)
       if (api !== 'api' || !Object.hasOwn(actions, what)) throw new Problem('Not found.', 404)
+      if (Object.keys(settings.places ?? {}).some((f) => !fs.existsSync(f))) follow(allRuns()) // you may have just renamed it
       const reply = await actions[what](await readBody(req, ['build', 'answer', 'wait'].includes(what) ? BODY_LIMIT : 1_000_000))
       if (SENDS.includes(what) && view().chat) save({ sent: { ...settings.sent, [view().chat]: new Date().toISOString() } })
       return send(200, { ...reply, state: state() })

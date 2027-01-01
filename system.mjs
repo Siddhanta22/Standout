@@ -1,5 +1,5 @@
 // Everything that differs between macOS, Linux and Windows. On Windows the app runs inside WSL2.
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -58,6 +58,21 @@ export function tooWide(folder, home = fs.realpathSync(os.homedir())) {
   const parent = path.dirname(folder)
   const inHome = parent === home || /^\/mnt\/[a-z]\/Users\/[^/]+$/i.test(parent)
   return holdsHome(folder, home) || windowsHome ? 'home' : inHome && SHARED.includes(path.basename(folder)) ? 'shared' : null
+}
+
+// A folder keeps its own number when it's renamed or moved, so that finds it again. Only on a Mac, and never in the Trash.
+export const markOf = (folder) => { try { const s = fs.statSync(folder); return s.isDirectory() ? { dev: s.dev, ino: s.ino, born: s.birthtimeMs } : null } catch { return null } }
+export function movedTo(folder, mark) {
+  if (SYSTEM !== 'mac' || !mark) return null
+  let near = path.dirname(folder)
+  while (!fs.existsSync(near)) near = path.dirname(near)
+  for (const dev of new Set([fs.statSync(near).dev, mark.dev])) { // a disk can get another number after a restart
+    try {
+      const at = execFileSync('/bin/pwd', ['-P'], { cwd: `/.vol/${dev}/${mark.ino}`, encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim(), now = markOf(at)
+      if (now?.ino === mark.ino && now.born === mark.born && !at.split('/').some((x) => x.startsWith('.Trash'))) return at
+    } catch {} // it's not there
+  }
+  return null
 }
 
 // Copies share disk space with the original where the disk allows it.
