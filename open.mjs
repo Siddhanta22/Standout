@@ -7,9 +7,10 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { howItRuns, lastCry, listensOn, whyNotBuilt } from './compiled.mjs'
 import { freePort } from './ports.mjs'
-import { cleanEnv, copyArgs, sandboxed } from './system.mjs'
-import { keptFrom } from './testing.mjs'
+import { cleanEnv, copyArgs, onPath, sandboxed } from './system.mjs'
+import { buildCaches, keptFrom } from './testing.mjs'
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
@@ -42,7 +43,8 @@ export const TALKATIVE = ['--loglevel', 'http'] // npm says what it downloads
 const scriptOf = (copy) => { const s = readJson(path.join(copy, 'package.json'))?.scripts ?? {}; return s.dev ? 'dev' : s.start ? 'start' : null }
 // Without a start script, a server.js that listens is started the way npm itself would.
 const bareServer = (copy) => { try { return /\.listen\(/.test(fs.readFileSync(path.join(copy, 'server.js'), 'utf8')) } catch { return false } }
-export const canStart = (copy) => !!scriptOf(copy) || bareServer(copy)
+const withNode = (copy) => !!scriptOf(copy) || bareServer(copy)
+export const canStart = (copy) => withNode(copy) || !!howItRuns(copy)
 
 const plain = (text) => text.replace(/\x1b\[[\d;?]*[a-zA-Z]/g, '')
 // The most telling line of what a program printed: its first error, or else its last line.
@@ -125,14 +127,17 @@ const BUILDS_ITSELF = /react-scripts|\bvite\b(?! preview)|webpack|parcel|nodemon
 
 // Gives back the address and a way to stop it. `block` is Standout's own port, which a version has no business with. `apart` keeps it from your databases while it's being tried, and `db` is one of its own.
 // `within` is the port of a Standout that shows it inside its own page, and `internet` the gate it goes through, if it may use any.
-export async function startVersion(copy, { internet = false, hidden = [], block, within, apart = false, db, limit = 120_000, signal, onInstall } = {}) {
+// `keep` is a folder where Go and Rust leave what they built, so opening the same version again is quick.
+export async function startVersion(copy, { internet = false, hidden = [], block, within, apart = false, db, limit = 120_000, signal, onInstall, keep } = {}) {
   const dir = path.join(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-open-${process.pid}-`)), 'project')
+  const built = withNode(copy) ? null : howItRuns(copy), its = keep ?? path.join(path.dirname(dir), 'built')
+  const env = built && { ...buildCaches(its), CARGO_TARGET_DIR: path.join(its, 'target'), TMPDIR: path.dirname(dir) }
   let child, server, out = '', over = false
   const stop = () => { try { process.kill(-child.pid, 'SIGKILL') } catch {} }
   const close = () => { over = true; if (child) stop(); server?.close(); server?.closeAllConnections(); fs.rmSync(path.dirname(dir), { recursive: true, force: true, maxRetries: 3 }) }
   signal?.addEventListener('abort', close)
   const start = (command, extra = {}, heard) => {
-    child = spawn(...sandboxed(dir, hidden, command, { localhost: true, internet, block, apart, mine: db ? [db.port] : [] }), { cwd: dir, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...cleanEnv(), npm_config_cache: path.join(os.tmpdir(), 'standout-npm'), ...(internet && internet.env()), ...db?.env, ...extra } })
+    child = spawn(...sandboxed(dir, hidden, command, { localhost: true, internet, block, apart, mine: db ? [db.port] : [] }), { cwd: dir, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...cleanEnv(), npm_config_cache: path.join(os.tmpdir(), 'standout-npm'), ...env, ...(internet && internet.env()), ...db?.env, ...extra } })
     child.over = new Promise((ok) => child.on('error', () => ok(1)).on('close', (code) => ok(code ?? 1)))
     for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (d) => { out = (out + d).slice(-20_000); heard?.(d) })
   }
@@ -150,6 +155,25 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
       if (code !== 0) throw new CantOpen(code === 'late' ? 'Installing its packages took too long.' : `Its packages couldn’t be installed. ${lastWords(out) ?? ''}`)
       out = ''
     }
+    if (built) {
+      const lacks = (needs) => new CantOpen(`It needs ${needs}.`, undefined, needs)
+      if (!onPath(built.tool, cleanEnv().PATH)) throw lacks(`${built.language}, which isn’t installed on this computer`)
+      fs.mkdirSync(its, { recursive: true })
+      if (internet) internet.during('install')
+      start(built.build(path.join(path.dirname(dir), 'app')))
+      let timer
+      const code = await Promise.race([child.over, new Promise((ok) => { timer = setTimeout(ok, 300_000, 'late') })])
+      clearTimeout(timer); stop()
+      if (over) throw new CantOpen('It was closed.')
+      if (code === 'late') throw new CantOpen('Getting it ready to open took too long.')
+      if (code !== 0) {
+        const why = whyNotBuilt(built, plain(out), !!internet)
+        if (why.needs) throw lacks(why.needs)
+        if (why.packages) throw new CantOpen(internet ? 'Its packages couldn’t be installed.' : 'This version needs packages that aren’t installed yet.')
+        throw new CantOpen(`It couldn’t start. ${why.crash}`.trim(), why.crash, null, out)
+      }
+      out = ''
+    }
     if (internet) internet.during('app')
     if (db?.prepare) { // its tables
       start(['sh', '-c', db.prepare])
@@ -165,13 +189,15 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
       if (over) throw new CantOpen('It was closed.')
     }
     const port = await freePort(), until = Date.now() + limit
-    start(scriptOf(dir) ? ['npm', 'run', scriptOf(dir)] : ['node', 'server.js'], { PORT: String(port), HOST: 'localhost', BROWSER: 'none', NEXT_TELEMETRY_DISABLED: '1' })
+    const command = built ? built.run(path.join(path.dirname(dir), 'app')) : scriptOf(dir) ? ['npm', 'run', scriptOf(dir)] : ['node', 'server.js']
+    start(command, { PORT: String(port), HOST: 'localhost', BROWSER: 'none', NEXT_TELEMETRY_DISABLED: '1', ...(built && { HOST: '127.0.0.1', ROCKET_PORT: String(port) }) }) // Rust apps often only take a number there
     let ended = null, first = null
     child.over.then((code) => (ended = code))
     while (!over) {
       // Its own words come first, because some tools pick a port themselves.
       const said = [...plain(out).matchAll(/http:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d+)(\/[^\s'"`)]*)?/g)].map((m) => [+m[1], m[2] ?? '/'])
-      for (const [p, url] of [...said, [port, '/']]) {
+      const own = built && await listensOn(child.pid) // only what it really listens on
+      for (const [p, url] of own ? own.map((p) => said.find(([s]) => s === p) ?? [p, '/']) : [...said, [port, '/']]) {
         if (p === block) continue
         const found = await answers(p, url)
         if (found) first ??= Date.now()
@@ -184,7 +210,10 @@ export async function startVersion(copy, { internet = false, hidden = [], block,
         }
       }
       if (ended !== null && /EADDRINUSE|address already in use|port \S+ is (already )?(in use|taken|busy|being used)/i.test(out)) throw new CantOpen(PORT_TAKEN)
-      if (ended !== null) throw new CantOpen(`It couldn’t start. ${lastWords(out)}`.trim(), lastWords(out), apart ? keptFrom(out) : null, out)
+      if (ended !== null && built && /^\s*usage\b/im.test(plain(out))) throw new CantOpen('It waits for a command when it starts, so it can’t be opened here.')
+      if (ended === 0 && built) throw new CantOpen('It stopped right after it started, so it can’t be opened here.', undefined, apart ? keptFrom(out) : null, out)
+      const words = (built && lastCry(plain(out))) || lastWords(out)
+      if (ended !== null) throw new CantOpen(`It couldn’t start. ${words}`.trim(), words, apart ? keptFrom(out) : null, out)
       if (Date.now() > until) throw new CantOpen('It took too long to start.')
       await wait(300)
     }

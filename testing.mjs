@@ -24,6 +24,8 @@ export function keptFrom(text) {
 
 const OFFLINE = /no such host|could ?n[o’']t resolve|could not resolve|getaddrinfo|\bENOTFOUND\b|EAI_AGAIN|network is unreachable|name resolution|dial tcp|failed to (download|fetch)|could not transfer artifact|unable to load the service index/i
 const NOT_THERE = /no required module provides|missing go\.sum entry|no matching package named|can't find crate|could not find .+ in (locally installed|any of the sources)|GemNotFound|vendor\/autoload\.php|NETSDK1004|\bNU1101\b|package \S+ does not exist|unchecked dependencies|no such module '/i
+// Whether something failed because packages couldn't be downloaded, or aren't there when nothing may be.
+export const withoutPackages = (text, online) => OFFLINE.test(text) || (!online && NOT_THERE.test(text))
 export const NEEDS_PACKAGES = 'they need packages that aren’t installed yet'
 // What failed because a package isn't there, by name where that's known. Null if it didn't. A part of the project itself that can't be found is a real failure.
 function lacking(text, files) {
