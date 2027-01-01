@@ -43,12 +43,12 @@ export async function openBrowser({ internet = false, limit = 60_000, step = 0, 
       parts.forEach((part) => read(JSON.parse(part)))
     })
     for (const s of [to, from]) s.on('error', () => {})
-    const over = () => { closed = true; waiting.forEach((done) => done({ error: { message: 'the browser closed' } })); waiting.clear() }
-    gone.then(over)
+    const over = (why = 'the browser closed') => { closed = true; waiting.forEach((done) => done({ error: { message: why } })); waiting.clear() }
+    gone.then(() => over())
     const on = (event, f) => listeners.set(event, [...(listeners.get(event) ?? []), f])
     const send = (method, params = {}) => new Promise((ok, no) => {
       if (closed) return no(new Error('the browser closed'))
-      const late = step && setTimeout(() => { stop(); over() }, step) // without waiting for it to be gone
+      const since = Date.now(), late = step && setTimeout(() => { stop(); over(`no answer to ${method} after ${Math.round((Date.now() - since) / 1000)} s`) }, step) // without waiting for it to be gone
       waiting.set(++id, (d) => { clearTimeout(late); d.error ? no(new Error(d.error.message)) : ok(d.result) })
       to.write(`${JSON.stringify({ id, method, params, sessionId: session })}\0`)
     })

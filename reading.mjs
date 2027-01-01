@@ -473,7 +473,11 @@ export async function readMade(copy, files, out, { hasPage = false, from = 1, op
         browser ??= await open()
         if (!browser) throw new Error('no browser')
         return await use(browser)
-      } catch (e) { await close(); if (again || mayOpen <= 0) throw e }
+      } catch (e) {
+        await close()
+        fs.appendFileSync(path.join(out, 'browser.txt'), `${new Date().toISOString()} ${e.message}, ${Math.round(os.freemem() / 2 ** 20)} MB free, load ${os.loadavg()[0].toFixed(1)}\n`) // to find out why, if it ever happens again
+        if (again || mayOpen <= 0) throw e
+      }
     }
   }
   try {

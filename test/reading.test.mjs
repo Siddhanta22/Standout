@@ -246,13 +246,15 @@ test('a hidden browser that gets stuck is replaced once, and a dead one doesn’
   const dir = folder(), tool = path.join(folder(), 'browser')
   fs.writeFileSync(tool, `#!/bin/sh\necho x >> "$0.starts"\n[ $(wc -l < "$0.starts") -le $(cat "$0.stuck") ] && exec sleep 60\nexec "${findBrowser()}" "$@"\n`, { mode: 0o755 })
   word(dir, 'a.docx', '<p>Hello</p>'); word(dir, 'b.docx', '<p>There</p>')
+  let out
   const read = async (stuck) => {
     fs.writeFileSync(`${tool}.stuck`, String(stuck)); fs.rmSync(`${tool}.starts`, { force: true })
-    const made = await readMade(dir, binary('a.docx', 'b.docx'), folder(), { open: () => openBrowser({ program: tool, step: 4000 }) })
+    const made = await readMade(dir, binary('a.docx', 'b.docx'), out = folder(), { open: () => openBrowser({ program: tool, step: 4000 }) })
     return [made.map((m) => m.pictures.length), fs.readFileSync(`${tool}.starts`, 'utf8').length / 2]
   }
   assert.deepEqual(await read(0), [[1, 1], 1]) // one browser for everything
   assert.deepEqual(await read(1), [[1, 1], 2])
+  assert.match(fs.readFileSync(path.join(out, 'browser.txt'), 'utf8'), /no answer to \S+ after 4 s/) // what happened is kept
   assert.deepEqual(await read(2), [[0, 1], 3]) // the first file does without, the next one gets a new browser
   assert.deepEqual(await read(99), [[0, 0], 4]) // and it doesn't go on for ever
 })
