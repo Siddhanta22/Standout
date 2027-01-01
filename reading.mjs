@@ -192,14 +192,32 @@ async function wordWords(file) {
   for (const p of parts.filter((x) => /^word\/(header|footer|footnotes|comments)\d*\.xml$/.test(x)).sort(inOrder)) { const text = paragraphs(await part(file, p), 'w'); if (text) more.push(`${/(\w+?)\d*\.xml$/.exec(p)[1]}: ${text}`) }
   return [body.trim(), ...new Set(more)].join('\n\n')
 }
+const CHARTS = 'About the charts: the pictures draw them roughly, with their own colours, number style, labels and axes. PowerPoint shows them as the lines in [brackets] say. So where a picture differs from those, that is not a fault: go by the lines, and never mention the difference.'
+// macOS draws the charts of a slide with its own colours, numbers and axes, so judges get the real ones from the file.
+function chartWords(xml, theme) {
+  const x = xml.replace(/<(\/?)\w+:/g, '<$1'), inside = (from, tag) => new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`).exec(from)?.[1] ?? '', on = (from, tag) => { const t = new RegExp(`<${tag}(\\s[^>]*)?/?>`).exec(from)?.[0]; return !!t && !/val="(0|false)"/.test(t) }
+  const kind = /<(\w+)Chart>/.exec(x)?.[1] ?? 'other', line = /line|scatter|radar/i.test(kind), title = plain(inside(x.replace(/<(cat|val)Ax>[\s\S]*?<\/\1Ax>/g, ''), 'title')).trim(), axis = inside(x, 'valAx')
+  const own = (from) => { const t = /<numFmt\s[^>]*>/.exec(from)?.[0]; return t && !/sourceLinked="(1|true)"/.test(t) ? attribute(t, 'formatCode') : undefined }
+  const points = (from) => Object.fromEntries([...from.matchAll(/<pt idx="(\d+)"[^>]*>[\s\S]*?<v>([\s\S]*?)<\/v>/g)].map(([, i, v]) => [i, plain(v)]))
+  const series = [...x.matchAll(/<ser>([\s\S]*?)<\/ser>/g)].map(([, ser]) => {
+    const names = points(inside(ser, 'cat') || inside(ser, 'xVal')), values = inside(ser, 'val') || inside(ser, 'yVal'), code = own(inside(x, 'dLbls')) ?? own(axis) ?? plain(inside(values, 'formatCode')), all = Object.entries(points(values))
+    const colours = [...ser.replace(/<(marker|dLbls)>[\s\S]*?<\/\1>/g, '').matchAll(/<spPr>([\s\S]*?)<\/spPr>/g)].map(([, p]) => /<(srgbClr|schemeClr) val="(\w+)"/.exec(line ? p : p.replace(/<ln[\s>][\s\S]*?<\/ln>/g, ''))).filter(Boolean).map(([, how, c]) => (how === 'srgbClr' ? `#${c}` : theme[c] ?? c))
+    return { colours, text: `${plain(inside(ser, 'tx').replace(/<f>[\s\S]*?<\/f>/g, '')).trim() || 'Values'}: ${all.slice(0, 12).map(([i, v]) => `${names[i] ?? +i + 1} ${dressed(+v, code) ?? v}`).join(', ')}${all.length > 12 ? ', …' : ''}` }
+  })
+  const colours = [...new Set(series.flatMap((s) => s.colours))], themed = Object.entries(theme).filter(([k]) => k.startsWith('accent')).map(([, c]) => c).slice(0, Math.max(series.length, 1))
+  return `[${kind} chart${title ? ` "${title}"` : ''}. ${series.map((s) => s.text).join('; ')}. Colours: ${colours.join(', ') || `the deck’s theme${themed.length ? `, ${themed.join(', ')}` : ''}`}. Numbers on it: ${on(x, 'showVal') ? 'yes' : 'no'}.${axis ? ` Number axis: ${on(axis, 'delete') ? 'hidden' : 'shown'}.` : ''}]`
+}
 async function slideWords(file) {
   const parts = await partsOf(file), slides = parts.filter((p) => /^ppt\/slides\/slide\d+\.xml$/.test(p)).sort(inOrder)
   if (!slides.length) throw new Error('no slides')
-  return (await Promise.all(slides.map(async (p, i) => {
+  const look = parts.filter((p) => /^ppt\/theme\/theme\d+\.xml$/.test(p)).sort(inOrder)[0], theme = Object.fromEntries([...(look ? await part(file, look) : '').matchAll(/<a:(dk\d|lt\d|accent\d)>\s*<a:\w+ [^>]*?(?:lastClr|val)="([\dA-Fa-f]{6})"/g)].map(([, k, c]) => [k, `#${c}`]))
+  const words = await Promise.all(slides.map(async (p, i) => {
     const links = parts.includes(p.replace('slides/', 'slides/_rels/') + '.rels') ? await part(file, p.replace('slides/', 'slides/_rels/') + '.rels') : '', notes = /notesSlides\/(notesSlide\d+\.xml)/.exec(links)?.[1]
     const said = notes && parts.includes(`ppt/notesSlides/${notes}`) ? paragraphs(await part(file, `ppt/notesSlides/${notes}`), 'a') : ''
-    return `Slide ${i + 1}\n${paragraphs(await part(file, p), 'a') || '(no words)'}${said ? `\nNotes: ${said}` : ''}`
-  }))).join('\n\n')
+    const charts = await Promise.all([...new Set([...links.matchAll(/charts\/(chart\d*\.xml)"/g)].map((m) => `ppt/charts/${m[1]}`))].filter((c) => parts.includes(c)).map(async (c) => chartWords(await part(file, c), theme)))
+    return `Slide ${i + 1}\n${paragraphs(await part(file, p), 'a') || '(no words)'}${charts.map((c) => `\n${c}`).join('')}${said ? `\nNotes: ${said}` : ''}`
+  }))
+  return [...words, ...(words.some((w) => /^\[\w+ chart/m.test(w)) ? [CHARTS] : [])].join('\n\n')
 }
 async function bookWords(file) {
   const pages = (await partsOf(file)).filter((p) => /\.x?html?$/i.test(p)).slice(0, 200)
@@ -304,28 +322,44 @@ async function slidePages(file, dir) {
   const book = await part(file, 'ppt/presentation.xml'), list = /(<p:sldIdLst>)([\s\S]*?)(<\/p:sldIdLst>)/.exec(book), slides = list?.[2].match(/<p:sldId\s[^>]*?(?:\/>|>[\s\S]*?<\/p:sldId>)/g) ?? []
   if (slides.length < 2) return null
   const [, wide, high] = /<p:sldSz\b(?=[^>]*\scx="(\d+)")(?=[^>]*\scy="(\d+)")/.exec(book) ?? [0, 16, 9], first = slides.slice(0, MOST_SLIDES), pages = []
-  for (let i = 0; i < first.length; i += 3) pages.push(...await Promise.all(first.slice(i, i + 3).map(async (slide, k) => {
-    const own = path.join(dir, `slide${i + k}`), copy = path.join(own, 'it.pptx')
-    fs.mkdirSync(path.join(own, 'ppt'), { recursive: true })
-    fs.copyFileSync(file, copy)
-    fs.writeFileSync(path.join(own, 'ppt/presentation.xml'), book.replace(list[0], () => list[1] + slide + list[3]))
-    await run('/usr/bin/zip', ['-q', copy, 'ppt/presentation.xml'], { cwd: own })
-    return (await previewPages(copy, own))[0]
-  })))
-  if (pages.some((p) => !p)) throw new Error('a slide couldn’t be drawn')
+  for (let i = 0; i < first.length; i += 3) {
+    const some = await Promise.all(first.slice(i, i + 3).map(async (slide, k) => {
+      const own = path.join(dir, `slide${i + k}`), copy = path.join(own, 'it.pptx')
+      fs.mkdirSync(path.join(own, 'ppt'), { recursive: true })
+      fs.copyFileSync(file, copy)
+      fs.writeFileSync(path.join(own, 'ppt/presentation.xml'), book.replace(list[0], () => list[1] + slide + list[3]))
+      await run('/usr/bin/zip', ['-q', copy, 'ppt/presentation.xml'], { cwd: own })
+      return (await previewPages(copy, own).catch(() => []))[0] ?? null
+    }))
+    pages.push(...some)
+    if (!pages.some(Boolean)) throw new Error('its slides couldn’t be drawn') // then the rest won't be either
+  }
+  const missing = pages.flatMap((p, i) => (p ? [] : [i + 1]))
   const page = path.join(dir, 'slides.html')
   // Each keeps its own styles. No doctype, because macOS writes sizes without units, and no embedded pages, which a hidden browser leaves blank.
-  fs.writeFileSync(page, `<meta charset="utf-8">${fonts()}<body style="margin:0;background:#aab0bb">${pages.map((p) => {
+  fs.writeFileSync(page, `<meta charset="utf-8">${fonts()}<body style="margin:0;background:#aab0bb">${pages.map((p, i) => {
+    const tall = Math.round(960 * high / wide) + 10
+    if (!p) return `<div style="width:976px;height:${tall}px;text-align:center;color:#333;font:24px/${tall}px Arial">Slide ${i + 1} isn’t shown here</div>` // in its place, so the order stays clear
     const html = fs.readFileSync(p, 'utf8'), at = `${pathToFileURL(path.dirname(p)).href}/`
-    return `<div style="position:relative;overflow:hidden;width:976px;height:${Math.round(960 * high / wide) + 10}px"><template shadowrootmode="open">${html.replace(/(<img\s[^>]*?src=")(?=Attachment)/g, (tag) => tag + at)}</template></div>`
+    return `<div style="position:relative;overflow:hidden;width:976px;height:${tall}px"><template shadowrootmode="open">${html.replace(/(<img\s[^>]*?src=")(?=Attachment)/g, (tag) => tag + at)}</template></div>`
   }).join('')}`)
-  return { pages: [page], all: slides.length <= MOST_SLIDES }
+  return { pages: [page], all: slides.length <= MOST_SLIDES && !missing.length, missing }
+}
+
+// On a busy computer, macOS sometimes never answers the tool that draws these. Drawn again, it nearly always does. The last time it
+// gets long enough for a very big file.
+async function draw(file, dir, made) {
+  const limits = process.env.DRAW_FOR ? Array(4).fill(+process.env.DRAW_FOR) : [8000, 8000, 8000, 30_000] // the other one is for the tests
+  for (const [i, timeout] of limits.entries()) {
+    try { return await run(process.env.DRAW_WITH || '/usr/bin/qlmanage', ['-p', '-o', dir, file], { timeout, killSignal: 'SIGKILL' }) } catch (e) { if (!e.killed || i === limits.length - 1) throw e }
+    fs.rmSync(made, { recursive: true, force: true }) // what it left half done
+  }
 }
 
 // The pages macOS draws for a preview, one for each sheet.
 async function previewPages(file, dir) {
-  await run('/usr/bin/qlmanage', ['-p', '-o', dir, file])
   const made = path.join(dir, `${path.basename(file)}.qlpreview`), first = path.join(made, 'Preview.html')
+  await draw(file, dir, made)
   if (!fs.existsSync(first)) return []
   if (ext(file) === 'docx') await dressWord(file, first).catch(() => {}) // then it only looks a little plainer
   for (const f of fs.readdirSync(made).filter((n) => n.endsWith('.html'))) fs.appendFileSync(path.join(made, f), fonts())
@@ -339,18 +373,18 @@ async function previewPages(file, dir) {
 
 // ---------- One file, and all of them ----------
 
-// { words, pictures, all }: its text, its pictures (saved as `to`-1.png and so on), and whether those show all of it. Null if it can't be read.
-async function readFile(file, to, room, look) {
+// { words, pictures, all, missing }: its text, its pictures (saved as `to`-1.png and so on), and whether those show all of it. Null if it can't be read.
+async function readFile(file, to, room, withBrowser) {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-cache-${process.pid}-`)), kind = ext(file)
   try {
     if (picture(file)) {
       const out = `${to}-1.png`
       if (!room) return { words: '', pictures: [], all: false }
       if (kind === 'svg') { // as a picture, so nothing in it can run
-        const browser = await look(), page = path.join(dir, 'page.html')
+        const page = path.join(dir, 'page.html')
         fs.copyFileSync(file, path.join(dir, 'it.svg'))
         fs.writeFileSync(page, '<body style="margin:0;background:#fff"><img src="it.svg" style="display:block;width:100%;max-height:100vh;object-fit:contain">')
-        const { names } = await photograph(browser, pathToFileURL(page).href, to, 1, 1, 640)
+        const { names } = await withBrowser((browser) => photograph(browser, pathToFileURL(page).href, to, 1, 1, 640))
         return { words: '', pictures: names, all: true }
       }
       await run('/usr/bin/sips', ['-s', 'format', 'png', '-Z', '1600', file, '--out', out])
@@ -368,47 +402,62 @@ async function readFile(file, to, room, look) {
     const sheets = kind === 'xlsx' ? await readSheets(file) : null
     let words = sheets ? sheetWords(sheets) : kind === 'pptx' ? await slideWords(file) : ['docx', 'doc', 'rtf', 'odt'].includes(kind) ? await wordWords(file) : kind === 'epub' ? await bookWords(file) : ''
     const pictures = []
-    let all = true
+    let all = true, missing = []
     if (room) try {
       const start = drawn(file) && fs.statSync(file).size > 500_000 // a long table takes macOS very long, and only its start is pictured
       if (start) fs.writeFileSync(path.join(dir, path.basename(file)), fs.readFileSync(file, 'utf8').slice(0, 200_000).replace(/\n[^\n]*$/, '\n'))
       if (start) all = false
       const deck = kind === 'pptx' ? await slidePages(file, dir) : null
-      if (deck) all = deck.all
-      const pages = deck?.pages ?? await previewPages(sheets ? await filledIn(file, sheets, dir) : start ? path.join(dir, path.basename(file)) : file, dir), browser = pages.length ? await look() : null
-      for (const page of browser ? pages : []) {
+      if (deck) ({ all, missing } = deck)
+      const pages = deck?.pages ?? await previewPages(sheets ? await filledIn(file, sheets, dir) : start ? path.join(dir, path.basename(file)) : file, dir)
+      for (const page of pages) {
         const left = Math.min(room, MOST_PER_FILE) - pictures.length
         if (!left) { all = false; break }
-        const shot = await photograph(browser, pathToFileURL(page).href, to, pictures.length + 1, left, ['xlsx', 'xls', 'csv', 'tsv'].includes(kind) ? 340 : deck ? 976 : 520)
+        const shot = await withBrowser(async (browser) => {
+          const shot = await photograph(browser, pathToFileURL(page).href, to, pictures.length + 1, left, ['xlsx', 'xls', 'csv', 'tsv'].includes(kind) ? 340 : deck ? 976 : 520)
+          return { ...shot, text: !words && !drawn(file) ? (await browser.send('Runtime.evaluate', { expression: 'document.body.innerText', returnByValue: true })).result.value ?? '' : '' }
+        })
         pictures.push(...shot.names); all &&= shot.all
-        if (!words && !drawn(file)) words = (await browser.send('Runtime.evaluate', { expression: 'document.body.innerText', returnByValue: true })).result.value ?? ''
+        words ||= shot.text
       }
     } catch (e) { console.log(`  (no picture of ${path.basename(file)}: ${e.message})`) }
-    return words.trim() || pictures.length ? { words, pictures, all: all && pictures.length > 0 } : null
+    return words.trim() || pictures.length ? { words, pictures, all: all && pictures.length > 0, ...(pictures.length && missing.length && { missing }) } : null
   } catch { return null } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }) }
 }
 
 // A real file in the version itself, never where a link leads, whether that's the file or a folder on the way.
 const regular = (file, copy) => { try { return fs.lstatSync(file).isFile() && fs.realpathSync(file).startsWith(fs.realpathSync(copy) + path.sep) } catch { return false } }
 // Reads every file in `files` that a text comparison can't show. What it finds goes in `out`.
+// `open` opens the hidden browser.
 // `hasPage` says that the version is a page, which can be seen running, so no judgement hangs on a sound or a font. A document always counts.
-export async function readMade(copy, files, out, { hasPage = false, from = 1 } = {}) {
+export async function readMade(copy, files, out, { hasPage = false, from = 1, open = () => openBrowser({ limit: 180_000, step: 20_000 }) } = {}) {
   const which = files.filter((f) => (f.add === null || drawn(f.path)) && regular(path.join(copy, f.path), copy)).map((f) => f.path)
     .sort((a, b) => document(b) - document(a) || a.split('/').length - b.split('/').length || inOrder(a, b)), made = []
   if (!which.length) return made
   fs.mkdirSync(out, { recursive: true })
-  let browser, room = MOST_PICTURES
-  const look = async () => { browser ??= await openBrowser({ limit: 180_000 }); if (!browser) throw new Error('no browser'); return browser }
+  let browser, room = MOST_PICTURES, mayOpen = 4
+  const close = async () => { const old = browser; browser = undefined; await old?.close() }
+  // One browser does all the files. If it gets stuck, a new one tries again, once for each page.
+  const withBrowser = async (use) => {
+    for (let again = false; ; again = true) {
+      try {
+        if (!browser && mayOpen-- <= 0) throw new Error('the browser keeps getting stuck')
+        browser ??= await open()
+        if (!browser) throw new Error('no browser')
+        return await use(browser)
+      } catch (e) { await close(); if (again || mayOpen <= 0) throw e }
+    }
+  }
   try {
     for (const [i, file] of which.entries()) {
-      const r = support(file) ? null : await readFile(path.join(copy, file), path.join(out, String(from + i)), room, look)
+      const r = support(file) ? null : await readFile(path.join(copy, file), path.join(out, String(from + i)), room, withBrowser)
       if (!r) { made.push({ path: file, unread: !support(file) && (document(file) || !hasPage) }); continue }
       room -= r.pictures.length
       const words = r.words.trim()
       if (words) fs.writeFileSync(path.join(out, `${from + i}.txt`), words.slice(0, MOST_WORDS))
-      made.push({ path: file, ...(words && { words: `${from + i}.txt` }), pictures: r.pictures.map((f) => path.basename(f)), all: r.all && words.length <= MOST_WORDS })
+      made.push({ path: file, ...(words && { words: `${from + i}.txt` }), pictures: r.pictures.map((f) => path.basename(f)), all: r.all && words.length <= MOST_WORDS, ...(r.missing && { missing: r.missing }) })
     }
-  } finally { await browser?.close() }
+  } finally { await close() }
   return made
 }
 export const unreadIn = (made = []) => made.filter((m) => m.unread).map((m) => m.path)
@@ -443,7 +492,7 @@ export function tellMade(made = [], from, folder) {
     if (!m.words && !m.pictures?.length) return `- ${m.path}: nobody could look inside this file. Say nothing about what is in it.`
     const text = m.words ? fs.readFileSync(path.join(from, m.words), 'utf8') : '', shown = text.slice(0, left)
     left -= shown.length
-    const seen = m.pictures?.length ? ` How it looks: ${m.pictures.map((_, i) => `${folder}/${flat(m.path)}-${i + 1}.png`).join(', ')}${m.all ? '' : ', which show only part of it'}.` : ' There is no picture of it, so say nothing about how it looks.'
+    const seen = m.pictures?.length ? ` How it looks: ${m.pictures.map((_, i) => `${folder}/${flat(m.path)}-${i + 1}.png`).join(', ')}${m.all ? '' : ', which show only part of it'}.${m.missing ? ` Slide${m.missing.length > 1 ? 's' : ''} ${m.missing.join(', ')} couldn’t be drawn here. That is not a fault of the file, so judge ${m.missing.length > 1 ? 'those' : 'that one'} by the words alone.` : ''}` : ' There is no picture of it, so say nothing about how it looks.'
     const cut = text.length >= MOST_WORDS ? ' Only the first part of its words could be kept.' : ''
     return `- ${m.path}${m.byMaker ? ' (from a readable copy its maker made)' : ''}:${seen}${cut}${text ? `\n<file name="${m.path}">\n${shown}${shown.length < text.length ? `\n… The rest is in ${folder}/${flat(m.path)}.txt. Read it.` : ''}\n</file>` : ''}`
   }).join('\n')

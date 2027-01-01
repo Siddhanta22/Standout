@@ -7,9 +7,10 @@ import { findBrowser } from './system.mjs'
 
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
-// Gives back a way to talk to one page, or null if this computer has no browser to use.
-export async function openBrowser({ internet = false, limit = 60_000 } = {}) {
-  const browser = findBrowser()
+// Gives back a way to talk to one page, or null if this computer has no browser to use. `limit` is how long it may stay open, and
+// `step` how long it may take to answer once, if that's shorter: now and then one gets stuck. `program` is the browser.
+export async function openBrowser({ internet = false, limit = 60_000, step = 0, program = findBrowser() } = {}) {
+  const browser = program
   if (!browser) return null
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), `standout-chrome-${process.pid}-`))
   // It listens on a private pipe, not a port. When that pipe closes, for whatever reason, the browser closes itself.
@@ -42,11 +43,13 @@ export async function openBrowser({ internet = false, limit = 60_000 } = {}) {
       parts.forEach((part) => read(JSON.parse(part)))
     })
     for (const s of [to, from]) s.on('error', () => {})
-    gone.then(() => { closed = true; waiting.forEach((done) => done({ error: { message: 'the browser closed' } })) })
+    const over = () => { closed = true; waiting.forEach((done) => done({ error: { message: 'the browser closed' } })); waiting.clear() }
+    gone.then(over)
     const on = (event, f) => listeners.set(event, [...(listeners.get(event) ?? []), f])
     const send = (method, params = {}) => new Promise((ok, no) => {
       if (closed) return no(new Error('the browser closed'))
-      waiting.set(++id, (d) => (d.error ? no(new Error(d.error.message)) : ok(d.result)))
+      const late = step && setTimeout(() => { stop(); over() }, step) // without waiting for it to be gone
+      waiting.set(++id, (d) => { clearTimeout(late); d.error ? no(new Error(d.error.message)) : ok(d.result) })
       to.write(`${JSON.stringify({ id, method, params, sessionId: session })}\0`)
     })
     const { targetInfos } = await send('Target.getTargets')
