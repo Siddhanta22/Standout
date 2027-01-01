@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { openBrowser } from '../browser.mjs'
 import { canOpen, dressed, lay, readCopies, readMade, readProject, spareCopy, tellMade, toShow, unreadIn, workOut } from '../reading.mjs'
 import { SYSTEM, findBrowser } from '../system.mjs'
 
@@ -176,6 +177,21 @@ test('a drawing that gets stuck is tried again, and one that never comes doesn�
   assert.deepEqual([most.all, most.missing, tall(most, most_)], [false, [4], 4 * 550]) // its place is kept, so the order stays clear
   assert.match(tellMade([most], most_, 'files'), /Slide 4 couldn’t be drawn here.*not a fault/)
   assert.deepEqual([none.pictures, none.all, !!none.words], [[], false, true]) // nothing could be drawn, but its words are there
+})
+
+test('a hidden browser that gets stuck is replaced once, and a dead one doesn’t cost the next file', mac, async () => {
+  const dir = folder(), tool = path.join(folder(), 'browser')
+  fs.writeFileSync(tool, `#!/bin/sh\necho x >> "$0.starts"\n[ $(wc -l < "$0.starts") -le $(cat "$0.stuck") ] && exec sleep 60\nexec "${findBrowser()}" "$@"\n`, { mode: 0o755 })
+  word(dir, 'a.docx', '<p>Hello</p>'); word(dir, 'b.docx', '<p>There</p>')
+  const read = async (stuck) => {
+    fs.writeFileSync(`${tool}.stuck`, String(stuck)); fs.rmSync(`${tool}.starts`, { force: true })
+    const made = await readMade(dir, binary('a.docx', 'b.docx'), folder(), { open: () => openBrowser({ program: tool, step: 4000 }) })
+    return [made.map((m) => m.pictures.length), fs.readFileSync(`${tool}.starts`, 'utf8').length / 2]
+  }
+  assert.deepEqual(await read(0), [[1, 1], 1]) // one browser for everything
+  assert.deepEqual(await read(1), [[1, 1], 2])
+  assert.deepEqual(await read(2), [[0, 1], 3]) // the first file does without, the next one gets a new browser
+  assert.deepEqual(await read(99), [[0, 0], 4]) // and it doesn't go on for ever
 })
 
 test('documents a project already had are read too', mac, async () => {

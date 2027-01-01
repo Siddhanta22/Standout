@@ -356,17 +356,17 @@ async function previewPages(file, dir) {
 // ---------- One file, and all of them ----------
 
 // { words, pictures, all, missing }: its text, its pictures (saved as `to`-1.png and so on), and whether those show all of it. Null if it can't be read.
-async function readFile(file, to, room, look) {
+async function readFile(file, to, room, withBrowser) {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `standout-cache-${process.pid}-`)), kind = ext(file)
   try {
     if (picture(file)) {
       const out = `${to}-1.png`
       if (!room) return { words: '', pictures: [], all: false }
       if (kind === 'svg') { // as a picture, so nothing in it can run
-        const browser = await look(), page = path.join(dir, 'page.html')
+        const page = path.join(dir, 'page.html')
         fs.copyFileSync(file, path.join(dir, 'it.svg'))
         fs.writeFileSync(page, '<body style="margin:0;background:#fff"><img src="it.svg" style="display:block;width:100%;max-height:100vh;object-fit:contain">')
-        const { names } = await photograph(browser, pathToFileURL(page).href, to, 1, 1, 640)
+        const { names } = await withBrowser((browser) => photograph(browser, pathToFileURL(page).href, to, 1, 1, 640))
         return { words: '', pictures: names, all: true }
       }
       await run('/usr/bin/sips', ['-s', 'format', 'png', '-Z', '1600', file, '--out', out])
@@ -391,13 +391,16 @@ async function readFile(file, to, room, look) {
       if (start) all = false
       const deck = kind === 'pptx' ? await slidePages(file, dir) : null
       if (deck) ({ all, missing } = deck)
-      const pages = deck?.pages ?? await previewPages(sheets ? await filledIn(file, sheets, dir) : start ? path.join(dir, path.basename(file)) : file, dir), browser = pages.length ? await look() : null
-      for (const page of browser ? pages : []) {
+      const pages = deck?.pages ?? await previewPages(sheets ? await filledIn(file, sheets, dir) : start ? path.join(dir, path.basename(file)) : file, dir)
+      for (const page of pages) {
         const left = Math.min(room, MOST_PER_FILE) - pictures.length
         if (!left) { all = false; break }
-        const shot = await photograph(browser, pathToFileURL(page).href, to, pictures.length + 1, left, ['xlsx', 'xls', 'csv', 'tsv'].includes(kind) ? 340 : deck ? 976 : 520)
+        const shot = await withBrowser(async (browser) => {
+          const shot = await photograph(browser, pathToFileURL(page).href, to, pictures.length + 1, left, ['xlsx', 'xls', 'csv', 'tsv'].includes(kind) ? 340 : deck ? 976 : 520)
+          return { ...shot, text: !words && !drawn(file) ? (await browser.send('Runtime.evaluate', { expression: 'document.body.innerText', returnByValue: true })).result.value ?? '' : '' }
+        })
         pictures.push(...shot.names); all &&= shot.all
-        if (!words && !drawn(file)) words = (await browser.send('Runtime.evaluate', { expression: 'document.body.innerText', returnByValue: true })).result.value ?? ''
+        words ||= shot.text
       }
     } catch (e) { console.log(`  (no picture of ${path.basename(file)}: ${e.message})`) }
     return words.trim() || pictures.length ? { words, pictures, all: all && pictures.length > 0, ...(pictures.length && missing.length && { missing }) } : null
@@ -407,24 +410,36 @@ async function readFile(file, to, room, look) {
 // A real file in the version itself, never where a link leads, whether that's the file or a folder on the way.
 const regular = (file, copy) => { try { return fs.lstatSync(file).isFile() && fs.realpathSync(file).startsWith(fs.realpathSync(copy) + path.sep) } catch { return false } }
 // Reads every file in `files` that a text comparison can't show. What it finds goes in `out`.
+// `open` opens the hidden browser.
 // `hasPage` says that the version is a page, which can be seen running, so no judgement hangs on a sound or a font. A document always counts.
-export async function readMade(copy, files, out, { hasPage = false, from = 1 } = {}) {
+export async function readMade(copy, files, out, { hasPage = false, from = 1, open = () => openBrowser({ limit: 180_000, step: 20_000 }) } = {}) {
   const which = files.filter((f) => (f.add === null || drawn(f.path)) && regular(path.join(copy, f.path), copy)).map((f) => f.path)
     .sort((a, b) => document(b) - document(a) || a.split('/').length - b.split('/').length || inOrder(a, b)), made = []
   if (!which.length) return made
   fs.mkdirSync(out, { recursive: true })
-  let browser, room = MOST_PICTURES
-  const look = async () => { browser ??= await openBrowser({ limit: 180_000 }); if (!browser) throw new Error('no browser'); return browser }
+  let browser, room = MOST_PICTURES, mayOpen = 4
+  const close = async () => { const old = browser; browser = undefined; await old?.close() }
+  // One browser does all the files. If it gets stuck, a new one tries again, once for each page.
+  const withBrowser = async (use) => {
+    for (let again = false; ; again = true) {
+      try {
+        if (!browser && mayOpen-- <= 0) throw new Error('the browser keeps getting stuck')
+        browser ??= await open()
+        if (!browser) throw new Error('no browser')
+        return await use(browser)
+      } catch (e) { await close(); if (again || mayOpen <= 0) throw e }
+    }
+  }
   try {
     for (const [i, file] of which.entries()) {
-      const r = support(file) ? null : await readFile(path.join(copy, file), path.join(out, String(from + i)), room, look)
+      const r = support(file) ? null : await readFile(path.join(copy, file), path.join(out, String(from + i)), room, withBrowser)
       if (!r) { made.push({ path: file, unread: !support(file) && (document(file) || !hasPage) }); continue }
       room -= r.pictures.length
       const words = r.words.trim()
       if (words) fs.writeFileSync(path.join(out, `${from + i}.txt`), words.slice(0, MOST_WORDS))
       made.push({ path: file, ...(words && { words: `${from + i}.txt` }), pictures: r.pictures.map((f) => path.basename(f)), all: r.all && words.length <= MOST_WORDS, ...(r.missing && { missing: r.missing }) })
     }
-  } finally { await browser?.close() }
+  } finally { await close() }
   return made
 }
 export const unreadIn = (made = []) => made.filter((m) => m.unread).map((m) => m.path)
