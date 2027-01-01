@@ -141,7 +141,7 @@ test('a Word page keeps its size, colour, border and cell spacing', mac, async (
 function deckIn(dir) {
   const NAMES = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"', type = 'application/vnd.openxmlformats-officedocument.presentationml'
   const rel = (id, kind, to) => `<Relationship Id="${id}" Type="${REL}/${kind}" Target="${to}"/>`, EMPTY = '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>'
-  return (name, count) => zipped(dir, name, {
+  return (name, count, more = {}) => zipped(dir, name, {
     '[Content_Types].xml': `<Types xmlns="${PACK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="${type}.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="${type}.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="${type}.slideLayout+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${Array.from({ length: count }, (_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="${type}.slide+xml"/>`).join('')}</Types>`,
     '_rels/.rels': `<Relationships xmlns="${PACK}/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
     'ppt/presentation.xml': `<p:presentation ${NAMES}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="m"/></p:sldMasterIdLst><p:sldIdLst>${Array.from({ length: count }, (_, i) => `<p:sldId id="${256 + i}" r:id="r${i + 1}"/>`).join('')}</p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`,
@@ -152,8 +152,30 @@ function deckIn(dir) {
     'ppt/slideLayouts/_rels/slideLayout1.xml.rels': `<Relationships xmlns="${PACK}/relationships">${rel('m', 'slideMaster', '../slideMasters/slideMaster1.xml')}</Relationships>`,
     'ppt/theme/theme1.xml': `<a:theme ${NAMES} name="T"><a:themeElements><a:clrScheme name="T">${['dk1', 'lt1', 'dk2', 'lt2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink'].map((c) => `<a:${c}><a:srgbClr val="${c.startsWith('lt') ? 'FFFFFF' : '000000'}"/></a:${c}>`).join('')}</a:clrScheme><a:fontScheme name="T"><a:majorFont><a:latin typeface="Arial"/></a:majorFont><a:minorFont><a:latin typeface="Arial"/></a:minorFont></a:fontScheme><a:fmtScheme name="T"/></a:themeElements></a:theme>`,
     ...Object.fromEntries(Array.from({ length: count }, (_, i) => [`ppt/slides/_rels/slide${i + 1}.xml.rels`, `<Relationships xmlns="${PACK}/relationships">${rel('l', 'slideLayout', '../slideLayouts/slideLayout1.xml')}</Relationships>`])),
-    ...Object.fromEntries(Array.from({ length: count }, (_, i) => [`ppt/slides/slide${i + 1}.xml`, `<p:sld ${NAMES}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="t"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="900000" y="900000"/><a:ext cx="6000000" cy="2000000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="8E2C48"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>Cake ${i + 1}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`])) })
+    ...Object.fromEntries(Array.from({ length: count }, (_, i) => [`ppt/slides/slide${i + 1}.xml`, `<p:sld ${NAMES}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="t"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="900000" y="900000"/><a:ext cx="6000000" cy="2000000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="8E2C48"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>Cake ${i + 1}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`])), ...more })
 }
+
+test('a chart on a slide comes with its real colours and number style', mac, async () => {
+  const dir = folder(), out = folder(), deck = deckIn(dir), fill = (c) => `<c:spPr><a:solidFill>${c}</a:solidFill><a:ln><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:ln></c:spPr>`
+  const link = (n) => `<Relationships xmlns="${PACK}/relationships"><Relationship Id="l" Type="${REL}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="c" Type="${REL}/chart" Target="../charts/chart${n}.xml"/></Relationships>`
+  const list = (tag, all, code) => `<c:${tag}><c:numRef><c:f>S!A1</c:f><c:numCache>${code ? `<c:formatCode>${code}</c:formatCode>` : ''}${all.map((v, i) => `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`).join('')}</c:numCache></c:numRef></c:${tag}>`
+  const chart = (inside, axis) => `<c:chartSpace xmlns:c="urn:c" xmlns:a="urn:a"><c:chart><c:plotArea>${inside}<c:valAx>${axis}</c:valAx></c:plotArea></c:chart></c:chartSpace>`
+  deck('autumn.pptx', 3, {
+    'ppt/slides/_rels/slide2.xml.rels': link(1), 'ppt/slides/_rels/slide3.xml.rels': link(2),
+    'ppt/charts/chart1.xml': chart(`<c:barChart><c:ser><c:tx><c:v>Takings</c:v></c:tx><c:dPt><c:idx val="0"/>${fill('<a:srgbClr val="EDA84C"/>')}</c:dPt><c:dPt><c:idx val="1"/>${fill('<a:srgbClr val="CE692F"/>')}</c:dPt>${list('cat', ['September', 'October'])}${list('val', [9450, 10720], 'General')}</c:ser><c:dLbls><c:numFmt formatCode="&quot;$&quot;#,##0" sourceLinked="0"/><c:showVal val="1"/></c:dLbls></c:barChart>`, '<c:delete/>'),
+    'ppt/charts/chart2.xml': chart(`<c:lineChart><c:ser><c:tx><c:v>Share</c:v></c:tx>${list('cat', ['May'])}${list('val', [0.38], '0%')}</c:ser></c:lineChart>`, '<c:delete val="0"/><c:numFmt formatCode="General" sourceLinked="1"/>'),
+  })
+  const [m] = await readMade(dir, binary('autumn.pptx'), out), words = fs.readFileSync(path.join(out, m.words), 'utf8'), [one, two, three] = words.split(/Slide \d\n/).slice(1)
+  assert.doesNotMatch(one, /chart/i)
+  assert.match(two, /bar chart.*Takings: September \$9,450, October \$10,720/)
+  assert.match(two, /#EDA84C, #CE692F/); assert.doesNotMatch(two, /#FFFFFF/) // not the line around them
+  assert.match(two, /numbers on it: yes.*number axis: hidden/i)
+  assert.match(three, /line chart.*Share: May 38%/); assert.match(three, /colours: the deck’s theme, #000000/i); assert.match(three, /numbers on it: no.*number axis: shown/i)
+  assert.match(tellMade([m], out, 'files'), /charts.*not a fault/is)
+  deck('plain.pptx', 1)
+  const [plain] = await readMade(dir, binary('plain.pptx'), out, { from: 2 })
+  assert.doesNotMatch(tellMade([plain], out, 'files'), /chart/i)
+})
 
 test('slides are drawn one at a time, all in order, and a long deck says some are missing', mac, async () => {
   const dir = folder(), out = folder(), deck = deckIn(dir)

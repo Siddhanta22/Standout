@@ -192,14 +192,32 @@ async function wordWords(file) {
   for (const p of parts.filter((x) => /^word\/(header|footer|footnotes|comments)\d*\.xml$/.test(x)).sort(inOrder)) { const text = paragraphs(await part(file, p), 'w'); if (text) more.push(`${/(\w+?)\d*\.xml$/.exec(p)[1]}: ${text}`) }
   return [body.trim(), ...new Set(more)].join('\n\n')
 }
+const CHARTS = 'About the charts: the pictures draw them roughly, with their own colours, number style, labels and axes. PowerPoint shows them as the lines in [brackets] say. So where a picture differs from those, that is not a fault: go by the lines, and never mention the difference.'
+// macOS draws the charts of a slide with its own colours, numbers and axes, so judges get the real ones from the file.
+function chartWords(xml, theme) {
+  const x = xml.replace(/<(\/?)\w+:/g, '<$1'), inside = (from, tag) => new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`).exec(from)?.[1] ?? '', on = (from, tag) => { const t = new RegExp(`<${tag}(\\s[^>]*)?/?>`).exec(from)?.[0]; return !!t && !/val="(0|false)"/.test(t) }
+  const kind = /<(\w+)Chart>/.exec(x)?.[1] ?? 'other', line = /line|scatter|radar/i.test(kind), title = plain(inside(x.replace(/<(cat|val)Ax>[\s\S]*?<\/\1Ax>/g, ''), 'title')).trim(), axis = inside(x, 'valAx')
+  const own = (from) => { const t = /<numFmt\s[^>]*>/.exec(from)?.[0]; return t && !/sourceLinked="(1|true)"/.test(t) ? attribute(t, 'formatCode') : undefined }
+  const points = (from) => Object.fromEntries([...from.matchAll(/<pt idx="(\d+)"[^>]*>[\s\S]*?<v>([\s\S]*?)<\/v>/g)].map(([, i, v]) => [i, plain(v)]))
+  const series = [...x.matchAll(/<ser>([\s\S]*?)<\/ser>/g)].map(([, ser]) => {
+    const names = points(inside(ser, 'cat') || inside(ser, 'xVal')), values = inside(ser, 'val') || inside(ser, 'yVal'), code = own(inside(x, 'dLbls')) ?? own(axis) ?? plain(inside(values, 'formatCode')), all = Object.entries(points(values))
+    const colours = [...ser.replace(/<(marker|dLbls)>[\s\S]*?<\/\1>/g, '').matchAll(/<spPr>([\s\S]*?)<\/spPr>/g)].map(([, p]) => /<(srgbClr|schemeClr) val="(\w+)"/.exec(line ? p : p.replace(/<ln[\s>][\s\S]*?<\/ln>/g, ''))).filter(Boolean).map(([, how, c]) => (how === 'srgbClr' ? `#${c}` : theme[c] ?? c))
+    return { colours, text: `${plain(inside(ser, 'tx').replace(/<f>[\s\S]*?<\/f>/g, '')).trim() || 'Values'}: ${all.slice(0, 12).map(([i, v]) => `${names[i] ?? +i + 1} ${dressed(+v, code) ?? v}`).join(', ')}${all.length > 12 ? ', …' : ''}` }
+  })
+  const colours = [...new Set(series.flatMap((s) => s.colours))], themed = Object.entries(theme).filter(([k]) => k.startsWith('accent')).map(([, c]) => c).slice(0, Math.max(series.length, 1))
+  return `[${kind} chart${title ? ` "${title}"` : ''}. ${series.map((s) => s.text).join('; ')}. Colours: ${colours.join(', ') || `the deck’s theme${themed.length ? `, ${themed.join(', ')}` : ''}`}. Numbers on it: ${on(x, 'showVal') ? 'yes' : 'no'}.${axis ? ` Number axis: ${on(axis, 'delete') ? 'hidden' : 'shown'}.` : ''}]`
+}
 async function slideWords(file) {
   const parts = await partsOf(file), slides = parts.filter((p) => /^ppt\/slides\/slide\d+\.xml$/.test(p)).sort(inOrder)
   if (!slides.length) throw new Error('no slides')
-  return (await Promise.all(slides.map(async (p, i) => {
+  const look = parts.filter((p) => /^ppt\/theme\/theme\d+\.xml$/.test(p)).sort(inOrder)[0], theme = Object.fromEntries([...(look ? await part(file, look) : '').matchAll(/<a:(dk\d|lt\d|accent\d)>\s*<a:\w+ [^>]*?(?:lastClr|val)="([\dA-Fa-f]{6})"/g)].map(([, k, c]) => [k, `#${c}`]))
+  const words = await Promise.all(slides.map(async (p, i) => {
     const links = parts.includes(p.replace('slides/', 'slides/_rels/') + '.rels') ? await part(file, p.replace('slides/', 'slides/_rels/') + '.rels') : '', notes = /notesSlides\/(notesSlide\d+\.xml)/.exec(links)?.[1]
     const said = notes && parts.includes(`ppt/notesSlides/${notes}`) ? paragraphs(await part(file, `ppt/notesSlides/${notes}`), 'a') : ''
-    return `Slide ${i + 1}\n${paragraphs(await part(file, p), 'a') || '(no words)'}${said ? `\nNotes: ${said}` : ''}`
-  }))).join('\n\n')
+    const charts = await Promise.all([...new Set([...links.matchAll(/charts\/(chart\d*\.xml)"/g)].map((m) => `ppt/charts/${m[1]}`))].filter((c) => parts.includes(c)).map(async (c) => chartWords(await part(file, c), theme)))
+    return `Slide ${i + 1}\n${paragraphs(await part(file, p), 'a') || '(no words)'}${charts.map((c) => `\n${c}`).join('')}${said ? `\nNotes: ${said}` : ''}`
+  }))
+  return [...words, ...(words.some((w) => /^\[\w+ chart/m.test(w)) ? [CHARTS] : [])].join('\n\n')
 }
 async function bookWords(file) {
   const pages = (await partsOf(file)).filter((p) => /\.x?html?$/i.test(p)).slice(0, 200)
