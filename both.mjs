@@ -13,7 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { AGENTS, NAMES, agentsOf } from './agents.mjs'
-import { DEMO, bringUpToDate, changedFiles, git, hasKeys, hash, layTogether, leaveOut, must, onlyLooks, snapshot, takeFile } from './files.mjs'
+import { DEMO, bringUpToDate, changedFiles, git, hasKeys, hash, layTogether, leaveOut, must, onlyLooks, snapshot, stage, takeFile, withoutMadeAgain } from './files.mjs'
 import { activity, doing, ending, spoken } from './activity.mjs'
 import { answer, antigravity, conversation, tooEarly } from './antigravity.mjs'
 import { after, awake } from './awake.mjs'
@@ -131,7 +131,7 @@ function run(cmd, args, { cwd, input = '', limit, extraEnv = {}, agent, own, onL
 // ---------- 2. Copying the project ----------
 
 // Tracked + new files as they are now, minus whatever Git ignores.
-const filesOf = (project) => must('git', ['ls-files', '-co', '--exclude-standard', '-z', '--', '.'], { cwd: project }).split('\0').filter(Boolean)
+const filesOf = (project) => withoutMadeAgain(must('git', ['ls-files', '-co', '--exclude-standard', '-z', '--', '.'], { cwd: project }).split('\0').filter(Boolean))
 function copyProject(project, dest) {
   const files = filesOf(project)
   fs.mkdirSync(dest, { recursive: true })
@@ -148,7 +148,7 @@ function copyProject(project, dest) {
 }
 
 function changes(gitDir, copy) {
-  git(gitDir, copy, 'add', '-A')
+  stage(gitDir, copy)
   return git(gitDir, copy, 'diff', '--cached', '--no-ext-diff', '--no-textconv', '-U15', 'start', '--', '.', `:(exclude)${DEMO}`,
     ':(exclude,glob)**/package-lock.json', ':(exclude,glob)**/yarn.lock')
 }
