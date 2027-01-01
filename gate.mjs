@@ -3,7 +3,7 @@
 import http from 'node:http'
 import net from 'node:net'
 
-const PACKAGES = ['registry.npmjs.org', 'registry.yarnpkg.com', 'pypi.org', 'files.pythonhosted.org', 'rubygems.org', 'index.rubygems.org', 'api.nuget.org']
+const PACKAGES = ['registry.npmjs.org', 'registry.yarnpkg.com', 'pypi.org', 'files.pythonhosted.org', 'rubygems.org', 'index.rubygems.org', 'api.nuget.org', 'proxy.golang.org', 'sum.golang.org', 'index.crates.io', 'static.crates.io', 'crates.io']
 const EVERYDAY = ['fonts.googleapis.com', 'fonts.gstatic.com', 'cdn.jsdelivr.net', 'unpkg.com', 'cdnjs.cloudflare.com', 'cdn.tailwindcss.com', 'esm.sh', 'images.unsplash.com', 'picsum.photos', 'fastly.picsum.photos', 'placehold.co']
 // Tools count their users. That stays blocked, and it's nothing to bother you with.
 const COUNTING = /telemetry|analytics|googletagmanager|sentry|segment\.(io|com)|posthog|vitals|bugsnag|datadog|crash|applicationinsights|\bstats?\b/i
@@ -14,7 +14,7 @@ const appSites = (allowed = []) => [...EVERYDAY, ...allowed]
 
 // A version that came out today is where harmful code is found first, so package tools take the one before it.
 const DAY = 86_400_000
-export const settled = () => { const day = new Date(Date.now() - DAY).toISOString(); return { npm_config_min_release_age: '1', PIP_UPLOADED_PRIOR_TO: day, UV_EXCLUDE_NEWER: day } }
+export const settled = () => { const day = new Date(Date.now() - DAY).toISOString(); return { npm_config_min_release_age: '1', PIP_UPLOADED_PRIOR_TO: day, UV_EXCLUDE_NEWER: day, CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE: '1 day' } }
 
 // `fine` are new packages you want anyway. Tools can't make an exception for just those, so then only our own check looks at the age.
 export async function openGate(allowed = [], fine = []) {

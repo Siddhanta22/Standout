@@ -21,7 +21,7 @@ function* projectFiles(dir, deep = 0) {
   for (const f of list(dir)) {
     const at = path.join(dir, f.name)
     if (f.isFile()) yield at
-    else if (f.isDirectory() && deep < 6 && !SKIP.has(f.name) && f.name !== 'node_modules' && f.name !== 'site-packages') yield* projectFiles(at, deep + 1)
+    else if (f.isDirectory() && deep < 6 && !SKIP.has(f.name) && f.name !== 'node_modules' && f.name !== 'site-packages' && !(f.name === 'target' && fs.existsSync(path.join(at, 'CACHEDIR.TAG')))) yield* projectFiles(at, deep + 1)
   }
 }
 function* modules(dir) { // also what is inside other packages, and how pnpm keeps them
@@ -38,6 +38,13 @@ function* modules(dir) { // also what is inside other packages, and how pnpm kee
 }
 const fromNpmLock = (file) => Object.entries(readJson(file)?.packages ?? {}).filter(([at, p]) => at.includes('node_modules/') && p.version && !p.link).map(([at, p]) => ({ system: 'npm', name: p.name ?? at.split('node_modules/').at(-1), version: p.version }))
 const fromToml = (text) => [...text.matchAll(/\[\[package\]\]\s*\nname = "([^"]+)"\s*\nversion = "([^"]+)"(?:\s*\nsource = \{ (\w+))?/g)].filter((m) => !['virtual', 'editable', 'directory'].includes(m[3])).map((m) => ({ system: 'PyPI', name: plain(m[1]), version: m[2] }))
+const fromCargo = (text) => [...text.matchAll(/\[\[package\]\]\s*\nname = "([^"]+)"\s*\nversion = "([^"]+)"\s*\nsource = "(?:registry|sparse)\+/g)].map((m) => ({ system: 'crates.io', name: m[1], version: m[2] })) // the others are parts of the project
+// A version that was replaced can stay in go.sum, so go.mod says which one counts.
+function fromGo(text, mod) {
+  const uses = new Map([...mod.replace(NOT_ASKED, '').matchAll(/^(?:require\s+|\s+)(\S+)\s+(v\S+)/gm)].map((m) => [m[1], m[2]]))
+  return [...text.matchAll(/^(\S+) (v[^\s/]+) h1:/gm)].filter((m) => (uses.get(m[1]) ?? m[2]) === m[2]).map((m) => ({ system: 'Go', name: m[1], version: m[2] }))
+}
+const NOT_ASKED = /^(replace|exclude|tool|ignore)\s*\([\s\S]*?^\)/gm
 const fromGems = (text) => [...(/^GEM\n([\s\S]*?)(?=^\S)/m.exec(`${text}\nEND`)?.[1] ?? '').matchAll(/^ {4}([\w.-]+) \(([^)\s]+)\)$/gm)].map((m) => ({ system: 'RubyGems', name: m[1], version: m[2].replace(/-(universal|arm64|aarch64|x86_64|x64|x86|java).*$/, '') }))
 const fromAssets = (file) => Object.entries(readJson(file)?.libraries ?? {}).filter(([, l]) => l.type === 'package').map(([id]) => ({ system: 'NuGet', name: id.split('/')[0], version: id.split('/')[1] }))
 
@@ -50,6 +57,8 @@ export function packagesIn(dir) {
     else if (name === 'package.json') all.push(...modules(path.join(path.dirname(file), 'node_modules')))
     else if (name === 'uv.lock' || name === 'poetry.lock') all.push(...fromToml(read(file)))
     else if (name === 'Gemfile.lock') all.push(...fromGems(read(file)))
+    else if (name === 'Cargo.lock') all.push(...fromCargo(read(file)))
+    else if (name === 'go.sum') all.push(...fromGo(read(file), read(path.join(path.dirname(file), 'go.mod'))))
     else if (name === 'project.assets.json') all.push(...fromAssets(file))
     else if (/^requirements.*\.txt$/.test(name)) for (const [, n, v] of read(file).matchAll(/^\s*([\w.-]+)(?:\[[^\]]*\])?\s*==\s*([\w.!+-]+)/gm)) all.push({ system: 'PyPI', name: plain(n), version: v })
     else if (name === 'pyvenv.cfg') for (const lib of list(path.join(path.dirname(file), 'lib'))) for (const d of list(path.join(path.dirname(file), 'lib', lib.name, 'site-packages'))) {
@@ -58,6 +67,26 @@ export function packagesIn(dir) {
     }
   }
   return unique(all, idOf)
+}
+
+// Copies of other people's packages that a project keeps, not what it asks for.
+const kept = (file) => file.split(path.sep).includes('vendor')
+// What a Go or Rust project lists itself, without what those packages need in turn or parts of the project.
+const asksGo = (text) => [...text.replace(NOT_ASKED, '').matchAll(/^(?:require\s+|\s+)([\w.-]+\.[\w-]+\/\S+)\s+v\S+\s*(?!.*\/\/ indirect)/gm)].map((m) => m[1]).filter((n) => !new RegExp(`^(?:replace\\s+|\\s+)${n.replace(/[.+]/g, '\\$&')}(\\s+v\\S+)?\\s*=>\\s*\\.`, 'm').test(text))
+function asksCargo(text) {
+  const all = []
+  let inList = false, own = null // own: a package with a table to itself, such as [dependencies.serde]
+  const add = (name, about) => { if (!/\b(path|git|workspace)\s*=/.test(about)) all.push(/\bpackage\s*=\s*"([^"]+)"/.exec(about)?.[1] ?? name) }
+  for (const line of [...text.replaceAll('\r\n', '\n').replace(/^\s*#.*$/gm, '').split('\n'), '[end]']) {
+    const table = /^\s*\[+\s*([^\]]+(?:\][^\]]+)*?)\s*\]+/.exec(line)?.[1]
+    if (table) {
+      if (own) add(own.name, own.about)
+      const m = /(?:^|\.)(?:dev-|build-)?dependencies(?:\."?([\w-]+)"?)?$/.exec(table)
+      inList = !!m && !m[1]; own = m?.[1] ? { name: m[1], about: '' } : null
+    } else if (own) own.about += `${line}\n`
+    else if (inList) { const m = /^\s*"?([\w-]+)"?\s*(\.\s*workspace\s*=|=)(.*)$/.exec(line); if (m && m[2] === '=') add(m[1], m[3]) }
+  }
+  return all
 }
 
 // The ones a project asks for itself, by name. That's what you'd call the packages it added.
@@ -71,6 +100,8 @@ export function listed(dir) {
     else if (/^requirements.*\.txt$/.test(name)) python(read(file))
     else if (name === 'pyproject.toml') { for (const m of read(file).matchAll(/^\s*(?:dependencies|dev|test)\s*=\s*\[([\s\S]*?)\]\s*$/gm)) python([...m[1].matchAll(/["']([^"']+)["']/g)].map((x) => x[1]).join('\n')) }
     else if (name === 'Gemfile') for (const m of read(file).matchAll(/^\s*gem\s*\(?\s*['"]([^'"]+)/gm)) add('RubyGems', m[1])
+    else if (name === 'go.mod' && !kept(file)) asksGo(read(file)).forEach((n) => add('Go', n))
+    else if (name === 'Cargo.toml' && !kept(file)) asksCargo(read(file)).forEach((n) => add('crates.io', n))
     else if (/\.(cs|fs|vb)proj$/.test(name)) for (const m of read(file).matchAll(/<PackageReference\s[^>]*Include="([^"]+)"/g)) add('NuGet', m[1])
   }
   return unique(all, (p) => `${p.system}:${p.name}`)
@@ -82,14 +113,22 @@ export const newlyListed = (dir, before) => less(listed(dir), listed(before), (p
 
 // What a project asks for but didn't install, worked out without installing or running any of it. `go` runs a command in a folder.
 const LISTS = /^(package\.json|package-lock\.json|requirements.*\.txt|Gemfile(\.lock)?|.*\.(cs|fs|vb)proj|nuget\.config|Directory\..*\.props|global\.json)$/i
+// Go works it out from the code itself, and Rust only wants to see that there are code files. Each in its topmost folders.
+const CODE = { Go: { list: 'go.mod', files: /^go\.(mod|sum)$|\.go$/, command: ['go', 'mod', 'tidy', '-e'] }, 'crates.io': { list: 'Cargo.toml', files: /^Cargo\.(toml|lock)$|\.rs$/, command: ['cargo', 'generate-lockfile'] } }
+function bringCode(copy, dir, { list: top, files }) {
+  const all = [...projectFiles(copy)].filter((f) => files.test(path.basename(f)) && !kept(path.relative(copy, f))).map((f) => path.relative(copy, f))
+  for (const f of all) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); if (f.endsWith('.rs')) fs.writeFileSync(path.join(dir, f), ''); else fs.copyFileSync(path.join(copy, f), path.join(dir, f)) }
+  const folders = all.filter((f) => path.basename(f) === top).map((f) => path.dirname(f))
+  return folders.filter((d) => !folders.some((o) => o !== d && (o === '.' || d.startsWith(o + path.sep)))).map((d) => path.join(dir, d))
+}
 const fromHere = (spec) => /^(file|link|workspace|portal):/.test(spec) // a part of the project itself
 // The npm packages a project asks for that aren't installed and come from somewhere else.
 export const stillToCome = (dir) => { const p = readJson(path.join(dir, 'package.json')), all = { ...p?.devDependencies, ...p?.dependencies }; return notInstalled(dir).filter((n) => !fromHere(all[n])) }
-export async function workOut(copy, go) {
-  const has = packagesIn(copy), lacks = (system) => listed(copy).some((p) => p.system === system && !has.some((q) => q.system === system && q.name === p.name)), python = lacks('PyPI') && fs.existsSync(path.join(copy, 'requirements.txt'))
+export async function workOut(copy, go, only = null) {
+  const has = packagesIn(copy), lacks = (system) => (!only || only === system) && listed(copy).some((p) => p.system === system && !has.some((q) => q.system === system && q.name === p.name)), python = lacks('PyPI') && fs.existsSync(path.join(copy, 'requirements.txt'))
   const commands = [stillToCome(copy).length && ['npm', 'install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], python && ['python3', '-m', 'pip', 'install', '--dry-run', '--quiet', '--ignore-installed', '--only-binary=:all:', '--report', 'found.json', '-r', 'requirements.txt'],
-    lacks('RubyGems') && ['bundle', 'lock'], lacks('NuGet') && ['dotnet', 'restore']].filter(Boolean)
-  if (!commands.length) return []
+    lacks('RubyGems') && ['bundle', 'lock'], lacks('NuGet') && ['dotnet', 'restore']].filter(Boolean), code = Object.keys(CODE).filter(lacks)
+  if (!commands.length && !code.length) return []
   const folder = workFolder(os.tmpdir()), dir = path.join(folder, 'lists')
   try {
     fs.mkdirSync(dir)
@@ -97,7 +136,8 @@ export async function workOut(copy, go) {
     const p = readJson(path.join(dir, 'package.json'))
     for (const part of ['dependencies', 'devDependencies', 'optionalDependencies']) for (const [n, spec] of Object.entries(p?.[part] ?? {})) if (fromHere(spec)) delete p[part][n]
     if (p) fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(p))
-    await Promise.all(commands.map((command) => go(dir, command)))
+    const more = code.flatMap((system) => bringCode(copy, dir, CODE[system]).map((d) => [d, CODE[system].command]))
+    await Promise.all([...commands.map((command) => [dir, command]), ...more].map(([d, command]) => go(d, command)))
     const found = (python && readJson(path.join(dir, 'found.json'))?.install) || []
     return [...packagesIn(dir), ...found.map((x) => ({ system: 'PyPI', name: plain(x.metadata.name), version: x.metadata.version }))]
   } finally { fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 }) }
@@ -105,13 +145,13 @@ export async function workOut(copy, go) {
 
 // ---------- Whether they are safe ----------
 
-const PLACES = { osv: 'https://api.osv.dev', npm: 'https://registry.npmjs.org', pypi: 'https://pypi.org', gems: 'https://rubygems.org', nuget: 'https://api.nuget.org' }
+const PLACES = { osv: 'https://api.osv.dev', npm: 'https://registry.npmjs.org', pypi: 'https://pypi.org', gems: 'https://rubygems.org', nuget: 'https://api.nuget.org', go: 'https://proxy.golang.org', crates: 'https://index.crates.io' }
 const place = (which) => (process.env.PACKAGE_INFO ? `${process.env.PACKAGE_INFO}/${which}` : PLACES[which]) // a pretend one for the tests
-async function get(url, body) {
+async function get(url, body, as = 'json') {
   const r = await fetch(url, { signal: AbortSignal.timeout(20_000), ...(body && { method: 'POST', body: JSON.stringify(body) }) })
-  if (r.status === 404) return null
+  if (r.status === 404 || r.status === 410) return null
   if (!r.ok) throw new Error(`${new URL(url).hostname} answered ${r.status}`)
-  return r.json()
+  return r[as]()
 }
 
 // Most entries on the list are ordinary weaknesses. These are the ones about packages made to do harm, or taken over for it.
@@ -133,8 +173,20 @@ async function harmful(all) {
   return found
 }
 
-// When each version came out, as [version, time].
+const newestFirst = (a, b) => b.localeCompare(a, 'en', { numeric: true })
+// When each version came out, as [version, time]. Go tells it one version at a time, so only the newest are asked about, and only when that matters.
 const TIMES = {
+  Go: async (name, version) => {
+    const at = `${place('go')}/${name.replace(/[A-Z]/g, (c) => `!${c.toLowerCase()}`)}/@v`, when = async (v) => [v, (await get(`${at}/${v.replace(/[A-Z]/g, (c) => `!${c.toLowerCase()}`)}.info`))?.Time]
+    const its = await when(version)
+    if (!its[1] || Date.parse(its[1]) < Date.now() - DAY) return [its]
+    const others = ((await get(`${at}/list`, null, 'text')) ?? '').split('\n').filter((v) => /^v[\d.]+(\+incompatible)?$/.test(v) && v !== version && newestFirst(v, version) > 0).toSorted(newestFirst).slice(0, 10)
+    return [its, ...(await Promise.all(others.map(when))).filter(([, t]) => t)]
+  },
+  'crates.io': async (name) => {
+    const n = name.toLowerCase(), folder = n.length < 3 ? n.length : n.length === 3 ? `3/${n[0]}` : `${n.slice(0, 2)}/${n.slice(2, 4)}`
+    return ((await get(`${place('crates')}/${folder}/${n}`, null, 'text')) ?? '').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((v) => !v.yanked && v.pubtime).map((v) => [v.vers, v.pubtime])
+  },
   npm: async (name) => Object.entries((await get(`${place('npm')}/${name.replace('/', '%2f')}`))?.time ?? {}).filter(([v]) => /^\d/.test(v)),
   PyPI: async (name) => Object.entries((await get(`${place('pypi')}/pypi/${name}/json`))?.releases ?? {}).flatMap(([v, files]) => (files[0] ? [[v, files[0].upload_time_iso_8601]] : [])),
   RubyGems: async (name) => ((await get(`${place('gems')}/api/v1/versions/${name}.json`)) ?? []).map((v) => [v.number, v.created_at]),
@@ -145,19 +197,19 @@ const TIMES = {
 }
 const DAY = 86_400_000
 async function tooNew(p) {
-  const times = (await TIMES[p.system](p.name)).map(([v, t]) => [v, Date.parse(t)]), day = Date.now() - DAY
+  const times = (await TIMES[p.system](p.name, p.version)).map(([v, t]) => [v, Date.parse(t)]), day = Date.now() - DAY
   const out = times.find(([v]) => v === p.version)?.[1]
   if (!out || out < day) return null
-  const older = times.filter(([v, t]) => t < day && !/[a-z]/i.test(v)).toSorted((a, b) => b[1] - a[1])[0]?.[0] ?? null
+  const older = times.filter(([v, t]) => t < day && !/[a-z]/i.test(v.replace(/^v|\+incompatible$/g, ''))).toSorted((a, b) => b[1] - a[1])[0]?.[0] ?? null
   return { ...p, why: older ? 'new' : 'brandnew', older, out }
 }
 
 // What is wrong with these, as { system, name, version, why: 'harmful' | 'new' | 'brandnew', older, out }. `direct` are the ones the
-// project asks for itself: package tools already skip new versions of the rest. `fine` are the ones you said yes to.
+// project asks for itself: npm already skips new versions of the rest. Cargo only does when it's recent, and Go never does. `fine` are the ones you said yes to.
 export async function problems(all, direct = [], fine = []) {
   if (!all.length) return []
-  const asks = new Set(direct.map((p) => `${p.system}:${p.name}`)), look = all.filter((p) => !fine.includes(idOf(p)) && (p.system !== 'npm' || asks.has(`npm:${p.name}`)))
-  const [bad, fresh] = await Promise.all([harmful(all), Promise.all(look.slice(0, 80).map(tooNew))])
+  const asks = new Set(direct.map((p) => `${p.system}:${p.name}`)), look = all.filter((p) => !fine.includes(idOf(p)) && (p.system !== 'npm' || asks.has(`npm:${p.name}`))).toSorted((a, b) => asks.has(`${b.system}:${b.name}`) - asks.has(`${a.system}:${a.name}`))
+  const [bad, fresh] = await Promise.all([harmful(all), Promise.all(look.slice(0, 200).map(tooNew))])
   return [...bad.map((p) => ({ ...p, why: 'harmful' })), ...fresh.filter((p) => p && !bad.some((b) => idOf(b) === idOf(p)))]
 }
 

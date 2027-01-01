@@ -30,7 +30,7 @@ import { adviceSchema, advicePrompt, callThem, readAdvice, readSays, saidPrompt,
 import { isPicture } from './app/kinds.js'
 import { RESULTS, lay, readCopies, readMade, readProject, readablePrompt, tellMade, toShow, unreadIn } from './reading.mjs'
 import { screenshots } from './screenshots.mjs'
-import { caches, keptFrom, looksTested, readHow, readTests, testsPrompt, testsSchema } from './testing.mjs'
+import { buildCaches, caches, keptFrom, looksTested, readHow, readTests, testsPrompt, testsSchema } from './testing.mjs'
 import { readTell, tellPrompt, tellSchema } from './telling.mjs'
 import { filesIn, needsSetting, overview, planPrompt, planSchema, readPlan, tryAll, tryPrompt } from './trying.mjs'
 import { ranOut, readUsage } from './usage.mjs'
@@ -210,7 +210,7 @@ const buildPrompt = (request, rules, begun) => `Complete this request in the pro
 
 ${task(request, toBuild)}
 ${begun?.later ? sinceThen(begun) : begun?.length ? `\nYou already started on this, and were cut off before you finished. Your work so far is in this folder: ${listed(begun)}. Something may be half done. Look it over first, then finish the job from there.\n` : ''}${rules ? `\n<project_rules>\n${rules}\n</project_rules>\n` : ''}
-Work without asking questions; make sensible choices. Only change files in this folder. ${online ? 'You can look things up online, and install packages from the usual package sites for JavaScript, Python, Ruby and .NET. Your commands can’t reach other websites. If a package can’t be installed because it, or that version of it, only came out today, use the version before it or another package. If the app itself has to use another website, write it as it should be: the person is asked about it afterwards. Never send anything from this project anywhere.' : 'There is no internet access, so use what is already installed.'} Don't start long-running servers. ${NO_BROWSER} Pictures of any page are taken for you afterwards. If you make a new web app that needs a server, let \`npm start\` start it, on the port in the PORT environment variable and without any other settings (if it needs a password, it makes one on first start and saves it in a file that Git ignores), unless the request or the project calls for something other than Node. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing. If they only asked a question, or for your opinion, change nothing either: answer it in your final message. Look at the project before you say anything about it, start with the answer itself, use plain words, and make it no longer than it needs to be.
+Work without asking questions; make sensible choices. Only change files in this folder. ${online ? 'You can look things up online, and install packages from the usual package sites for JavaScript, Python, Ruby, .NET, Go and Rust. Your commands can’t reach other websites. If a package can’t be installed because it, or that version of it, only came out today, use the version before it or another package. If the app itself has to use another website, write it as it should be: the person is asked about it afterwards. Never send anything from this project anywhere.' : 'There is no internet access, so use what is already installed.'} Don't start long-running servers. ${NO_BROWSER} Pictures of any page are taken for you afterwards. If you make a new web app that needs a server, let \`npm start\` start it, on the port in the PORT environment variable and without any other settings (if it needs a password, it makes one on first start and saves it in a file that Git ignores), unless the request or the project calls for something other than Node. Don't mention yourself or any AI tool in the code or comments. If the project already does what was asked, say so and change nothing. If they only asked a question, or for your opinion, change nothing either: answer it in your final message. Look at the project before you say anything about it, start with the answer itself, use plain words, and make it no longer than it needs to be.
 
 If the result is a plain web page (an index.html that opens directly), also save ${DEMO} in this folder: a short script that, run in the open page, fills it with realistic sample data through the page's own controls. It is only used to take screenshots and is removed afterwards, so don't link to it or mention it.
 ${GET_STARTED}`
@@ -302,7 +302,7 @@ function build(name, bin, copy, prompt, limit, shots = [], own = false) {
   const real = fs.realpathSync(copy)
   const downloads = path.join(path.dirname(real), 'downloads') // this agent's own, also for temporary files
   fs.mkdirSync(downloads, { recursive: true })
-  const more = { extraEnv: { npm_config_cache: path.join(downloads, 'npm'), TMPDIR: downloads, ...(online && !job.fine?.length && settled()) } }
+  const more = { extraEnv: { npm_config_cache: path.join(downloads, 'npm'), TMPDIR: downloads, ...buildCaches(downloads), ...(online && !job.fine?.length && settled()) } }
   const onLine = (line) => { activity(line, real).forEach((did) => tell({ by: name, did })); const now = doing(line, real); if (now) tell({ by: name, now }) }
   return start('build', name, bin, { copy: real, downloads, pictures: shots }, { cwd: copy, input: prompt, limit, agent: name, own, onLine, onText: () => alive(name), ...more })
 }
@@ -327,7 +327,7 @@ async function installIn(copy, agent) {
 // Runs something in a folder of its own, with only the gate as a way out.
 const behindGate = (agent) => async (dir, [command, ...args]) => {
   const gate = await gateFor(`${agent} checks`)
-  gate.during('install')
+  gate.during('look') // it also looks at packages the project never uses, so what's refused here says nothing
   return run(...sandboxed(dir, PRIVATE, [command, ...args], { internet: gate, block: process.env.STANDOUT_PORT, apart: true }), { cwd: dir, limit: 120_000, agent, extraEnv: { ...caches(cacheDir()), ...gate.env() } })
 }
 // The packages that came with a version, and what is wrong with them.
