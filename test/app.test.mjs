@@ -1120,6 +1120,28 @@ test('a conversation gets a short name, and yours wins', async () => {
   assert.equal((await t.state()).chats[0].name, null)
 })
 
+test('two chats in one project never get the same name, and yours stays as you typed it', async () => {
+  const t = await app(), names = async () => (await t.state()).chats.toSorted((a, b) => (a.id < b.id ? -1 : 1)).map((c) => c.name), chat = async (request) => { await t.post('fresh', { folder: t.project }); return (await t.build(request)).chat }
+  const one = await chat('NAMED please'), two = await chat('NAMED for SATURDAY')
+  await chat('NAMED again'); await chat('NAMED for SATURDAY too')
+  const all = ['Opening hours', 'Opening hours on Saturday', 'Opening hours 2', 'Opening hours 3']
+  assert.deepEqual(await names(), all)
+  t.child.kill(); await t.start()
+  assert.deepEqual(await names(), all)
+  // A name doesn't change because another one went, but a new chat may have it.
+  await t.post('rename', { id: two, name: 'opening hours 4' })
+  await t.post('delete', { id: one })
+  assert.deepEqual(await names(), ['opening hours 4', ...all.slice(2)])
+  await chat('NAMED once more')
+  await chat('NAMED and again')
+  assert.deepEqual(await names(), ['opening hours 4', ...all.slice(2), 'Opening hours', 'Opening hours 5'])
+  // The same name in another project is fine.
+  const other = path.join(t.root, 'other'); fs.mkdirSync(other)
+  await t.post('fresh'); await t.post('project', { folder: other })
+  await t.build('NAMED please')
+  assert.equal((await names()).at(-1), 'Opening hours')
+})
+
 test('opening the name and leaving it as it was saves nothing', { skip: !findBrowser() && 'no browser here' }, async () => {
   const t = await app(), browser = await openBrowser({ internet: true }), on = async (code) => (await browser.send('Runtime.evaluate', { expression: code, returnByValue: true })).result.value
   const nap = (ms) => new Promise((r) => setTimeout(r, ms))
